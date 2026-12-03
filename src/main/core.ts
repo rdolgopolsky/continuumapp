@@ -4,7 +4,7 @@ import { join, extname, isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { memoryKinds, modes, settingsSchema, taskGrantSchema, workspacePermissionsSchema } from '../contracts';
-import type { ActivityEvent, CycleReport, State, StreamEvent, WorkspacePermissions } from '../contracts';
+import type { ActivityEvent, CycleReport, PlanEvent, State, StreamEvent, WorkspacePermissions } from '../contracts';
 import { BrowserService } from './browser';
 import { Store } from './database';
 import { addMemory, retrieve } from './memory';
@@ -21,7 +21,7 @@ const taskActions = z.enum(['git-status','git-diff','git-log','npm-build','npm-t
 
 export interface Host {
   directory: string;
-  publish(channel:'state-event'|'stream-event'|'activity-event',value:State|StreamEvent|ActivityEvent):void;
+  publish(channel:'state-event'|'stream-event'|'activity-event'|'plan-event',value:State|StreamEvent|ActivityEvent|PlanEvent):void;
   notify(text:string):void;
   clearNotifications():void;
   setAutoStart?(enabled:boolean):void;
@@ -61,6 +61,7 @@ export function createCore(host:Host) {
     event => host.publish('activity-event',event),
     processManager,
     (title,label,detail) => host.confirm(title,label,detail),
+    event => host.publish('plan-event',event),
   );
 
   function state(): State {
@@ -148,9 +149,13 @@ export function createCore(host:Host) {
     return runtime.messages(chat);
   });
   bind('runs',id,chat => runtime.runs(chat));
+  bind('plans',id,chat => runtime.plans(chat));
+  bind('pause-plan',id,planId => runtime.pausePlan(planId));
+  bind('resume-plan',id,planId => runtime.resumePlan(planId));
+  bind('cancel-plan',id,planId => runtime.cancelPlan(planId));
   bind('processes',noArg,() => processManager.list());
   bind('stop-process',id,processId => processManager.stop(processId));
-  bind('send',z.object({chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional()}),async input => {
+  bind('send',z.object({chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional(),forcePlan:z.boolean().optional()}),async input => {
     let text = input.text;
     const images: string[] = [];
     for (const file of input.attachments) {
@@ -171,6 +176,7 @@ export function createCore(host:Host) {
       page:page ? JSON.stringify({...page,screenshot:undefined}) : undefined,
       remember:!page && !input.attachments.length ? input.text : undefined,
       clientMessageId:input.clientMessageId,
+      forcePlan:input.forcePlan,
     });
   });
   bind('retry',id,chat => runtime.send(chat,'',[],{retry:true}));
@@ -346,6 +352,7 @@ export function createCore(host:Host) {
     settings:() => store.settings(),
     start() {
       store.log('app.start',{platform:process.platform,host:host.directPaths ? 'web' : 'desktop'});
+      runtime.reconcileInterruptedPlans();
       runtime.schedule();
     },
     emergency,

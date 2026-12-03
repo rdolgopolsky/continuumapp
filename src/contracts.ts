@@ -20,9 +20,11 @@ export const settingsSchema = z.object({
   gameMode: z.boolean().default(false),
   tray: z.boolean().default(true),
   autoStart: z.boolean().default(false),
-  maxIterations: z.number().int().min(1).max(30).default(16),
-  maxTaskSeconds: z.number().int().min(30).max(900).default(300),
-  maxTaskTokens: z.number().int().min(512).max(65536).default(16384),
+  maxIterations: z.number().int().min(1).max(50).default(16),
+  maxTaskSeconds: z.number().int().min(30).max(3600).default(300),
+  maxTaskTokens: z.number().int().min(512).max(524288).default(16384),
+  maxToolCalls: z.number().int().min(4).max(300).default(60),
+  maxStageRetries: z.number().int().min(0).max(5).default(2),
   left: z.number().int().min(0).max(380).default(235),
   right: z.number().int().min(0).max(520).default(290),
 });
@@ -176,6 +178,93 @@ export interface ActivityEvent {
   run: AgentRun;
   operation?: AgentOperation;
 }
+export type PlanStatus = 'planning' | 'running' | 'paused' | 'verifying' | 'completed' | 'failed' | 'cancelled';
+export type PlanStageStatus = 'pending' | 'running' | 'verifying' | 'completed' | 'failed' | 'blocked' | 'skipped';
+export interface PlanStage {
+  id: string;
+  index: number;
+  title: string;
+  objective: string;
+  dependsOn: string[];
+  acceptanceCriteria: string[];
+  verificationHint?: string;
+  status: PlanStageStatus;
+  attempts: number;
+  maxAttempts: number;
+  startedAt?: number;
+  finishedAt?: number;
+  resultSummary?: string;
+  verificationResult?: string;
+  verified: boolean;
+  modifiedFiles: string[];
+  errors: string[];
+  decisions: string[];
+}
+export interface PlanCheckpoint {
+  id: string;
+  createdAt: number;
+  stageId: string;
+  reason: 'context_budget' | 'stage_complete' | 'pause' | 'recovery' | 'manual';
+  summary: string;
+  completedStageIds: string[];
+  modifiedFiles: Array<{ path: string; hash: string | null }>;
+  decisions: string[];
+  openIssues: string[];
+  nextAction: string;
+  promptTokensAtCheckpoint: number;
+  totalTokensAtCheckpoint: number;
+}
+export interface PlanFinalVerification {
+  passed: boolean;
+  summary: string;
+  checkedAt: number;
+  missingRequirements: string[];
+}
+export interface ExecutionPlan {
+  id: string;
+  chatId: string;
+  messageId: string;
+  runId: string;
+  workspaceId: string;
+  originalPrompt: string;
+  requirements: string[];
+  acceptanceCriteria: string[];
+  status: PlanStatus;
+  currentStageId?: string;
+  stages: PlanStage[];
+  checkpoints: PlanCheckpoint[];
+  decisions: string[];
+  modifiedFiles: string[];
+  irreversibleActions: Array<{ tool: string; target: string; at: number; stageId: string }>;
+  finalVerification?: PlanFinalVerification;
+  metrics: {
+    startedAt: number;
+    finishedAt?: number;
+    elapsedMs: number;
+    promptTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    modelCalls: number;
+    toolCalls: number;
+    compactions: number;
+    retries: number;
+    lastContextWindow: number;
+    lastPromptTokens: number;
+  };
+  budgets: {
+    maxTaskSeconds: number;
+    maxTaskTokens: number;
+    maxToolCalls: number;
+    maxStageRetries: number;
+    maxModelCalls: number;
+  };
+  error?: string;
+  updatedAt: number;
+}
+export interface PlanEvent {
+  chat: string;
+  plan: ExecutionPlan;
+}
 export interface State { settings: Settings; chats: Chat[]; workspaces: Workspace[]; tasks: Task[]; processes: ManagedProcess[]; audit: Audit[]; autonomyLog: CycleReport[]; identity: Audit[]; profile: string; profiles: Profile[]; next: number | null; busy: boolean; analytics: {cycles:number; messages:number; proposals:number; errors:number; memories:number; tokens:number; tokensPerSecond:number|null; started:number} }
 export interface StreamEvent { chat: string; content?: string; thinking?: string; done?: boolean; error?: string; message?: Message; runId?: string }
 export type TerminalAction = 'git-status' | 'git-diff' | 'git-log' | 'npm-build' | 'npm-test' | 'npm-dev' | 'node-check';
@@ -189,7 +278,11 @@ export interface Continuum {
   chatWorkspace(input: {chat: string; workspace: string}): Promise<State>;
   messages(chat: string): Promise<Message[]>;
   runs(chat: string): Promise<AgentRun[]>;
-  send(input: {chat: string; text: string; attachments: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string}): Promise<void>;
+  plans(chat: string): Promise<ExecutionPlan[]>;
+  pausePlan(planId: string): Promise<ExecutionPlan>;
+  resumePlan(planId: string): Promise<void>;
+  cancelPlan(planId: string): Promise<ExecutionPlan>;
+  send(input: {chat: string; text: string; attachments: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string; forcePlan?: boolean}): Promise<void>;
   retry(chat: string): Promise<void>;
   stop(): Promise<void>;
   emergency(): Promise<void>;
@@ -220,6 +313,7 @@ export interface Continuum {
   onStream(listener: (event: StreamEvent) => void): () => void;
   onState(listener: (state: State) => void): () => void;
   onActivity(listener: (event: ActivityEvent) => void): () => void;
+  onPlan(listener: (event: PlanEvent) => void): () => void;
   onApproval(listener: (approval: Approval) => void): () => void;
 }
 

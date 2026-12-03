@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { ActivityEvent, Approval, Continuum, State, StreamEvent } from './contracts';
+import type { ActivityEvent, Approval, Continuum, PlanEvent, State, StreamEvent } from './contracts';
 
 function subscribe<T>(channel: string, listener: (value: T) => void) {
   const receiver = (_event: unknown, value: T) => listener(value);
@@ -15,6 +15,10 @@ const api: Continuum = {
   chatWorkspace: input => ipcRenderer.invoke('chat-workspace', input),
   messages: chat => ipcRenderer.invoke('messages', chat),
   runs: chat => ipcRenderer.invoke('runs', chat),
+  plans: chat => ipcRenderer.invoke('plans', chat),
+  pausePlan: planId => ipcRenderer.invoke('pause-plan', planId),
+  resumePlan: planId => ipcRenderer.invoke('resume-plan', planId),
+  cancelPlan: planId => ipcRenderer.invoke('cancel-plan', planId),
   send: input => ipcRenderer.invoke('send', input),
   retry: chat => ipcRenderer.invoke('retry', chat),
   stop: () => ipcRenderer.invoke('stop'),
@@ -50,6 +54,7 @@ const api: Continuum = {
   onStream: listener => subscribe<StreamEvent>('stream-event', listener),
   onState: listener => subscribe<State>('state-event', listener),
   onActivity: listener => subscribe<ActivityEvent>('activity-event', listener),
+  onPlan: listener => subscribe<PlanEvent>('plan-event', listener),
   onApproval: listener => subscribe<Approval>('approval-event', listener),
 };
 

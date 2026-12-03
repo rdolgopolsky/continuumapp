@@ -1,4 +1,4 @@
-import type { ActivityEvent, Continuum, State, StreamEvent, Workspace } from '../contracts';
+import type { ActivityEvent, Continuum, PlanEvent, State, StreamEvent, Workspace } from '../contracts';
 
 async function post<T>(method:string,input?:unknown):Promise<T> {
   const response = await fetch('/api/'+method,{method:'POST',headers:{'Content-Type':'application/json','X-Continuum-Request':'1'},body:JSON.stringify(input ?? null)});
@@ -41,6 +41,10 @@ export async function connectWeb():Promise<Continuum> {
     chatWorkspace:input => post('chat-workspace',input),
     messages:id => post('messages',id),
     runs:id => post('runs',id),
+    plans:id => post('plans',id),
+    pausePlan:id => post('pause-plan',id),
+    resumePlan:id => post('resume-plan',id),
+    cancelPlan:id => post('cancel-plan',id),
     send:input => post('send',input),
     retry:id => post('retry',id),
     stop:() => post('stop'),
@@ -84,6 +88,7 @@ export async function connectWeb():Promise<Continuum> {
     onStream:listener => subscribe<StreamEvent>('stream-event',listener),
     onState:listener => subscribe<State>('state-event',listener),
     onActivity:listener => subscribe<ActivityEvent>('activity-event',listener),
+    onPlan:listener => subscribe<PlanEvent>('plan-event',listener),
     onApproval:() => () => undefined,
   };
 }

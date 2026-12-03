@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { settingsSchema } from '../contracts';
-import type { AgentRun, Audit, Chat, Memory, Message, Profile, Revision, Settings, Task, Workspace } from '../contracts';
+import type { AgentRun, Audit, Chat, ExecutionPlan, Memory, Message, Profile, Revision, Settings, Task, Workspace } from '../contracts';
 
-type Tables = { chats: Chat; messages: Message; workspaces: Workspace; tasks: Task; memory: Memory; revisions: Revision; profiles: Profile; runs: AgentRun };
+type Tables = { chats: Chat; messages: Message; workspaces: Workspace; tasks: Task; memory: Memory; revisions: Revision; profiles: Profile; runs: AgentRun; plans: ExecutionPlan };
 type Row = { data: string };
 
 export class Store {

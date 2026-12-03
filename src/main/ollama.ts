@@ -6,6 +6,7 @@ const tool = z.object({ function: z.object({name: z.string(), arguments: z.recor
 const chunk = z.object({
   error: z.string().optional(),
   done: z.boolean().optional(),
+  done_reason: z.string().optional(),
   prompt_eval_count: z.number().optional(),
   eval_count: z.number().optional(),
   eval_duration: z.number().optional(),
@@ -16,7 +17,7 @@ const embeddingBase = process.env.CONTINUUM_EMBED_SERVER === '1' ? 'http://127.0
 
 export type Tool = z.infer<typeof tool>;
 export type ChatInput = {role: string; content: string; images?: string[]; tool_calls?: Tool[]; tool_name?: string};
-type Request = { format?: object; tools?: object[]; tokens?: number; thinking?: boolean };
+type Request = { format?: object; tools?: object[]; tokens?: number; thinking?: boolean; context?: number };
 
 export async function api(path: '/api/tags' | '/api/ps' | '/api/embed' | '/api/show', body?: object, signal = AbortSignal.timeout(5000)): Promise<unknown> {
   const response = await fetch(base + path, {redirect:'error', signal, ...(body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {})});
@@ -45,7 +46,7 @@ export async function embeddingAvailable(model: string) {
   return installed.models.some(item => item.name === model || item.name === model+':latest');
 }
 
-export interface CompletionResult { content: string; calls: Tool[]; tokens: number; duration: number; promptTokens?: number }
+export interface CompletionResult { content: string; calls: Tool[]; tokens: number; duration: number; promptTokens?: number; doneReason?: string }
 
 export async function complete(settings: Settings, messages: ChatInput[], signal: AbortSignal, emit: (content: string, thinking: string) => void, request: Request = {}): Promise<CompletionResult> {
   const response = await fetch(base + '/api/chat', {
@@ -53,7 +54,7 @@ export async function complete(settings: Settings, messages: ChatInput[], signal
     headers:{'Content-Type':'application/json'},
     redirect:'error',
     signal:AbortSignal.any([signal,AbortSignal.timeout(180000)]),
-    body:JSON.stringify({model:settings.model,messages,stream:true,think:request.thinking ?? settings.thinking,keep_alive:settings.keepAlive,format:request.format,tools:request.tools,options:{num_ctx:settings.context,num_predict:request.tokens ?? settings.tokens,temperature:settings.temperature}}),
+    body:JSON.stringify({model:settings.model,messages,stream:true,think:request.thinking ?? settings.thinking,keep_alive:settings.keepAlive,format:request.format,tools:request.tools,options:{num_ctx:request.context ?? settings.context,num_predict:request.tokens ?? settings.tokens,temperature:settings.temperature}}),
   });
   if (!response.ok || !response.body) throw new Error('Ollama HTTP ' + response.status + '. ' + (await response.text()).slice(0,500));
   const reader = response.body.getReader();
@@ -64,6 +65,7 @@ export async function complete(settings: Settings, messages: ChatInput[], signal
   let tokens = 0;
   let promptTokens = 0;
   let duration = 0;
+  let doneReason: string | undefined;
   let done = false;
   function consume(line: string) {
     if (!line.trim()) return;
@@ -78,6 +80,7 @@ export async function complete(settings: Settings, messages: ChatInput[], signal
       tokens = item.eval_count ?? 0;
       promptTokens = item.prompt_eval_count ?? 0;
       duration = item.eval_duration ?? 0;
+      doneReason = item.done_reason;
       done = true;
     }
   }
@@ -92,7 +95,7 @@ export async function complete(settings: Settings, messages: ChatInput[], signal
     }
     consume(buffer + decoder.decode());
     if (!done) throw new Error('Ollama перервала потік відповіді.');
-    return { content, calls, tokens, promptTokens, duration };
+    return { content, calls, tokens, promptTokens, duration, doneReason };
   } finally {
     await reader.cancel().catch(() => undefined);
   }

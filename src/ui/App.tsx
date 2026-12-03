@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, PointerEvent } from 'react';
 import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, CodeXml, Folder, Globe2, History, LayoutGrid, MessageSquare, PanelLeft, PanelRight, Plus, Settings2, Shield, X } from 'lucide-react';
-import type { ActivityEvent, AgentRun, Chat, Entry, Message, Metrics, Settings, State, StreamEvent, WorkspacePermissions } from '../contracts';
+import type { ActivityEvent, AgentRun, Chat, Entry, ExecutionPlan, Message, Metrics, PlanEvent, Settings, State, StreamEvent, WorkspacePermissions } from '../contracts';
 import { access, api, bytes, date, eventName, IconButton, Timeline } from './controls';
 import { Conversation } from './Conversation';
 import type { Capture } from './Conversation';
@@ -41,6 +41,7 @@ export function App() {
   const [spaceId, setSpace] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [runs, setRuns] = useState<AgentRun[]>([]);
+  const [plans, setPlans] = useState<ExecutionPlan[]>([]);
   const [activeRun, setActiveRun] = useState<AgentRun>();
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
@@ -92,10 +93,11 @@ export function App() {
     if (event.thinking) setThinking(previous => previous + event.thinking);
     if (event.error) setError(event.error);
     if (event.done) {
-      void Promise.all([api.messages(event.chat), api.runs(event.chat)]).then(([items, loadedRuns]) => {
+      void Promise.all([api.messages(event.chat), api.runs(event.chat), api.plans(event.chat)]).then(([items, loadedRuns, loadedPlans]) => {
         if (event.chat !== active.current) return;
         setMessages(previous => reconcileMessages(previous, items));
         setRuns(loadedRuns);
+        setPlans(loadedPlans);
         setActiveRun(prev => prev && prev.status !== 'running' ? undefined : prev);
         setPending(false);
         setStream('');
@@ -113,6 +115,13 @@ export function App() {
     }
   }), []);
 
+  useEffect(() => api.onPlan((event: PlanEvent) => {
+    if (event.chat !== active.current) return;
+    setPlans(previous => previous.some(item => item.id === event.plan.id)
+      ? previous.map(item => item.id === event.plan.id ? event.plan : item)
+      : [...previous, event.plan]);
+  }), []);
+
   useEffect(() => {
     setTree([]);
     if (space && space.mode !== 'chat') void run(async () => setTree(await api.tree({ id: space.id, path: '' })));
@@ -123,6 +132,7 @@ export function App() {
     setChat(undefined);
     setMessages([]);
     setRuns([]);
+    setPlans([]);
     setActiveRun(undefined);
     setStream('');
     setThinking('');
@@ -136,10 +146,11 @@ export function App() {
     setChat(item);
     if (item.workspace) setSpace(item.workspace);
     await run(async () => {
-      const [rows, loadedRuns] = await Promise.all([api.messages(item.id), api.runs(item.id)]);
+      const [rows, loadedRuns, loadedPlans] = await Promise.all([api.messages(item.id), api.runs(item.id), api.plans(item.id)]);
       if (active.current === item.id) {
         setMessages(rows);
         setRuns(loadedRuns);
+        setPlans(loadedPlans);
       }
     });
   }
@@ -177,9 +188,10 @@ export function App() {
         clientMessageId,
       });
       if (active.current === item.id) {
-        const [rows, loadedRuns] = await Promise.all([api.messages(item.id), api.runs(item.id)]);
+        const [rows, loadedRuns, loadedPlans] = await Promise.all([api.messages(item.id), api.runs(item.id), api.plans(item.id)]);
         setMessages(previous => reconcileMessages(previous, rows));
         setRuns(loadedRuns);
+        setPlans(loadedPlans);
         setPending(false);
         setStream('');
       }
@@ -272,6 +284,7 @@ export function App() {
         workspaces={state?.workspaces ?? []}
         messages={messages}
         runs={runs}
+        plans={plans}
         activeRun={activeRun}
         stream={stream}
         thinking={thinking}
@@ -308,6 +321,25 @@ export function App() {
           setSpace(workspaceId);
           setTarget({ path, name: path.split('/').at(-1) ?? path, directory: false, revisionId, diff });
           go('spaces');
+        }}
+        onPausePlan={planId => {
+          void run(async () => {
+            const updated = await api.pausePlan(planId);
+            setPlans(prev => prev.map(p => p.id === updated.id ? updated : p));
+            setPending(false);
+          });
+        }}
+        onResumePlan={planId => {
+          setPending(true);
+          setStream('');
+          void run(() => api.resumePlan(planId)).finally(() => setPending(false));
+        }}
+        onCancelPlan={planId => {
+          void run(async () => {
+            const updated = await api.cancelPlan(planId);
+            setPlans(prev => prev.map(p => p.id === updated.id ? updated : p));
+            setPending(false);
+          });
         }}
       /> : <div className="page"><h1>{title}</h1>
         {view === 'inbox' && <Inbox chats={state?.chats ?? []} open={item => void openChat(item)} />}

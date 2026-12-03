@@ -3,8 +3,9 @@ import type { FormEvent, ReactElement, ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import { ArrowUp, Atom, CircleStop, Copy, File, Folder, Paperclip, RotateCcw, Settings2, X } from 'lucide-react';
-import type { AgentRun, Chat, Message, Workspace } from '../contracts';
+import type { AgentRun, Chat, ExecutionPlan, Message, Workspace } from '../contracts';
 import { ActivityBlock } from './ActivityBlock';
+import { PlanBlock } from './PlanBlock';
 import { api, date, IconButton } from './controls';
 
 export type Capture = 'off' | 'page' | 'image';
@@ -14,6 +15,7 @@ type Props = {
   workspaces: Workspace[];
   messages: Message[];
   runs: AgentRun[];
+  plans: ExecutionPlan[];
   activeRun?: AgentRun;
   stream: string;
   thinking: string;
@@ -32,6 +34,9 @@ type Props = {
   onBindWorkspace: (workspaceId: string) => void;
   onOpenWorkspace: (workspaceId: string) => void;
   onOpenFile: (workspaceId: string, path: string, revisionId?: string, diff?: boolean) => void;
+  onPausePlan: (planId: string) => void;
+  onResumePlan: (planId: string) => void;
+  onCancelPlan: (planId: string) => void;
 };
 
 function extract(node: ReactNode): string {
@@ -45,7 +50,7 @@ export function Conversation(props: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const prevCount = useRef(0);
-  const { messages, runs, activeRun, stream, thinking, pending, chat, space, workspaces, text, attachments, capture } = props;
+  const { messages, runs, plans, activeRun, stream, thinking, pending, chat, space, workspaces, text, attachments, capture } = props;
 
   const allRuns: AgentRun[] = [];
   const seenRuns = new Set<string>();
@@ -62,6 +67,7 @@ export function Conversation(props: Props) {
 
   const assistantRunIds = new Set(messages.map(m => m.runId).filter((id): id is string => Boolean(id)));
   const renderedRunIds = new Set<string>();
+  const renderedPlanIds = new Set<string>();
 
   useEffect(() => {
     const el = scroller.current;
@@ -71,7 +77,7 @@ export function Conversation(props: Props) {
     if (addedMessage || nearBottom.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages, stream, pending, activeRun?.operations.length]);
+  }, [messages, stream, pending, activeRun?.operations.length, plans]);
 
   return <div className="conversation">
     <div className="conversation__workspace">
@@ -118,11 +124,18 @@ export function Conversation(props: Props) {
         }
 
         const postRuns: AgentRun[] = [];
+        const postPlans: ExecutionPlan[] = [];
         if (item.role === 'user') {
           for (const candidate of allRuns) {
             if (candidate.messageId === item.id && !assistantRunIds.has(candidate.id) && !renderedRunIds.has(candidate.id)) {
               renderedRunIds.add(candidate.id);
               postRuns.push(candidate);
+            }
+          }
+          for (const candidate of plans) {
+            if (candidate.messageId === item.id && !renderedPlanIds.has(candidate.id)) {
+              renderedPlanIds.add(candidate.id);
+              postPlans.push(candidate);
             }
           }
         }
@@ -145,10 +158,12 @@ export function Conversation(props: Props) {
               <button type="button" className="button" onClick={() => props.onRetryMessage(item)}><RotateCcw size={14} />Повторити</button>
             </div>}
           </article>
+          {postPlans.map(plan => <PlanBlock key={plan.id} plan={plan} onPause={props.onPausePlan} onResume={props.onResumePlan} onCancel={props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
           {postRuns.map(run => <ActivityBlock key={run.id} run={run} onOpenFile={props.onOpenFile} />)}
         </div>;
       })}
 
+      {plans.filter(plan => !renderedPlanIds.has(plan.id)).map(plan => <PlanBlock key={plan.id} plan={plan} onPause={props.onPausePlan} onResume={props.onResumePlan} onCancel={props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
       {activeRun && !renderedRunIds.has(activeRun.id) && <ActivityBlock run={activeRun} onOpenFile={props.onOpenFile} />}
       {thinking && <details className="message__thinking"><summary>Технічний потік thinking</summary><pre>{thinking}</pre></details>}
       {pending && <article className="message"><div className="message__meta"><span className="message__author">Continuum</span></div>{stream ? <Markdown rehypePlugins={[rehypeHighlight]}>{stream}</Markdown> : <span className="muted">Обробляю запит…</span>}</article>}

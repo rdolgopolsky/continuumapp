@@ -107,9 +107,11 @@ export function Preferences({settings,health,modify,run}:{settings:Settings;heal
     <NumberField title="Максимум токенів відповіді" value={settings.tokens} min={16} max={8192} commit={tokens => modify({tokens})}/>
     <NumberField title="Температура" value={settings.temperature} min={0} max={2} decimal commit={temperature => modify({temperature})}/>
     <NumberField title="Утримання в пам’яті, с" value={settings.keepAlive} min={0} max={1800} commit={keepAlive => modify({keepAlive})}/>
-    <NumberField title="Максимум ітерацій агента" value={settings.maxIterations} min={1} max={30} commit={maxIterations => modify({maxIterations})}/>
-    <NumberField title="Ліміт часу завдання, с" value={settings.maxTaskSeconds} min={30} max={900} commit={maxTaskSeconds => modify({maxTaskSeconds})}/>
-    <NumberField title="Ліміт токенів завдання" value={settings.maxTaskTokens} min={512} max={65536} commit={maxTaskTokens => modify({maxTaskTokens})}/>
+    <NumberField title="Максимум ітерацій агента" value={settings.maxIterations} min={1} max={50} commit={maxIterations => modify({maxIterations})}/>
+    <NumberField title="Ліміт часу завдання, с" value={settings.maxTaskSeconds} min={30} max={3600} commit={maxTaskSeconds => modify({maxTaskSeconds})}/>
+    <NumberField title="Ліміт токенів завдання" value={settings.maxTaskTokens} min={512} max={524288} commit={maxTaskTokens => modify({maxTaskTokens})}/>
+    <NumberField title="Ліміт викликів інструментів" value={settings.maxToolCalls} min={4} max={300} commit={maxToolCalls => modify({maxToolCalls})}/>
+    <NumberField title="Повторні спроби етапу" value={settings.maxStageRetries} min={0} max={5} commit={maxStageRetries => modify({maxStageRetries})}/>
     <SettingToggle title="Thinking для сумісних моделей" value={settings.thinking} change={thinking => modify({thinking})}/>
     <SettingToggle title="Згортати у системний трей" value={settings.tray} change={tray => modify({tray})}/>
     {createShortcut && <>
