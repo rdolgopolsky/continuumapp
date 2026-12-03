@@ -1,0 +1,9 @@
+node_modules/
+dist/
+release/
+.cache/
+playwright-report/
+test-results/
+.continuum-test/
+continuum-test-data/
+continuum-local/

@@ -1,0 +1,364 @@
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent, PointerEvent } from 'react';
+import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, CodeXml, Folder, Globe2, History, LayoutGrid, MessageSquare, PanelLeft, PanelRight, Plus, Settings2, Shield, X } from 'lucide-react';
+import type { ActivityEvent, AgentRun, Chat, Entry, Message, Metrics, Settings, State, StreamEvent, WorkspacePermissions } from '../contracts';
+import { access, api, bytes, date, eventName, IconButton, Timeline } from './controls';
+import { Conversation } from './Conversation';
+import type { Capture } from './Conversation';
+import { WorkspaceView, Tree } from './WorkspaceView';
+import type { FileTarget } from './WorkspaceView';
+import { BrowserView } from './BrowserView';
+import { Autonomy, Experiment, Inbox, MemoryPage, Preferences, Tasks } from './Pages';
+
+const sections = [
+  ['spaces', 'Робочі простори', Folder], ['tasks', 'Завдання', LayoutGrid], ['memory', 'Пам’ять', BookOpen],
+  ['autonomy', 'Автономність', Atom], ['experiment', 'Експеримент', Activity], ['log', 'Журнал активності', History],
+  ['browser', 'Браузер', Globe2], ['settings', 'Налаштування', Settings2],
+] as const;
+type View = 'chat' | 'inbox' | typeof sections[number][0];
+
+function mergeIncomingMessage(list: Message[], incoming: Message): Message[] {
+  const index = list.findIndex(item => item.id === incoming.id || (Boolean(incoming.clientMessageId) && item.clientMessageId === incoming.clientMessageId));
+  if (index >= 0) {
+    const next = [...list];
+    next[index] = { ...incoming, status: incoming.status ?? 'sent' };
+    return next;
+  }
+  return [...list, incoming];
+}
+
+function reconcileMessages(prev: Message[], serverRows: Message[]): Message[] {
+  const failedLocal = prev.filter(item => item.status === 'failed' && !serverRows.some(s => s.id === item.id || (Boolean(item.clientMessageId) && s.clientMessageId === item.clientMessageId)));
+  const merged = serverRows.map(item => ({ ...item, status: item.status ?? 'sent' as const }));
+  return [...merged, ...failedLocal];
+}
+
+export function App() {
+  const [state, setState] = useState<State>();
+  const [health, setHealth] = useState<Metrics>();
+  const [view, setView] = useState<View>('chat');
+  const [chat, setChat] = useState<Chat>();
+  const [spaceId, setSpace] = useState('');
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [runs, setRuns] = useState<AgentRun[]>([]);
+  const [activeRun, setActiveRun] = useState<AgentRun>();
+  const [text, setText] = useState('');
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [capture, setCapture] = useState<Capture>('off');
+  const [stream, setStream] = useState('');
+  const [thinking, setThinking] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const [tree, setTree] = useState<Entry[]>([]);
+  const [target, setTarget] = useState<FileTarget>();
+  const [leftPreview, setLeft] = useState<number>();
+  const [rightPreview, setRight] = useState<number>();
+  const active = useRef<string | undefined>(undefined);
+  const currentChat = state?.chats.find(item => item.id === chat?.id) ?? chat;
+  const effectiveSpaceId = view === 'chat' && currentChat?.workspace ? currentChat.workspace : spaceId;
+  const space = state?.workspaces.find(item => item.id === effectiveSpaceId);
+  const settings = state?.settings;
+  const unread = state?.chats.reduce((sum, item) => sum + item.unread, 0) ?? 0;
+
+  async function run<T>(work: () => Promise<T>) {
+    setError('');
+    try { return await work(); } catch (failure) {
+      const message = failure instanceof Error ? failure.message : String(failure);
+      setError(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, ''));
+      return undefined;
+    }
+  }
+
+  useEffect(() => {
+    void run(async () => setState(await api.state()));
+    const unsub = api.onState(setState);
+    const track = async () => {
+      try { setHealth(await api.metrics()); } catch { setHealth(undefined); }
+    };
+    void track();
+    const timer = setInterval(() => void track(), 5000);
+    return () => { unsub(); clearInterval(timer); };
+  }, []);
+
+  useEffect(() => api.onStream((event: StreamEvent) => {
+    if (event.message) {
+      if (event.chat === active.current) {
+        setMessages(previous => mergeIncomingMessage(previous, event.message!));
+      }
+      return;
+    }
+    if (event.chat !== active.current) return;
+    if (event.content) setStream(previous => previous + event.content);
+    if (event.thinking) setThinking(previous => previous + event.thinking);
+    if (event.error) setError(event.error);
+    if (event.done) {
+      void Promise.all([api.messages(event.chat), api.runs(event.chat)]).then(([items, loadedRuns]) => {
+        if (event.chat !== active.current) return;
+        setMessages(previous => reconcileMessages(previous, items));
+        setRuns(loadedRuns);
+        setActiveRun(prev => prev && prev.status !== 'running' ? undefined : prev);
+        setPending(false);
+        setStream('');
+      }).catch(() => setPending(false));
+    }
+  }), []);
+
+  useEffect(() => api.onActivity((event: ActivityEvent) => {
+    if (event.chat !== active.current) return;
+    setActiveRun(event.run);
+    if (event.run.status !== 'running') {
+      setRuns(previous => previous.some(item => item.id === event.run.id)
+        ? previous.map(item => item.id === event.run.id ? event.run : item)
+        : [...previous, event.run]);
+    }
+  }), []);
+
+  useEffect(() => {
+    setTree([]);
+    if (space && space.mode !== 'chat') void run(async () => setTree(await api.tree({ id: space.id, path: '' })));
+  }, [space?.id, space?.mode]);
+
+  function fresh() {
+    active.current = undefined;
+    setChat(undefined);
+    setMessages([]);
+    setRuns([]);
+    setActiveRun(undefined);
+    setStream('');
+    setThinking('');
+    setPending(false);
+    setView('chat');
+  }
+
+  async function openChat(item: Chat) {
+    fresh();
+    active.current = item.id;
+    setChat(item);
+    if (item.workspace) setSpace(item.workspace);
+    await run(async () => {
+      const [rows, loadedRuns] = await Promise.all([api.messages(item.id), api.runs(item.id)]);
+      if (active.current === item.id) {
+        setMessages(rows);
+        setRuns(loadedRuns);
+      }
+    });
+  }
+
+  async function submitPrompt(submittedText: string, submittedAttachments: string[], submittedCapture: Capture, existingClientId?: string) {
+    const clientMessageId = existingClientId ?? crypto.randomUUID();
+    const optimistic: Message = {
+      id: clientMessageId,
+      clientMessageId,
+      chat: active.current ?? 'pending',
+      role: 'user',
+      content: submittedText || 'Проаналізуй вкладення.',
+      created: Date.now(),
+      status: 'sending',
+    };
+    setError('');
+    setPending(true);
+    setStream('');
+    setThinking('');
+    setActiveRun(undefined);
+    setMessages(previous => existingClientId
+      ? previous.map(m => m.clientMessageId === existingClientId || m.id === existingClientId ? { ...m, status: 'sending', error: undefined } : m)
+      : [...previous, optimistic]);
+
+    try {
+      const item = chat ?? await api.newChat(space?.id);
+      active.current = item.id;
+      setChat(item);
+      await api.send({
+        chat: item.id,
+        text: submittedText,
+        attachments: submittedAttachments,
+        browserImage: submittedCapture === 'image',
+        browserPage: submittedCapture === 'page',
+        clientMessageId,
+      });
+      if (active.current === item.id) {
+        const [rows, loadedRuns] = await Promise.all([api.messages(item.id), api.runs(item.id)]);
+        setMessages(previous => reconcileMessages(previous, rows));
+        setRuns(loadedRuns);
+        setPending(false);
+        setStream('');
+      }
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : String(failure);
+      const clean = message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '');
+      setError(clean);
+      setMessages(previous => previous.map(m => (m.clientMessageId === clientMessageId || m.id === clientMessageId)
+        ? { ...m, status: 'failed', error: clean }
+        : m));
+      setPending(false);
+    }
+  }
+
+  function send(event: FormEvent) {
+    event.preventDefault();
+    if (pending || (!text.trim() && !attachments.length && capture === 'off')) return;
+    const submittedText = text;
+    const submittedAttachments = attachments;
+    const submittedCapture = capture;
+    setText('');
+    setAttachments([]);
+    setCapture('off');
+    void submitPrompt(submittedText, submittedAttachments, submittedCapture);
+  }
+
+  async function pick(folder: boolean, attach = false) {
+    await run(async () => {
+      const items = await api.pick(folder ? 'folder' : 'files');
+      if (!items.length) return;
+      setState(await api.state());
+      if (attach) setAttachments(previous => [...new Set([...previous, ...items.map(item => item.root)])].slice(0, 6));
+      else { setSpace(items[0].id); setTarget(undefined); setView('spaces'); }
+    });
+  }
+
+  function modify(values: Partial<Settings>) {
+    return settings ? run(async () => setState(await api.settings({ ...settings, ...values }))) : Promise.resolve();
+  }
+
+  function drag(side: 'left' | 'right', event: PointerEvent<HTMLDivElement>) {
+    if (!settings) return;
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const start = event.clientX;
+    const current = settings[side];
+    const preview = side === 'left' ? setLeft : setRight;
+    let value = current;
+    const move = (pointer: globalThis.PointerEvent) => {
+      value = Math.max(175, Math.min(side === 'left' ? 380 : 520, current + (pointer.clientX - start) * (side === 'left' ? 1 : -1)));
+      preview(value);
+    };
+    const end = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+      void modify({ [side]: value }).finally(() => preview(undefined));
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  }
+
+  function go(next: View) { setView(next); setError(''); }
+
+  const title = view === 'chat' ? currentChat?.title ?? 'Новий чат' : view === 'inbox' ? 'Вхідні' : sections.find(section => section[0] === view)?.[1];
+
+  return <div className="shell" data-theme={settings?.theme ?? 'dark'} style={{ gridTemplateColumns: `${leftPreview ?? settings?.left ?? 235}px minmax(0,1fr) ${rightPreview ?? settings?.right ?? 290}px` }}>
+    <aside className="sidebar">
+      <div className="brand"><div className="brand__mark"><Atom size={22} /></div><div><strong>Continuum</strong><small>Локальний агент</small></div></div>
+      <button className="button button--primary sidebar__new" onClick={fresh}><Plus size={17} />Новий чат</button>
+      <nav className="navigation" aria-label="Навігація">
+        <button className={view === 'inbox' ? 'navigation__item navigation__item--active' : 'navigation__item'} onClick={() => go('inbox')}><Bell size={16} />Вхідні{unread > 0 && <b className="navigation__count">{unread}</b>}</button>
+        {sections.map(([key, label, Icon]) => <button key={key} className={view === key ? 'navigation__item navigation__item--active' : 'navigation__item'} onClick={() => go(key)}><Icon size={16} />{label}</button>)}
+      </nav>
+      <div className="sidebar__history"><h2>Історія чатів</h2>{state?.chats.filter(item => !item.autonomous).map(item => <button key={item.id} className="navigation__item" onClick={() => void openChat(item)}><MessageSquare size={14} /><span>{item.title}</span>{item.unread > 0 && <b className="navigation__count">{item.unread}</b>}</button>)}</div>
+      <div className="sidebar__status"><i data-online={health?.online ?? false} />{health?.online ? 'Ollama підключено' : 'Ollama недоступна'}</div>
+      {Boolean(settings?.left) && <div className="sidebar__resize" onPointerDown={event => drag('left', event)} />}
+    </aside>
+    <main className="main">
+      <header className="topbar"><div className="topbar__title"><span>Continuum</span><ChevronRight size={14} /><strong>{title}</strong></div>{settings && <div className="topbar__actions">
+        <IconButton label="Ліва панель" onClick={() => void modify({ left: settings.left ? 0 : 235 })}><PanelLeft size={17} /></IconButton>
+        <IconButton label="Права панель" onClick={() => void modify({ right: settings.right ? 0 : 290 })}><PanelRight size={17} /></IconButton>
+        <IconButton label="Аварійна зупинка" onClick={() => void run(() => api.emergency())}><CircleStop size={17} /></IconButton>
+      </div>}</header>
+      {error && <div className="alert" role="alert"><span>{error}</span><IconButton label="Закрити повідомлення" onClick={() => setError('')}><X size={16} /></IconButton></div>}
+      {view === 'chat' ? <Conversation
+        chat={currentChat}
+        space={space}
+        workspaces={state?.workspaces ?? []}
+        messages={messages}
+        runs={runs}
+        activeRun={activeRun}
+        stream={stream}
+        thinking={thinking}
+        pending={pending}
+        text={text}
+        attachments={attachments}
+        capture={capture}
+        model={settings?.model ?? 'Ollama'}
+        onSubmit={send}
+        onText={setText}
+        onAttachments={setAttachments}
+        onCapture={setCapture}
+        onPick={folder => void pick(folder, !folder)}
+        onRetry={() => {
+          if (!currentChat) return;
+          setPending(true); setStream(''); setThinking(''); setActiveRun(undefined);
+          void run(() => api.retry(currentChat.id)).finally(() => setPending(false));
+        }}
+        onRetryMessage={failed => {
+          void submitPrompt(failed.content, [], 'off', failed.clientMessageId ?? failed.id);
+        }}
+        onBindWorkspace={workspaceId => {
+          setSpace(workspaceId);
+          if (currentChat) {
+            void run(async () => setState(await api.chatWorkspace({ chat: currentChat.id, workspace: workspaceId })));
+          }
+        }}
+        onOpenWorkspace={workspaceId => {
+          setSpace(workspaceId);
+          setTarget(undefined);
+          go('spaces');
+        }}
+        onOpenFile={(workspaceId, path, revisionId, diff) => {
+          setSpace(workspaceId);
+          setTarget({ path, name: path.split('/').at(-1) ?? path, directory: false, revisionId, diff });
+          go('spaces');
+        }}
+      /> : <div className="page"><h1>{title}</h1>
+        {view === 'inbox' && <Inbox chats={state?.chats ?? []} open={item => void openChat(item)} />}
+        {view === 'spaces' && <WorkspaceView
+          key={space?.id ?? ''}
+          items={state?.workspaces ?? []}
+          space={space}
+          processes={state?.processes ?? []}
+          choose={item => { setSpace(item.id); setTarget(undefined); }}
+          pick={folder => void pick(folder)}
+          run={run}
+          theme={settings?.theme ?? 'dark'}
+          chat={() => {
+            if (space) {
+              void run(async () => {
+                const created = await api.newChat(space.id);
+                setState(await api.state());
+                await openChat(created);
+              });
+            } else {
+              fresh();
+            }
+          }}
+          onMode={mode => {
+            if (space) void run(async () => setState(await api.workspace({ id: space.id, mode, background: mode !== 'chat' && Boolean(space.background) })));
+          }}
+          onPermissions={(mode, permissions: WorkspacePermissions, background) => {
+            if (space) void run(async () => setState(await api.workspace({ id: space.id, mode, background, permissions })));
+          }}
+          target={target}
+          tree={tree}
+          onTree={setTree}
+        />}
+        {view === 'tasks' && state && <Tasks state={state} run={run} openChat={item => void openChat(item)} />}
+        {view === 'memory' && state && <MemoryPage run={run} workspace={spaceId} profile={state.profile} />}
+        {view === 'autonomy' && state && <Autonomy state={state} modify={values => void modify(values)} />}
+        {view === 'settings' && settings && <Preferences settings={settings} health={health} modify={values => void modify(values)} run={run} />}
+        {view === 'experiment' && state && <Experiment state={state} run={run} changed={value => { setState(value); setSpace(''); fresh(); setView('experiment'); }} />}
+        {view === 'log' && <Timeline items={state?.audit ?? []} />}
+        {view === 'browser' && <BrowserView run={run} capture={mode => { setCapture(mode); go('chat'); }} />}
+      </div>}
+    </main>
+    <aside className="inspector">
+      {Boolean(settings?.right) && <div className="inspector__resize" onPointerDown={event => drag('right', event)} />}
+      <div className="inspector__header"><CodeXml size={18} /><strong>Робочий контекст</strong></div>
+      <section className="inspector__section"><h2><Activity size={16} />Агент</h2><div className="inspector__row"><span>Стан</span><b>{pending || state?.busy ? 'Працює' : health?.online ? 'Готовий' : 'Офлайн'}</b></div><div className="inspector__row"><span>Автономність</span><b>{settings?.autonomous && !settings.gameMode ? 'Активна' : 'Вимкнена'}</b></div>{state?.next && <div className="inspector__row"><span>Наступний цикл</span><b>{date(state.next)}</b></div>}</section>
+      <section className="inspector__section"><h2><Folder size={16} />Файли</h2>{space ? <><button className="button inspector__space" onClick={() => go('spaces')}>{space.name}</button><Tree items={tree.slice(0, 30)} open={entry => { setTarget({ ...entry }); go('spaces'); }} /></> : <button className="button" onClick={() => void pick(true)}><Plus size={15} />Додати папку</button>}</section>
+      <section className="inspector__section"><h2><Shield size={16} />Дозволи</h2><div className="inspector__row"><span>Режим доступу</span><b>{space ? access[space.mode] : 'Лише чат'}</b></div></section>
+      <section className="inspector__section"><h2><Activity size={16} />Ресурси</h2><div className="inspector__row"><span>CPU</span><b>{health?.cpu == null ? '—' : Math.round(health.cpu) + '%'}</b></div><div className="inspector__row"><span>RAM</span><b>{health ? bytes(health.ram) + ' / ' + bytes(health.ramTotal) : '—'}</b></div><div className="inspector__row"><span>VRAM моделі</span><b>{health?.vram == null ? '—' : bytes(health.vram)}</b></div></section>
+      <section className="inspector__section"><h2><LayoutGrid size={16} />Відкриті завдання</h2>{state?.tasks.filter(item => item.status === 'open').slice(0, 5).map(item => <p className="inspector__task" key={item.id}>{item.title}</p>)}{!state?.tasks.some(item => item.status === 'open') && <span className="muted">Немає відкритих завдань</span>}</section>
+      <section className="inspector__section"><h2><History size={16} />Останні події</h2>{state?.audit.slice(0, 4).map(item => <div className="inspector__row" key={item.id}><span>{eventName(item.kind)}</span><b>{date(item.created)}</b></div>)}</section>
+    </aside>
+  </div>;
+}

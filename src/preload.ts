@@ -1,0 +1,57 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { ActivityEvent, Approval, Continuum, State, StreamEvent } from './contracts';
+
+function subscribe<T>(channel: string, listener: (value: T) => void) {
+  const receiver = (_event: unknown, value: T) => listener(value);
+  ipcRenderer.on(channel, receiver);
+  return () => ipcRenderer.removeListener(channel, receiver);
+}
+
+const api: Continuum = {
+  state: () => ipcRenderer.invoke('state'),
+  createDesktopShortcut: () => ipcRenderer.invoke('desktop-shortcut'),
+  settings: value => ipcRenderer.invoke('settings', value),
+  newChat: workspace => ipcRenderer.invoke('new-chat', workspace),
+  chatWorkspace: input => ipcRenderer.invoke('chat-workspace', input),
+  messages: chat => ipcRenderer.invoke('messages', chat),
+  runs: chat => ipcRenderer.invoke('runs', chat),
+  send: input => ipcRenderer.invoke('send', input),
+  retry: chat => ipcRenderer.invoke('retry', chat),
+  stop: () => ipcRenderer.invoke('stop'),
+  emergency: () => ipcRenderer.invoke('emergency'),
+  pick: kind => ipcRenderer.invoke('pick', kind),
+  attachmentPath: file => {
+    const path = webUtils.getPathForFile(file);
+    if (path) ipcRenderer.send('drag-authorize',path);
+    return path;
+  },
+  workspace: input => ipcRenderer.invoke('workspace', input),
+  tree: input => ipcRenderer.invoke('tree', input),
+  file: input => ipcRenderer.invoke('file', input),
+  search: input => ipcRenderer.invoke('search', input),
+  save: input => ipcRenderer.invoke('save', input),
+  mkdir: input => ipcRenderer.invoke('mkdir', input),
+  revisions: input => ipcRenderer.invoke('revisions', input),
+  deletedFiles: id => ipcRenderer.invoke('deleted-files', id),
+  restore: input => ipcRenderer.invoke('restore', input),
+  memory: query => ipcRenderer.invoke('memory', query),
+  addMemory: input => ipcRenderer.invoke('add-memory', input),
+  deleteMemory: id => ipcRenderer.invoke('delete-memory', id),
+  addTask: title => ipcRenderer.invoke('add-task', title),
+  taskStatus: input => ipcRenderer.invoke('task-status', input),
+  taskGrant: input => ipcRenderer.invoke('task-grant', input),
+  profile: input => ipcRenderer.invoke('profile', input),
+  metrics: () => ipcRenderer.invoke('metrics'),
+  processes: () => ipcRenderer.invoke('processes'),
+  stopProcess: id => ipcRenderer.invoke('stop-process', id),
+  export: input => ipcRenderer.invoke('export', input),
+  terminal: input => ipcRenderer.invoke('terminal', input),
+  browser: input => ipcRenderer.invoke('browser', input),
+  onStream: listener => subscribe<StreamEvent>('stream-event', listener),
+  onState: listener => subscribe<State>('state-event', listener),
+  onActivity: listener => subscribe<ActivityEvent>('activity-event', listener),
+  onApproval: listener => subscribe<Approval>('approval-event', listener),
+};
+
+contextBridge.exposeInMainWorld('continuum', api);
+
