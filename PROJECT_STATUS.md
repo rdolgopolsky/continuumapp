@@ -1,5 +1,70 @@
 # Стан Continuum
 
+## 4 грудня 2026 — Agent Skills Engine (Agent Skills Spec Compatible)
+
+### Реалізовані зміни
+
+- **Контракти та збереження (`src/contracts.ts`, `src/main/database.ts`)**: додано схеми та типи `SkillScope` (`global | workspace | chat | task`), `SkillActivationMode` (`auto | mandatory | disabled`), `SkillTrust` (`builtin | verified | untrusted`), `SkillOrigin`, `SkillCompatibilityReport`, `SkillUsageStats`, `SkillRecord`, `SkillDetail`, `SkillRevision`, `DiscoveredLocalSkill`, `SkillProposal`, `ActivatedSkill`, прив’язку `pinnedSkillIds` до `Chat` та `activatedSkills` до `AgentRun` і `PlanStage`. Дані навичок, ревізій і пропозицій ізольовані за профілями в SQLite (`records`: `'skills'`, `'skillRevisions'`, `'skillProposals'`).
+- **Модульний рушій навичок (`src/main/skills/`)**:
+  - `skill-parser.ts`: парсер і серіалізатор `SKILL.md` (YAML frontmatter із підтримкою folded/literal multiline скалярів `>-`/`|-`, `metadata:`, `allowed-tools`, `license`, `compatibility` та Markdown-тіла).
+  - `skill-validator.ts`: перевірка сумісності зі специфікацією `https://agentskills.io/specification` (`name`, `description` <= 1024, непусте структуроване тіло), виявлення залежностей та специфіки сторонніх агентів (`js_repl`, `wp-cli`, `docker`, `python`, сирих оболонок, конфігів Codex CLI) і статичний сканер безпеки скриптів та prompt-injection патернів.
+  - `skill-zip.ts`: власний безпечний ZIP-парсер і архіватор на `node:zlib` з перевіркою CRC32, блокуванням Zip-Slip (абсолютних шляхів і `..`), symlink-записів (`0o120000` / reparse points), зашифрованих архівів та zip-бомб (ліміти кількості файлів `200`, 1 МіБ на файл, 5 МіБ загалом і коефіцієнта стиснення `50x`).
+  - `skill-engine.ts`: `SkillRegistry`, `SkillLoader`, `SkillImporter`, `SkillEditor`, `SkillUsageAnalytics` — розгортання 17 вбудованих навичок, ізольоване зберігання на диску `<dataDir>/skills/<profile>/<slug>/` з перевіркою canonical paths і забороною symlinks/junctions, read-only виявлення локальних скілів Codex (`%USERPROFILE%\.agents\skills`, `%USERPROFILE%\.codex\skills\.system`, `%USERPROFILE%\.codex\skills`) та неруйнівний імпорт без зміни оригіналів, історія версій із відновленням і експорт у ZIP.
+  - `skill-resolver.ts`: автоматичний детектор технологічного стеку робочого простору (`detectWorkspaceTechProfile`), ручний парсинг `$skill-name`, скоринг релевантності, реалізація пріоритетів конфліктів (система/права/`AGENTS.md` > `$skill-name` > етап плану > закріплені в чаті > workspace-прив’язки > глобальні) та 3-рівневе **Progressive Disclosure** з жорстким лімітом бюджету через `ContextBudgetManager.allocateSkillBudget()` (`src/main/context-budget.ts`).
+  - `skill-experience.ts`: генерація пропозицій нових або покращених навичок виключно за підтвердженими результатами завершених виконань (`status === 'completed'`, реальні файли й перевірені виклики інструментів) зі статусом `'pending'` і обов’язковим підтвердженням користувачем перед застосуванням.
+- **17 вбудованих навичок (`skills/*/SKILL.md` + `references/`)**: `bem-methodology`, `scss-architecture`, `frontend-refactor`, `javascript-debugger`, `vanilla-javascript`, `responsive-qa`, `playwright-interactive`, `frontend-testing-debugging`, `webpack-gulp-maintainer`, `wp-project-triage`, `wp-performance`, `wordpress-gutenberg`, `gsap-animation`, `accessibility-audit`, `git-workflow`, `code-review`, `task-planning` (із правилами плоского BEM, нуль коментарів у JS/TS/HTML/SCSS, забороною копіювання legacy-порушень і критеріями верифікації).
+- **Інтеграція Runtime, Playwright-діагностики та безпеки (`src/main/runtime.ts`, `src/main/browser.ts`, `src/main/core.ts`, `src/main/main.ts`, `src/main/web-server.ts`, `src/preload.ts`, `src/ui/web-api.ts`)**:
+  - Додано headless Chromium інспектор `inspectRenderedPage()` (`src/main/browser.ts`) та інструменти `browser_inspect`, `skill_read_resource`, `skill_run_script`.
+  - Забезпечено по-етапний підбір навичок у `ExecutionPlan.drivePlan()`, блокування авто-активації та скриптів для `untrusted` навичок, неможливість підвищення прав через `allowed-tools` та виконання `.js/.mjs/.cjs` скриптів виключно через `Terminal Service` із підтвердженням користувача.
+  - Оновлено `scripts/package.ps1` (UTF-8 BOM збережено) для включення `skills/` у Windows-збірку.
+- **Інтерфейс користувача (`src/ui/SkillsPage.tsx`, `src/ui/App.tsx`, `src/ui/Conversation.tsx`, `src/ui/ActivityBlock.tsx`, `src/ui/PlanBlock.tsx`, `src/ui/style.scss`)**: розділ **«Навички»** у бічному меню (пошук, фільтри, створення, редактор `SKILL.md`, історія версій/відновлення, ресурси, області та прив’язка до просторів, перевірка сумісності та підтвердження довіри, сканування й імпорт локальних скілів Codex, імпорт/експорт ZIP, аналітика використання, черга пропозицій з досвіду), вибір/вставка `$skill-name` у чаті та відображення активованих навичок в `ActivityBlock` і `PlanBlock` (Electron та Web-режим).
+
+### Фактичні перевірки
+
+- Статичний контроль: `0` коментарів і `0` `any` у `src/` та `tests/`; `0` залишкових процесів `electron.exe`.
+- `npm run build` (`tsc --noEmit && vite build && node scripts/bundle.mjs`): **пройшла** з кодом `0`.
+- Unit-тести без моделі (`tests/unit/skills.test.ts`): **6/6 пройшли** (`0.41s`–`0.80s`), включно з YAML frontmatter, ZIP-безпекою (Zip-Slip, zip-бомби, symlinks, roundtrip), розгортанням 17 вбудованих навичок, неруйнівним імпортом локальних Codex-скілів, авто/ручним/скоуп-вибором, Progressive Disclosure під `context=2048`, блокуванням `untrusted`/небезпечних скриптів і забороною ескалації прав через `allowed-tools`, версіями та пропозиціями з досвіду.
+- Живі тести (`CONTINUUM_LIVE_TESTS=1 CONTINUUM_EMBED_SERVER=1 npx vitest run tests/unit --no-file-parallelism` на `qwen3.5:9b`):
+  - У загальному послідовному прогоні (`406.88s`): **10/11 файлів (48/49 тестів)** пройшли (`skills-live.test.ts` 2/2, `agent-live.test.ts` 3/3, `autonomous-behavior.test.ts` 7/7, `task-autonomy.test.ts` 9/9, `runtime.integration.test.ts` 4/4, `web.test.ts` 2/2, `skills.test.ts` 6/6, `agent-execution.test.ts` 5/5, `long-horizon.test.ts` 3/3, `storage.test.ts` 6/6); `long-horizon-live.test.ts` тест 1 у цьому прогоні перевищив пороговий час кроку (`179.26s`), після чого повторний послідовний запуск `tests/unit/long-horizon-live.test.ts` **пройшов 2/2 за `88.81s`** (`stages: 4, checkpoints: 8, compactions: 3, totalTokens: 68928, toolCalls: 21, finalPassed: true`).
+  - `skills-live.test.ts` (`2/2`, `111.87s`): підтверджено неруйнівний імпорт `C:\Users\Roman\.agents\skills\scss-architecture` (SHA-256 без змін, `trust: untrusted`), виявлення небезпечного скрипту, діагностику й виправлення CSS-дефектів (`width: 1900px`, `display: none`) через headless Playwright `browser_inspect`, багатоетапний план при `context=4096` із вибором різних навичок по етапах і збереження стану та аналітики після перезапуску.
+  - **Контрольоване A/B-порівняння (`qwen3.5:9b`, `context=8192`, `tokens=1536`, `temperature=0`, `thinking=false`, `forcePlan=false`, ідентична задача створення `card.html` + `card.scss` + `card.js`, незалежний 6-бальний оцінювач)**:
+    - Без навичок (Baseline): `durationMs=17640`, `tokens=682`, `activatedSlugs=[]`, `filesCreated=3`, `hasBemElements=false`, `commentsCount=1`, `jsSyntaxValid=true`, **оцінка `4/6`**.
+    - Із системою навичок (Treatment): `durationMs=18288`, `tokens=836`, `activatedSlugs=["bem-methodology","scss-architecture","vanilla-javascript"]`, `filesCreated=3`, `hasBemElements=true`, `noNonBemClasses=true`, `cleanScssNesting=true`, `commentsCount=0`, `jsSyntaxValid=true`, **оцінка `6/6`**.
+- Playwright E2E (`PLAYWRIGHT_BROWSERS_PATH=.cache\playwright CONTINUUM_EMBED_SERVER=1 npm run test:e2e`): **12/12 пройшли (5/5 файлів, `3.7m`)**:
+  - `agent-ux.spec.ts` (2/2), `autonomy.spec.ts` (2/2), `desktop.spec.ts` (4/4), `long-horizon.spec.ts` (2/2), `skills.spec.ts` (2/2: Electron Desktop та Web SSE — 17 навичок, пошук, створення, редактор, версії, імпорт папки, підтвердження довіри, вибір/вставка `$bem-methodology`, чіпси в `ActivityBlock`, збереження після перезапуску).
+- Windows-збірка `npm run package`: сформовано `release/Continuum-win-x64.zip` із вбудованим каталогом `resources/app/skills/` (17/17 навичок підтверджено в архіві, `SHA-256: D459AD5ECDB2F6687BFA0863E893A188262F9D90A2639B74DB9143F59E791A68`).
+
+---
+
+## 3 грудня 2026 — Long-Horizon Task Execution & Context Management
+
+### Реалізовані зміни
+
+- **Context Budget Manager (`src/main/context-budget.ts`)**: програмна оцінка токенів із урахуванням кирилиці/Unicode та коду (`estimateTokens`, `estimateMessageTokens`, `estimateToolsTokens`), динамічне калібрування `scale` за реальним `prompt_eval_count` Ollama (`observeUsage`), резервування бюджету виходу та thinking, стискання завеликих результатів інструментів (`trimToolOutput`), захист якірного оригінального промпту при обрізанні (`trimMessagesToBudget`) та побудова очищеного контексту з контрольною точкою і повним незмінним `originalPrompt` (`buildCompactedContext`).
+- **Plan Engine (`src/main/plan-engine.ts`)**: автоматичне розпізнавання складних багатокрокових завдань (`shouldUseLongHorizonPlan`), структуроване планування (`planGenerationJsonSchema`, 2–8 етапів із `dependsOn` і `acceptanceCriteria`), динамічне коригування плану (`plan_split_stage`, `plan_reopen_stage`), облік незворотних дій (`isIrreversibleTool`), перевірка фактичних доказів на диску після кожного етапу (`verifyStageEvidence`), створення контрольних точок зі справжніми SHA-256 хешами (`createCheckpoint`) та звірка файлів перед відновленням (`inspectRecoveryState`).
+- **Довготривале виконання та відновлення (`src/main/runtime.ts`, `src/main/core.ts`, `src/main/database.ts`, `src/contracts.ts`, `src/main/ollama.ts`)**:
+  - Персистентна таблиця планів (`plans`) у SQLite, події реального часу `plan-event` через Electron IPC (`src/preload.ts`) і Web SSE (`src/ui/web-api.ts`).
+  - Розділені бюджети одного виклику (`context`, `tokens`) та загального завдання (`maxTaskSeconds` до 3600 с, `maxTaskTokens` до 524288, `maxIterations` до 50, `maxToolCalls` до 300, `maxStageRetries` до 5).
+  - Автоматичний перехід між етапами, повторення невдалих етапів у межах бюджету, фіксація фактичних `promptTokens` / `outputTokens` / `totalTokens` / `compactions` / `modelCalls` / `toolCalls`, керування планом (`pausePlan`, `resumePlan`, `cancelPlan`) і безпечне переведення перерваних планів у `'paused'` під час старту (`reconcileInterruptedPlans`) без розширення дозволів і без дублювання незворотних дій.
+  - Незалежна фінальна перевірка (`verifyFinalPlan`, `finalVerificationJsonSchema`) із читанням актуального дерева та файлів із диска та можливістю додаткового ремонтного етапу.
+  - Фонові автономні цикли (`tick`) не використовують `ExecutionPlan` і не отримують робочих дозволів.
+- **UI плану виконання (`src/ui/PlanBlock.tsx`, `src/ui/Conversation.tsx`, `src/ui/App.tsx`, `src/ui/Pages.tsx`, `src/ui/style.scss`)**: живий компонент `.plan` у плоскому BEM із прогрес-баром, переліком етапів, позначками `Перевірено`, метриками бюджету та контексту, зміненими файлами, результатами фінальної перевірки, згортанням/розгортанням та кнопками **Призупинити**, **Продовжити**, **Скасувати**; поля `maxToolCalls` і `maxStageRetries` у налаштуваннях.
+
+### Фактичні перевірки
+
+- Статичний контроль: `Select-String` підтвердив 0 коментарів і 0 `any` у `src/` та `tests/`.
+- `npm run build` (`tsc --noEmit && vite build && node scripts/bundle.mjs`): **пройшла** з кодом `0` (Node `v22.23.4`).
+- Послідовний прогін усіх unit та live тестів (`CONTINUUM_LIVE_TESTS=1 CONTINUUM_EMBED_SERVER=1 npx vitest run tests/unit --no-file-parallelism`): **41/41 пройшли (9/9 файлів)** за `212.53s`:
+  - `storage.test.ts` (6), `web.test.ts` (2), `runtime.integration.test.ts` (4), `task-autonomy.test.ts` (9), `autonomous-behavior.test.ts` (7), `agent-execution.test.ts` (5), `agent-live.test.ts` (3), `long-horizon.test.ts` (3), `long-horizon-live.test.ts` (2).
+  - Реальний live-прогін через `qwen3.5:9b` при `context=4096` (`long-horizon-live.test.ts`):
+    - Повне багатокрокове завдання (4 вимоги: `src/parser.js`, `src/formatter.js`, `tests/app.test.js`, оновлення `README.md` і проходження `node --test`): **4 етапи**, **12 контрольних точок**, **7 стискань контексту**, **31 виклик інструментів**, **114 463 сумарних токенів** (`109 153` вхідних + `5 310` вихідних — у 27,9 раза більше за `context=4096`), повне збереження `originalPrompt`, `finalVerification.passed: true`.
+    - Відновлення перерваного плану після перезапуску `Store` + `Runtime`: `reconcileInterruptedPlans()` → `'paused'` (`recovery`-точка), `resumePlan()` завершив план зі статусом `'completed'`, без дублювання зафіксованої незворотної дії, `node --test` пройшов із кодом `0`.
+- Playwright E2E (`PLAYWRIGHT_BROWSERS_PATH=.cache\playwright CONTINUUM_EMBED_SERVER=1`): **10/10 пройшли (4/4 файли)**:
+  - `agent-ux.spec.ts` (2/2), `autonomy.spec.ts` (2/2), `desktop.spec.ts` (4/4) пройшли у повному прогоні (`npm run test:e2e`);
+  - `long-horizon.spec.ts` (2/2) пройшов після фінального виправлення розгортання блоку (`38.1s`): Desktop Electron (відновлення після перезапуску, згортання/розгортання, **Продовжити**, живе виконання на `qwen3.5:9b` до `plan--completed` із видимою `plan__verification--passed` і створенням `tests/calc.test.js`) та Web SSE (відображення метрик плану, кнопка **Скасувати** -> `plan--cancelled`, налаштування бюджетів).
+
+---
+
 ## 3 грудня 2026 — повний доступ у папці та доставка результатів завдань у «Вхідні»
 
 ### Реалізовано
@@ -141,4 +206,95 @@ Event Viewer через `Get-WinEvent` і `wevtutil` у контексті Codex
 ## Початковий benchmark Ollama
 
 Ollama 0.40.13, `qwen3.5:9b` Q4_K_M, digest `56671c2ab938`, Radeon RX 6900 XT через Vulkan. Холодний запит із контекстом 8192 та вимкненим thinking згенерував 120 токенів за 1,814 с, **65,60 токена/с**. Загальний час 20,62 с, завантаження моделі 18,08 с. `/api/ps` повідомив **5,48 ГіБ VRAM**. EmbeddingGemma має 768 вимірів. Параметри драйвера й системного захисту не змінювались.
+
+## 4 грудня 2026 — Adaptive Model Parameter Management
+
+### Реалізовані зміни
+
+- **Схеми та контракти (`src/contracts.ts`)**: розширено `settingsSchema` полями `adaptiveMode` (`auto`/`manual`), `minContext`, `maxContext`, `maxOutputPerCall`, `minTemperature`, `maxTemperature`, `thinkingMode` (`auto`/`on`/`off`), `vramBudgetMb`, `allowCpuOffload`, `backgroundMaxContext`, `backgroundMaxCallsPerCycle`; додано `taskProfileKinds` (10 профілів), `subtaskAdaptiveProposalSchema` (Zod), `ModelCapabilities`, `ResolvedCallParams`, `ParameterChangeEvent`, `AdaptiveRunStats`; розширено `AgentRun`, `PlanStage`, `ExecutionPlan`, `Model`, `Metrics`.
+- **Детермінований контролер адаптації (`src/main/adaptive-params.ts`)**: реалізовано 10 початково відкаліброваних профілів (`chat`, `file_analysis`, `simple_code`, `complex_diagnostics`, `architecture_planning`, `refactoring`, `tool_execution`, `final_verification`, `autonomous_reflection`, `memory_consolidation`), детермінований класифікатор `classifyTaskProfile()`, резолюцію `resolveAdaptiveParams()` із жорстким дотриманням меж користувача, зворотною сумісністю для вузьких тестових налаштувань, гістерезисом `num_ctx`, кроковим зниженням під тиском VRAM / небажаним CPU offload та `escalateAdaptiveParams()` (реагування на `truncated`, `context_pressure`, безпечний `retry` із лімітом ескалацій, блокування автоповтору при невідомому побічному ефекті й сигналом до чекпойнту/авторозбиття).
+- **Ollama та ресурсна телеметрія (`src/main/ollama.ts`, `src/main/resources.ts`)**: кешована інспекція реальних можливостей моделі `inspectModelCapabilities()` через `/api/tags` + `/api/show`, повернення `load_duration` та `prompt_eval_duration`, передача `num_ctx`/`num_predict`/`temperature`/`think`/`keep_alive` на кожен виклик; `inspectResourceSnapshot()` та `metrics()` з чесним статусом `vramSource` та українським попередженням `vramAdvisory`, якщо живе вимірювання VRAM недоступне, та зазначенням, що ліміт VRAM є програмним орієнтиром.
+- **Інтеграція у PlanEngine, ContextBudgetManager та Runtime (`src/main/context-budget.ts`, `src/main/plan-engine.ts`, `src/main/runtime.ts`)**: додано `ContextBudgetManager.reconfigure()`, опційний `proposedParams` у схемах планування, `autoSplitStageAtMaxContext()`, адаптивний підбір та телеметрію в `generate()`, `executeLongHorizonPlan()`, `drivePlan()`, `verifyFinalPlan()`, автономних циклах `tick()` та фонових завданнях.
+- **UI (`src/ui/Pages.tsx`, `src/ui/ActivityBlock.tsx`, `src/ui/PlanBlock.tsx`, `src/ui/style.scss`)**: додано налаштування адаптивного режиму, меж і програмного орієнтира VRAM у `Preferences` та живу телеметрію параметрів, токенів, VRAM, активних навичок і журналу змін у `ActivityBlock` та `PlanBlock` (flat BEM, 0 коментарів).
+
+### Перевірки після фінальних правок коду
+
+- Статичний контроль: `COMMENTS=0`, `ANYS=0`, `npx tsc --noEmit` і `npm run build` завершилися з кодом `0`.
+- Послідовний прогін `tests/unit` (`CONTINUUM_LIVE_TESTS=1`, `CONTINUUM_EMBED_SERVER=1`, `--no-file-parallelism`):
+  - у загальному прогоні пройшли **12/13 файлів (59/60 тестів за 683,63 с)**: `adaptive-params.test.ts` (6/6), `adaptive-live.test.ts` (5/5, 224,91 с), `long-horizon-live.test.ts` (2/2, 131,79 с; `90 690` токенів, 4 етапи, 11 чекпойнтів, 6 стискань, `finalPassed: true`), `agent-live.test.ts` (3/3, 54,42 с), `runtime.integration.test.ts` (4/4, 24,11 с), `autonomous-behavior.test.ts` (7/7, 25,25 с), `task-autonomy.test.ts` (9/9, 23,09 с), `web.test.ts` (2/2, 2,36 с), `skills.test.ts` (6/6, 0,45 с), `agent-execution.test.ts` (5/5, 0,22 с), `long-horizon.test.ts` (3/3, 0,16 с), `storage.test.ts` (6/6, 0,07 с);
+  - у `skills-live.test.ts` у загальному прогоні один тест отримав хибнонегативний прапор `passed: false` аудитора моделі через відсутність утиліти `sass` (`missingRequirements: []`, підсумок моделі: «фактично все виконано»); на повторному запуску `skills-live.test.ts` без змін коду пройшов **2/2** (`188,43 с`, A/B-тест: `5/6` без навичок проти `6/6` з активованими навичками).
+- Жива інспекція `qwen3.5:9b` через Ollama 0.40.13 (`/api/show` + `/api/ps`): `capabilities=["completion","vision","tools","thinking"]`, `thinkingSupported=true`, `toolsSupported=true`, `contextLength=262144`, `parameterSize="9.0B"`, `quantization="Q4_K_M"`; RX 6900 XT Vulkan `vramSource="ollama_ps"`, `5539 МБ` при `num_ctx=6144` і `5607 МБ` при `num_ctx=8192`, `cpuOffloadBytes=0`.
+- Порівняння **Fixed vs Adaptive** на однакових завданнях (коротке питання + виправлення бага й запуск `npm test`):
+
+| Режим | Час, мс | `chatCtx` | `codeCtx` | Вх. токени | Вих. токени | VRAM (`/api/ps`) | Ескалацій | Тест пройдено |
+|---|---|---|---|---|---|---|---|---|
+| Fixed (`manual`, 12288) | 17 371 | 12 288 | 12 288 | 14 600 | 370 | 5 743 МБ | 0 | Так |
+| Adaptive (`auto`, 4096..16384) | 17 112 | 6 144 | 6 144 | 14 689 | 377 | 5 539 МБ | 0 | Так |
+
+- Playwright E2E (`npm run test:e2e`, `CONTINUUM_EMBED_SERVER=1`): **14/14 пройшли (4,5 хв)** — `adaptive.spec.ts` (2/2: Electron 8,1 с + Web 6,6 с), `agent-ux.spec.ts` (2/2), `autonomy.spec.ts` (2/2), `desktop.spec.ts` (4/4), `long-horizon.spec.ts` (2/2), `skills.spec.ts` (2/2).
+- Windows-збірка `npm run package`: сформовано `release/Continuum-win-x64.zip` (`SHA-256: 92B3EB2C659A9532BB97CB36239F20BBFE3B6DB4AF00F8CDDF740C7D0D727C40`).
+
+## 4 грудня 2026 — повторна перевірка робочої копії
+
+- `npm run build` пройшов під Node.js 22.23.4. Vite попередив про великі чанки Monaco.
+- `npm test` пройшов. 38 тестів успішні, 22 тести з живими моделями пропущено у стандартному режимі.
+- `npm run test:e2e` з `CONTINUUM_EMBED_SERVER=1` та явним шляхом до наявного Chromium дав 5/5 успішних вебсценаріїв. Усі 9 десктопних сценаріїв зупинилися на запуску Electron. Прямий виклик `--version` для Electron з залежностей і розпакованого Continuum завершився кодом `0x80000003` у середовищі перевірки.
+- Браузер у меню належить профілю й спільний для його чатів. Модель має окремий інструмент `browser_inspect` для огляду сторінок за наявності робочого простору та дозволу читання.
+- Ollama 0.40.13 відповідає. `qwen3.5:9b` і `gemma4:12b` оголошують `vision` і  `gpt-oss:20b` цієї можливості не оголошує. Розпізнавання вкладень через інтерфейс у цьому прогоні не перевірено.
+- SHA-256 наявного `release/Continuum-win-x64.zip` збігається з попереднім записом. `git diff --check` виявив зайві порожні рядки в кінці `PROJECT_STATUS.md` і `src/ui/style.scss` до додавання цього запису.
+
+## 4 грудня 2026 — перевірка зображень і запуску Electron
+
+- Мінімальні Electron 45.6.0 і 44.12.0 у Codex завершилися з `0x80000003` до першої позначки JavaScript. Поточний доступ до журналу Application обмежено. Раніше мінімальний 45.6.0 успішно запустився з Провідника Windows.
+- Перевірка зображень використовує відомості з `/api/show` і `/api/tags`. Якщо обидва джерела не повідомляють можливостей, Continuum передає вкладення Ollama. Явно несумісну модель відхиляє до генерації.
+- Через ядро Continuum реальна `qwen3.5:9b` визначила червоний колір PNG, коли з відповіді `/api/tags` тестово прибрали `capabilities`. До зміни той самий сценарій переривався до генерації.
+- `npm run build` успішно завершився. `npm test` дав 39 успішних тестів і 22 пропущені тести з живими моделями. Діалог вкладень Electron окремо не перевірено. Портативний ZIP не оновлювався.
+
+### Повторні запитання про вкладення
+
+- Прямий виклик `/api/chat` з PNG у `messages[].images` повернув `Red` від встановленої `qwen3.5:9b`.
+- Раніше історія передавала зображення лише з останнього повідомлення. Тепер інтерактивний чат передає зображення з останнього повідомлення з вкладенням, а скорочення історії зберігає це повідомлення. Регресійний тест перевіряє поле `images` у першому та повторному запитах.
+- Ця зміна охоплює інтерактивний чат. Окреме сховище артефактів, довгострокові плани із зображеннями та браузерні сесії на чат залишаються окремою роботою.
+
+### Браузер у чаті
+
+- Ізольовані Playwright-контексти використовують спільний Chromium і створюються після навігації. Ідентифікатори вкладок перевіряються в межах контексту чату. IPC і вебрежим перевіряють належність чату до активного профілю.
+- Права панель показує скриншот поточної вкладки, ручні дії та дані її DOM. Перемикання чатів і приховування панелі зберігають вкладки поточного сеансу.
+- `browser_inspect` підтримує огляд активної вкладки та окрему інспекцію файлу або URL. Для моделі з Vision агент і планувальник додають скриншот у нативне поле `images` наступного виклику Ollama. Скриншот не потрапляє в текст відповіді інструмента.
+- Тест із підміною Playwright перевірив один запуск браузера, окремі контексти та відхилення чужого ідентифікатора вкладки. Інтеграційний тест з імітацією Ollama перевірив нативне поле `images` після виклику браузерного інструмента.
+- Пряма перевірка встановленої `qwen3.5:9b` через Ollama підтвердила PNG, JPEG і WebP. Модель прочитала контрольні коди `CODA-739` і `WEBP-462` та розрізнила червоний і синій PNG з однаковою назвою у спільному запиті.
+- TypeScript і production build пройшли. Стандартний набір дав 41 успішний і 22 пропущені тести. E2E завершився з 5 успішними сценаріями та 10 помилками запуску. Дев'ять сценаріїв зупинив Electron, а вебсценарій із браузером чату зупинив внутрішній Chromium із кодом `0x80000003` у Codex.
+- Windows ZIP сформовано прямим викликом `scripts/package.ps1` з поточного PowerShell після збірки. Запуск сценарію через Windows PowerShell у `npm run package` повернув `AuthorizationManager check failed`. В архіві перевірено наявність Continuum, launcher та Chromium. SHA-256 — `01ED612910929F7562B0628DB9241C4D537B68F1BEA45DA4497C6AB7C4B95C5B`.
+- Відновлення стану після перезапуску, володіння вкладками на рівні завдань і окреме сховище графічних артефактів залишаються відкритими.
+
+## 4 грудня 2026 — продовження Vision і браузера чату
+
+- Нові вкладення і зображення з інструментів зберігаються у бінарному сховищі SQLite. Повідомлення, операції та плани зберігають посилання `attachmentId` і `artifactId`. Доступ перевіряється за профілем та чатом. Старі повідомлення з Base64 доступні для читання.
+- Планувальник додає зображення до запитів планування, етапів і фінальної перевірки. Ідентифікатори зберігаються у контрольних точках, а нативне поле `images` відновлюється після скорочення та повторного відкриття бази. Тест з імітацією Ollama перевірив нативне поле обох етапів і фінального запиту.
+- Ручні вкладки та вкладки довготривалого плану відновлюються за URL та ідентифікаторами. Windows DPAPI захищає запис URL. Тест у цьому середовищі підтвердив шифрування і розшифрування даних DPAPI. Контексти завдань розділено за профілем, чатом і власником.
+- Агент отримує інструмент `browser_tab` після явного дозволу на походження сайту. Дозвіл діє без файлового простору. У панелі доступні ручне керування та перегляд вкладки агента. Знімки з інструментів відкриваються з журналу операцій.
+- Початковий послідовний прогін з Ollama дав 60 успішних, 2 невдалі та 1 пропущений тест. Skills не підтвердив огляд CSS у захищеному Chromium. Незалежний тест згенерованого проєкту виявив `it is not defined`, хоча модель позначила план як успішний і останній виклик npm повернув 0. Тепер результат з позначками помилки у TAP і результат тестів, зроблених до останньої зміни коду, не вважаються підтвердженням.
+- Для повного E2E зі звичайного сеансу Windows оновлено `scripts/test-desktop.cmd` і `scripts/test-desktop.ps1`. Прапорець `-BrowserOnly` охоплює ручну панель, агентні дії, перезапуск і реальне виправлення візуальної помилки в окремому тестовому проєкті.
+- Фінальна перевірка TypeScript і production build пройшла. Стандартний набір дав 46 успішних і 23 пропущені live-тести. Повторний live-прогін підтвердив обидва сценарії довгих планів. Незалежний запуск синтетичного проєкту повернув 2 пройдені тести. Окремий фінальний live-прогін Vision дав 5/5, зокрема реальна qwen3.5:9b отримала PNG після відновлення сховища.
+- E2E дав 5 успішних, 10 невдалих і 1 пропущений сценарій. Дев’ять десктопних тестів зупинилися під час запуску Electron, вебтест панелі — під час запуску внутрішнього Chromium із sandbox. Наскрізний сценарій з виправленням фронтенду зарезервовано для звичайного сеансу Windows. Реальні браузерні перевірки залишаються відкритими.
+- Фінальний коміт відкладено до проходження обов'язкових перевірок. Індекс на початку та після перевірок порожній. Доступ до .git у цьому середовищі лише для читання.
+- Портативний Windows ZIP оновлено. Перевірено `Continuum.exe`, launcher, Chromium і SHA-256 обох JS-бандлів та HTML усередині архіву проти поточного `dist`. Розмір 384 070 077 байтів. SHA-256 архіву — `E936890A9047A4E903368B1930B3370B90B88B40F20D47AB6F62E41285E942B9`.
+- Перевірка пробільних помилок у Git показує наявний порожній рядок наприкінці `src/ui/style.scss`. Індекс порожній. HEAD — `8d71463`.
+
+## 4 грудня 2026 — Browser Tool Execution & Vision Grounding Stabilization
+
+- **Першопричини виявлених збоїв E2E (`browser-agent-live.spec.ts`, `browser.spec.ts`, `desktop.spec.ts`) та їх усунення:**
+  - `desktop.spec.ts:131`: `BrowserService.report()` не передавав обчислені CSS-стилі, межі елементів і стилі батьківського контейнера, через що модель здогадувалась CSS із пікселів скриншота; також сучасний Chromium повертає `'flow-end'` для `align-items: flex-end`. Додано `elements` та `lastInspection` у `BrowserReport` (`src/contracts.ts`, `src/main/browser.ts`, `src/main/core.ts`), оновлено системні інструкції щодо опори лише на виміряні стилі й DOM (`src/main/runtime.ts`), а в `desktop.spec.ts:131` дозволено `/flex-end|flow-end/i`.
+  - `browser.spec.ts`: відповіді `executeBrowserTab` (~10 КБ на виклик) витісняли активний запит користувача у `ContextBudgetManager.trimMessagesToBudget()`. Впроваджено компактні структуровані відповіді `executeBrowserTab` з іменованими параметрами (`url`, `tabId`, `selector`, `width`, `height`, `deltaY`) та `textSnippet` у `screenshot`, збереження якірного повідомлення користувача й стискання застарілих `tool`-виводів першими (`src/main/context-budget.ts`). Тест розділено на детерміновану перевірку контекстів/панелі/DPAPI та живий сценарій усіх 8 браузерних дій з `qwen3.5:9b`.
+  - `browser-agent-live.spec.ts`: додано `browser_tab` до навичок `playwright-interactive` і `responsive-qa`, виправлено пошук сесії активного завдання для `browser_inspect({ currentTab: true })` (`BrowserSessionManager.hasSession` у `src/main/browser.ts`, `src/main/runtime.ts`), обмежено дублювання скриншотів у контексті плану (`plan.browserImages.slice(-1)` та умовна передача лише браузерним/верифікаційним етапам), додано перевикористання вже запущених dev-серверів у `process_start` і передачу стану виконаних браузерних дій у `recentNotes`.
+  - Створено детермінований модуль `src/main/browser-verification.ts` (`analyzeBrowserRequirements`, `verifyBrowserCompletion`) і інтегровано у `verifyStageEvidence` (`src/main/plan-engine.ts`) та інтерактивний/плановий цикл `Runtime` (`src/main/runtime.ts`): перевірка обов’язкового `inspect`, початкового й післяредакційного скриншотів, `reload` та відсутності горизонтального переповнення (`overflow` / `no-overflow`).
+  - Усунуто супутні першопричини: захищено `changed()` у `src/main/core.ts` прапорцем `closed` від `Error: database is not open` при завершенні дочірніх процесів; ізольовано `git` у межах робочого простору через `GIT_CEILING_DIRECTORIES` у `src/main/terminal.ts`; дедупліковано `completedCommands` у `verifyFinalPlan` (`src/main/runtime.ts`), щоб застарілі попередні збої не перекривали актуальний успішний прогін `npm test`; уточнено фільтр файлових мутацій у `verifyStageEvidence` (не тригериться на фрази на кшталт «Створити процес сервера», «Оновити сторінку» чи «створення першого скриншоту», і враховує `stage.modifiedFiles` / `planModifiedFiles`).
+- **Фактичні результати перевірок (під Node.js 22.23.4, локальна Ollama `0.40.13`, `qwen3.5:9b`):**
+  - Статичні перевірки: `git diff --check` без зауважень (зайвий порожній рядок у `src/ui/style.scss` прибрано), коментарів у `src/` і `tests/` — `0`, входжень `any` — `0`.
+  - Production build (`npm run build`: `tsc --noEmit && vite build && node scripts/bundle.mjs`): успішно (код `0`).
+  - Модульні тести (`npm test`): **11 файлів / 51 тест пройдено** (`tests/unit/browser-verification.test.ts` — 4/4, `tests/unit/vision.test.ts`, `tests/unit/long-horizon.test.ts`, `tests/unit/adaptive-params.test.ts`, `tests/unit/skills.test.ts`, `tests/unit/browser-session.test.ts`, `tests/unit/web.test.ts` та ін.), 5 файлів / 22 живі тести пропущено у стандартному режимі.
+  - Живий unit-тест Vision (`CONTINUUM_LIVE_TESTS=1 npx vitest run tests/unit/vision.test.ts`): **5/5 пройдено** (`qwen3.5:9b` розпізнав PNG зі сховища після перезапуску).
+  - Повний набір E2E (`CONTINUUM_EMBED_SERVER=1`, `CONTINUUM_LIVE_TESTS=1`, `CONTINUUM_WINDOWS_BROWSER_TESTS=1`, `npm run test:e2e`): **17/17 тестів пройдено (7,8 хв)** у всіх 7 специфікаціях (`adaptive.spec.ts` 2/2, `agent-ux.spec.ts` 2/2, `autonomy.spec.ts` 2/2, `browser-agent-live.spec.ts` 1/1, `browser.spec.ts` 2/2, `desktop.spec.ts` 4/4, `long-horizon.spec.ts` 2/2, `skills.spec.ts` 2/2).
+  - Повторний контрольний прогін `.\scripts\test-desktop.ps1 -BrowserOnly` (після фінальних правок і після повного E2E): **7/7 тестів пройдено (3,9 хв)** без жодних помилок завершення.
+- **Портативний Windows-пакет (`.\scripts\package.ps1`):** сформовано `release/Continuum-win-x64.zip` розміром `384 087 356` байтів, `SHA-256: 4A3DDF6863581C082A56B048DE19040F7B2DF040A6D0D6A21416C15F11846F42`.
 

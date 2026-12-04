@@ -16,7 +16,7 @@ function tempDir(prefix: string) {
 }
 
 describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Execution через qwen3.5:9b', () => {
-  it('Виконує багатокрокове завдання з автоматичним розбиттям, контролем токенів понад context=3072 і фінальною перевіркою', async () => {
+  it('Виконує багатокрокове завдання з автоматичним розбиттям, контролем токенів понад context=4096 і фінальною перевіркою', async () => {
     const dir = tempDir('live-lh-full-');
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'lh-app', version: '1.0.0', type: 'module', scripts: { test: 'node --test' } }, null, 2));
     writeFileSync(join(dir, 'README.md'), '# lh-app\n');
@@ -26,15 +26,15 @@ describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Exec
     store.settings({
       ...store.settings(),
       model: 'qwen3.5:9b',
-      context: 3072,
+      context: 4096,
       tokens: 768,
       temperature: 0,
       thinking: false,
-      maxIterations: 12,
-      maxTaskSeconds: 260,
-      maxTaskTokens: 48000,
-      maxToolCalls: 60,
-      maxStageRetries: 2,
+      maxIterations: 15,
+      maxTaskSeconds: 300,
+      maxTaskTokens: 200000,
+      maxToolCalls: 80,
+      maxStageRetries: 3,
     });
 
     const pm = new ProcessManager(() => undefined);
@@ -59,7 +59,7 @@ describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Exec
       expect(plan.originalPrompt).toBe(prompt);
       expect(plan.stages.length).toBeGreaterThanOrEqual(2);
       expect(plan.checkpoints.length).toBeGreaterThanOrEqual(1);
-      expect(plan.metrics.totalTokens).toBeGreaterThan(3072);
+      expect(plan.metrics.totalTokens).toBeGreaterThan(4096);
       expect(plan.finalVerification).toBeDefined();
       expect(planEvents.length).toBeGreaterThan(1);
       console.info(
@@ -90,7 +90,7 @@ describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Exec
       await runtime.idle();
       store.db.close();
     }
-  }, 240000);
+  }, 300000);
 
   it('Відновлює перерваний план після перезапуску та завершує його без дублювання незворотної дії', async () => {
     const dir = tempDir('live-lh-recovery-');

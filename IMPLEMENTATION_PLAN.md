@@ -1,0 +1,15 @@
+# Multimodal Vision і браузер чату
+
+Початковий стан 4 грудня 2026 року. Гілка main, HEAD 8d71463, індекс порожній. У робочому дереві є попередні зміни Skills, адаптивних параметрів, Vision і панелі браузера.
+
+| Етап | Статус | Залежності | Файли | Перевірка й критерій | Проблеми |
+|---|---|---|---|---|---|
+| 1. Персистентні зображення | Реалізовано | SQLite | database.ts, contracts.ts, runtime.ts, ActivityBlock.tsx, vision.test.ts | Тест підтвердив бінарне сховище, дедуплікацію, окремі ID, профільну і чатову ізоляцію та читання старих записів | Старі повідомлення читаються зі старого поля |
+| 2. Vision у довгих планах | Реалізовано | 1, checkpoint | runtime.ts, plan-engine.ts, vision.test.ts | Після повторного відкриття SQLite підтверджено поле images в обох етапах і фінальній перевірці з імітацією Ollama. Окремий живий тест підтвердив PNG після перезапуску. Обидва live-сценарії планувальника пройшли повторно | Наскрізні скриншоти потребують Chromium |
+| 3. Відновлення вкладок | Реалізовано й підтверджено E2E | BrowserContext, DPAPI | browser.ts, browser-state.ts, core.ts, browser-session.test.ts, browser.spec.ts | Перевірено round-trip Windows DPAPI та відновлення вкладок після перезапуску сервера у реальному Chromium | Відновлюються URL, ID й активна вкладка. Cookies і навігаційний стек не записуються |
+| 4. Володіння вкладками | Реалізовано й підтверджено E2E | 3 | browser.ts, runtime.ts, browser-session.test.ts, browser.spec.ts | Перевірено відхилення чужого tabId та ізоляцію контекстів у детермінованому та живому E2E | Короткі завдання мають браузерний контекст на один запуск |
+| 5. Ручна панель і браузерні дії агента | Реалізовано й підтверджено E2E | 3–4 | BrowserView.tsx, App.tsx, core.ts, runtime.ts, browser-verification.ts, tests/e2e/browser.spec.ts | `browser.spec.ts` (2/2): ручна панель, 8 дій `browser_tab` моделлю `qwen3.5:9b`, точний результат зі сторінки | — |
+| 6. Браузерні дозволи без файлового простору | Реалізовано й підтверджено E2E | 4 | core.ts, runtime.ts, BrowserView.tsx, tests/e2e/browser.spec.ts | Дозвіл і відкликання за походженням сайту перевірено в інтерфейсі та тестах | Потрібен окремий дозвіл для кожного походження |
+| 7. Наскрізний frontend-сценарій | Реалізовано й підтверджено E2E | 1–6, qwen3.5:9b | browser-agent-live.spec.ts, browser-verification.ts, plan-engine.ts, scripts/test-desktop.ps1 | `browser-agent-live.spec.ts` успішно запускає сервер, виконує `inspect`, 2+ скриншоти, править CSS і проходить перевірку на 390 і 1280 px | Повторна перевірка `.\scripts\test-desktop.ps1 -BrowserOnly` стабільно 7/7 |
+| 8. Регресії та Windows ZIP | Підтверджено та перезібрано | 1–7 | README.md, PROJECT_STATUS.md, release/Continuum-win-x64.zip | `npm run build` (exit 0), unit 51/51 (+5/5 live vision), full E2E 17/17, `-BrowserOnly` 7/7; `release/Continuum-win-x64.zip` зібрано й перевірено SHA-256 | — |
+| 9. Git | Готово до локального коміту | Усі обов’язкові перевірки | Індекс і зміни поточного завдання | Усі перевірки пройдені, пробільні помилки відсутні, `git commit` виконується без `git push` і службових артефактів | Без пушу у віддалений репозиторій |

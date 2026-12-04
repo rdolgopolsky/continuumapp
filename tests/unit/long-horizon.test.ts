@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { fullWorkspacePermissions, settingsSchema } from '../../src/contracts';
-import type { ExecutionPlan, PlanEvent } from '../../src/contracts';
+import type { AgentOperation, ExecutionPlan, PlanEvent } from '../../src/contracts';
 import { ContextBudgetManager, estimateTokens } from '../../src/main/context-budget';
 import { Store } from '../../src/main/database';
 import * as ollama from '../../src/main/ollama';
@@ -11,11 +11,25 @@ import {
   inspectRecoveryState,
   isIrreversibleTool,
   nextReadyStage,
+  planTestIssue,
+  tapTestIssue,
   shouldUseLongHorizonPlan,
   verifyStageEvidence,
 } from '../../src/main/plan-engine';
 import { Runtime } from '../../src/main/runtime';
 import { pickWorkspace } from '../../src/main/workspaces';
+
+it('вимагає повторної перевірки після помилки тестів або нової зміни коду',() => {
+  const op:AgentOperation = {operationId:'test',taskId:'task',messageId:'message',correlationId:'run',
+    tool:'terminal_run',target:'npm test',label:'Тести',startedAt:1,status:'completed'};
+  const edit:AgentOperation = {...op,tool:'workspace_apply_patch',change:{path:'src/index.js',kind:'edit',added:1,removed:1}};
+  expect(planTestIssue('Запусти npm test',[])).toContain('Потрібен');
+  expect(planTestIssue('Виправ проєкт',[{...op,status:'failed'}])).toContain('помилкою');
+  expect(planTestIssue('Запусти npm test',[op,edit])).toContain('Повтори запуск');
+  expect(planTestIssue('Запусти npm test',[op,edit,op])).toBeUndefined();
+  expect(tapTestIssue('npm test','TAP version 13\nnot ok 1 - suite\n# tests 0\n# fail 0')).toContain('невдалі');
+  expect(tapTestIssue('node --test','TAP version 13\nnot ok 1 - optional # TODO\n# tests 1')).toBeUndefined();
+});
 
 function tempDir(prefix: string) {
   const root = resolve('continuum-test-data');

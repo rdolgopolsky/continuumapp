@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, PointerEvent } from 'react';
-import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, CodeXml, Folder, Globe2, History, LayoutGrid, MessageSquare, PanelLeft, PanelRight, Plus, Settings2, Shield, X } from 'lucide-react';
+import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, CodeXml, Folder, Globe2, History, LayoutGrid, MessageSquare, PanelLeft, PanelRight, Plus, Settings2, Shield, Sparkles, X } from 'lucide-react';
 import type { ActivityEvent, AgentRun, Chat, Entry, ExecutionPlan, Message, Metrics, PlanEvent, Settings, State, StreamEvent, WorkspacePermissions } from '../contracts';
 import { access, api, bytes, date, eventName, IconButton, Timeline } from './controls';
 import { Conversation } from './Conversation';
@@ -9,11 +9,12 @@ import { WorkspaceView, Tree } from './WorkspaceView';
 import type { FileTarget } from './WorkspaceView';
 import { BrowserView } from './BrowserView';
 import { Autonomy, Experiment, Inbox, MemoryPage, Preferences, Tasks } from './Pages';
+import { SkillsPage } from './SkillsPage';
 
 const sections = [
-  ['spaces', 'Робочі простори', Folder], ['tasks', 'Завдання', LayoutGrid], ['memory', 'Пам’ять', BookOpen],
+  ['spaces', 'Робочі простори', Folder], ['skills', 'Навички', Sparkles], ['tasks', 'Завдання', LayoutGrid], ['memory', 'Пам’ять', BookOpen],
   ['autonomy', 'Автономність', Atom], ['experiment', 'Експеримент', Activity], ['log', 'Журнал активності', History],
-  ['browser', 'Браузер', Globe2], ['settings', 'Налаштування', Settings2],
+  ['settings', 'Налаштування', Settings2],
 ] as const;
 type View = 'chat' | 'inbox' | typeof sections[number][0];
 
@@ -46,6 +47,9 @@ export function App() {
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
   const [capture, setCapture] = useState<Capture>('off');
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [browserExpanded, setBrowserExpanded] = useState(false);
+  const [browserActivity,setBrowserActivity] = useState<{run:string; operation:string}>();
   const [stream, setStream] = useState('');
   const [thinking, setThinking] = useState('');
   const [pending, setPending] = useState(false);
@@ -108,12 +112,16 @@ export function App() {
   useEffect(() => api.onActivity((event: ActivityEvent) => {
     if (event.chat !== active.current) return;
     setActiveRun(event.run);
+    if (event.operation?.tool === 'browser_tab' && event.operation.status === 'completed') {
+      setBrowserActivity({run:event.run.id,operation:event.operation.operationId});
+      if (settings?.browserAutoOpen) setBrowserOpen(true);
+    }
     if (event.run.status !== 'running') {
       setRuns(previous => previous.some(item => item.id === event.run.id)
         ? previous.map(item => item.id === event.run.id ? event.run : item)
         : [...previous, event.run]);
     }
-  }), []);
+  }), [settings?.browserAutoOpen]);
 
   useEffect(() => api.onPlan((event: PlanEvent) => {
     if (event.chat !== active.current) return;
@@ -137,6 +145,8 @@ export function App() {
     setStream('');
     setThinking('');
     setPending(false);
+    setCapture('off');
+    setBrowserActivity(undefined);
     setView('chat');
   }
 
@@ -259,7 +269,10 @@ export function App() {
 
   const title = view === 'chat' ? currentChat?.title ?? 'Новий чат' : view === 'inbox' ? 'Вхідні' : sections.find(section => section[0] === view)?.[1];
 
-  return <div className="shell" data-theme={settings?.theme ?? 'dark'} style={{ gridTemplateColumns: `${leftPreview ?? settings?.left ?? 235}px minmax(0,1fr) ${rightPreview ?? settings?.right ?? 290}px` }}>
+  const showBrowser = view === 'chat' && browserOpen && currentChat;
+  const rightWidth = showBrowser && browserExpanded ? 'min(65vw, 950px)' : `${showBrowser ? Math.max(330, rightPreview ?? (settings?.right || 400)) : rightPreview ?? settings?.right ?? 290}px`;
+
+  return <div className="shell" data-theme={settings?.theme ?? 'dark'} style={{ gridTemplateColumns: `${leftPreview ?? settings?.left ?? 235}px minmax(0,1fr) ${rightWidth}` }}>
     <aside className="sidebar">
       <div className="brand"><div className="brand__mark"><Atom size={22} /></div><div><strong>Continuum</strong><small>Локальний агент</small></div></div>
       <button className="button button--primary sidebar__new" onClick={fresh}><Plus size={17} />Новий чат</button>
@@ -275,6 +288,18 @@ export function App() {
       <header className="topbar"><div className="topbar__title"><span>Continuum</span><ChevronRight size={14} /><strong>{title}</strong></div>{settings && <div className="topbar__actions">
         <IconButton label="Ліва панель" onClick={() => void modify({ left: settings.left ? 0 : 235 })}><PanelLeft size={17} /></IconButton>
         <IconButton label="Права панель" onClick={() => void modify({ right: settings.right ? 0 : 290 })}><PanelRight size={17} /></IconButton>
+        {view === 'chat' && <IconButton label={showBrowser ? 'Приховати браузер чату' : 'Відкрити браузер чату'} onClick={() => {
+          if (currentChat) {
+            setBrowserOpen(!showBrowser);
+          } else {
+            void run(async () => {
+              const created = await api.newChat(space?.id);
+              setState(await api.state());
+              await openChat(created);
+              setBrowserOpen(true);
+            });
+          }
+        }}><Globe2 size={17} /></IconButton>}
         <IconButton label="Аварійна зупинка" onClick={() => void run(() => api.emergency())}><CircleStop size={17} /></IconButton>
       </div>}</header>
       {error && <div className="alert" role="alert"><span>{error}</span><IconButton label="Закрити повідомлення" onClick={() => setError('')}><X size={16} /></IconButton></div>}
@@ -282,6 +307,7 @@ export function App() {
         chat={currentChat}
         space={space}
         workspaces={state?.workspaces ?? []}
+        skills={state?.skills ?? []}
         messages={messages}
         runs={runs}
         plans={plans}
@@ -311,6 +337,16 @@ export function App() {
           if (currentChat) {
             void run(async () => setState(await api.chatWorkspace({ chat: currentChat.id, workspace: workspaceId })));
           }
+        }}
+        onPinSkills={skillIds => {
+          void run(async () => {
+            const targetChat = currentChat ?? await api.newChat(space?.id);
+            if (!currentChat) {
+              active.current = targetChat.id;
+              setChat(targetChat);
+            }
+            setState(await api.chatSkills({ chatId: targetChat.id, skillIds }));
+          });
         }}
         onOpenWorkspace={workspaceId => {
           setSpace(workspaceId);
@@ -374,16 +410,17 @@ export function App() {
           onTree={setTree}
         />}
         {view === 'tasks' && state && <Tasks state={state} run={run} openChat={item => void openChat(item)} />}
+        {view === 'skills' && state && <SkillsPage skills={state.skills ?? []} proposals={state.skillProposals ?? []} workspaces={state.workspaces ?? []} run={run} onStateChange={async () => { const latest = await api.state(); setState(latest); }} />}
         {view === 'memory' && state && <MemoryPage run={run} workspace={spaceId} profile={state.profile} />}
         {view === 'autonomy' && state && <Autonomy state={state} modify={values => void modify(values)} />}
         {view === 'settings' && settings && <Preferences settings={settings} health={health} modify={values => void modify(values)} run={run} />}
         {view === 'experiment' && state && <Experiment state={state} run={run} changed={value => { setState(value); setSpace(''); fresh(); setView('experiment'); }} />}
         {view === 'log' && <Timeline items={state?.audit ?? []} />}
-        {view === 'browser' && <BrowserView run={run} capture={mode => { setCapture(mode); go('chat'); }} />}
       </div>}
     </main>
     <aside className="inspector">
-      {Boolean(settings?.right) && <div className="inspector__resize" onPointerDown={event => drag('right', event)} />}
+      {(Boolean(settings?.right) || showBrowser) && <div className="inspector__resize" onPointerDown={event => { setBrowserExpanded(false); drag('right', event); }} />}
+      {showBrowser ? <BrowserView key={currentChat.id} chat={currentChat.id} run={run} capture={setCapture} expanded={browserExpanded} onExpand={() => setBrowserExpanded(!browserExpanded)} activity={browserActivity} /> : <>
       <div className="inspector__header"><CodeXml size={18} /><strong>Робочий контекст</strong></div>
       <section className="inspector__section"><h2><Activity size={16} />Агент</h2><div className="inspector__row"><span>Стан</span><b>{pending || state?.busy ? 'Працює' : health?.online ? 'Готовий' : 'Офлайн'}</b></div><div className="inspector__row"><span>Автономність</span><b>{settings?.autonomous && !settings.gameMode ? 'Активна' : 'Вимкнена'}</b></div>{state?.next && <div className="inspector__row"><span>Наступний цикл</span><b>{date(state.next)}</b></div>}</section>
       <section className="inspector__section"><h2><Folder size={16} />Файли</h2>{space ? <><button className="button inspector__space" onClick={() => go('spaces')}>{space.name}</button><Tree items={tree.slice(0, 30)} open={entry => { setTarget({ ...entry }); go('spaces'); }} /></> : <button className="button" onClick={() => void pick(true)}><Plus size={15} />Додати папку</button>}</section>
@@ -391,6 +428,7 @@ export function App() {
       <section className="inspector__section"><h2><Activity size={16} />Ресурси</h2><div className="inspector__row"><span>CPU</span><b>{health?.cpu == null ? '—' : Math.round(health.cpu) + '%'}</b></div><div className="inspector__row"><span>RAM</span><b>{health ? bytes(health.ram) + ' / ' + bytes(health.ramTotal) : '—'}</b></div><div className="inspector__row"><span>VRAM моделі</span><b>{health?.vram == null ? '—' : bytes(health.vram)}</b></div></section>
       <section className="inspector__section"><h2><LayoutGrid size={16} />Відкриті завдання</h2>{state?.tasks.filter(item => item.status === 'open').slice(0, 5).map(item => <p className="inspector__task" key={item.id}>{item.title}</p>)}{!state?.tasks.some(item => item.status === 'open') && <span className="muted">Немає відкритих завдань</span>}</section>
       <section className="inspector__section"><h2><History size={16} />Останні події</h2>{state?.audit.slice(0, 4).map(item => <div className="inspector__row" key={item.id}><span>{eventName(item.kind)}</span><b>{date(item.created)}</b></div>)}</section>
+      </>}
     </aside>
   </div>;
 }

@@ -17,6 +17,7 @@ Get-ChildItem -LiteralPath $electron | Where-Object Name -ne 'resources' | ForEa
 }
 Copy-Item node_modules\electron\dist\resources\default_app.asar (Join-Path $stage 'resources') -ErrorAction SilentlyContinue
 Copy-Item dist (Join-Path $application 'dist') -Recurse -Force
+if (Test-Path 'skills') { Copy-Item skills (Join-Path $application 'skills') -Recurse -Force }
 Copy-Item node_modules\playwright,node_modules\playwright-core -Destination $modules -Recurse -Force
 [IO.File]::WriteAllText((Join-Path $application 'package.json'),'{"name":"continuum","version":"0.1.0","main":"dist/main.cjs"}')
 if (Test-Path $browser) {

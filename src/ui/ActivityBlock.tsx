@@ -1,7 +1,21 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Clock, FileCode2, GitCompare, Loader2, ShieldAlert, XCircle } from 'lucide-react';
-import type { AgentOperation, AgentRun, FileChange, OperationStatus } from '../contracts';
-import { date } from './controls';
+import type { AgentOperation, AgentRun, FileChange, OperationStatus, TaskProfileKind } from '../contracts';
+import { api, date, imageSource } from './controls';
+import type { ImageAttachment } from '../contracts';
+
+const profileLabels: Record<TaskProfileKind, string> = {
+  chat: 'Звичайний чат',
+  file_analysis: 'Аналіз файлів',
+  simple_code: 'Простий код',
+  complex_diagnostics: 'Складна діагностика',
+  architecture_planning: 'Архітектурний план',
+  refactoring: 'Рефакторинг',
+  tool_execution: 'Інструменти і команди',
+  final_verification: 'Фінальна верифікація',
+  autonomous_reflection: 'Автономна рефлексія',
+  memory_consolidation: 'Консолідація пам’яті',
+};
 
 const statusLabels: Record<OperationStatus, string> = {
   pending: 'Очікує',
@@ -49,7 +63,18 @@ export function ActivityBlock({
   onOpenFile?: (workspaceId: string, path: string, revisionId?: string, diff?: boolean) => void;
 }) {
   const [manualOpen, setManualOpen] = useState<boolean>();
+  const [changesOpen, setChangesOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [preview,setPreview] = useState<{attachmentId:string; image?:string}>();
+
+  async function openImage(ref:ImageAttachment) {
+    try {
+      const report = await api.browser({chat:run.chatId,action:'artifact',value:ref.attachmentId,second:ref.artifactId});
+      setPreview({attachmentId:ref.attachmentId,image:report.screenshot});
+    } catch {
+      setPreview({attachmentId:ref.attachmentId});
+    }
+  }
 
   useEffect(() => {
     if (run.status !== 'running') return;
@@ -94,7 +119,45 @@ export function ActivityBlock({
       <span className="activity__meta">{run.changes.length > 0 ? run.changes.length + ' ' + plural(run.changes.length, 'зміна', 'зміни', 'змін') : ''}</span>
     </button>
 
-    {expanded && <div className="activity__body">
+      {expanded && <div className="activity__body">
+      {run.adaptive && <div className="activity__adaptive" aria-label="Адаптивні параметри генерації">
+        <div className="activity__adaptive-top">
+          <span className="activity__adaptive-badge">{run.adaptive.mode === 'auto' ? 'Авто' : 'Ручний'}</span>
+          <strong>{profileLabels[run.adaptive.currentProfile]}</strong>
+          {run.adaptive.currentStageTitle && <span className="activity__adaptive-stage">· {run.adaptive.currentStageTitle}</span>}
+          {run.adaptive.escalations > 0 && <span className="activity__adaptive-badge">Ескалацій: {run.adaptive.escalations}</span>}
+        </div>
+        <div className="activity__adaptive-grid">
+          <span>Контекст: <b>{run.adaptive.currentParams.contextWindow}</b></span>
+          <span>Генерація: <b>{run.adaptive.currentParams.maxOutputTokens}</b></span>
+          <span>Темп.: <b>{run.adaptive.currentParams.temperature}</b></span>
+          <span>Thinking: <b>{run.adaptive.currentParams.thinking ? 'Увімк.' : 'Вимк.'}</b></span>
+          <span>Токени (вх/вих): <b>{run.adaptive.actualPromptTokens} / {run.adaptive.actualOutputTokens}</b></span>
+          <span>VRAM: <b>{run.adaptive.vramUsedMb !== null ? run.adaptive.vramUsedMb + ' МБ' : 'н/д'}</b></span>
+          <span>Час: <b>{run.adaptive.totalDurationMs > 0 ? Math.round(run.adaptive.totalDurationMs / 100) / 10 + ' с' : formatSeconds(elapsedMs)}</b></span>
+        </div>
+        <div className="activity__adaptive-reason">{run.adaptive.currentParams.reason}</div>
+        {run.adaptive.vramAdvisory && <div className="activity__adaptive-advisory">{run.adaptive.vramAdvisory}</div>}
+        {run.adaptive.changes.length > 0 && <div className="activity__adaptive-changes">
+          <button type="button" className="activity__chip-link" onClick={() => setChangesOpen(!changesOpen)}>
+            {changesOpen ? 'Сховати історію змін (' + run.adaptive.changes.length + ')' : 'Зміни параметрів (' + run.adaptive.changes.length + ')'}
+          </button>
+          {changesOpen && <ul className="activity__adaptive-list">
+            {run.adaptive.changes.map((item, idx) => <li key={idx}>
+              <span>{profileLabels[item.profile]} · ctx {item.to.contextWindow}, gen {item.to.maxOutputTokens}, t={item.to.temperature}{item.to.thinking ? ', think' : ''}</span>
+              <small> — {item.reason}</small>
+            </li>)}
+          </ul>}
+        </div>}
+      </div>}
+      {Boolean(run.activatedSkills?.length) && <div className="activity__skills">
+        <span className="activity__skills-label">Активовані навички:</span>
+        {run.activatedSkills?.map(sk => <span className="activity__skill-chip" key={sk.skillId}>
+          <b>${sk.slug}</b>
+          <small>{sk.reason} · ~{sk.estimatedTokens} ткн</small>
+          {sk.resourcesLoaded.length > 0 && <small>· ресурси: {sk.resourcesLoaded.join(', ')}</small>}
+        </span>)}
+      </div>}
       <div className="activity__list">
         {run.operations.map((op: AgentOperation) => <div className={'activity__item activity__item--' + op.status} key={op.operationId}>
           <div className="activity__item-top">
@@ -106,6 +169,14 @@ export function ActivityBlock({
           </div>
           {op.result && <div className="activity__detail">{op.result}</div>}
           {op.error && <div className="activity__error">{op.error}</div>}
+          {op.imageAttachment && <button type="button" className="button activity__btn" onClick={() => {
+            if (!op.imageAttachment) return;
+            if (preview?.attachmentId === op.imageAttachment.attachmentId) setPreview(undefined);
+            else void openImage(op.imageAttachment);
+          }}>{preview?.attachmentId === op.imageAttachment.attachmentId ? 'Приховати скриншот' : 'Відкрити скриншот'}</button>}
+          {preview && preview.attachmentId === op.imageAttachment?.attachmentId && (preview.image
+            ? <img className="browser__screenshot" src={imageSource(preview.image)} alt="Зображення операції" />
+            : <p role="alert">Скриншот недоступний.</p>)}
         </div>)}
       </div>
 
@@ -123,7 +194,15 @@ export function ActivityBlock({
       </div>}
     </div>}
 
-    {!expanded && run.status !== 'running' && run.changes.length > 0 && <div className="activity__compact-files">
+    {!expanded && run.status !== 'running' && (run.changes.length > 0 || Boolean(run.activatedSkills?.length) || Boolean(run.adaptive)) && <div className="activity__compact-files">
+      {run.adaptive && <span className="activity__skill-chip">
+        <b>{profileLabels[run.adaptive.currentProfile]}</b>
+        <small>ctx {run.adaptive.currentParams.contextWindow} · gen {run.adaptive.currentParams.maxOutputTokens} · t={run.adaptive.currentParams.temperature}{run.adaptive.vramUsedMb !== null ? ' · ' + run.adaptive.vramUsedMb + ' МБ' : ''}</small>
+      </span>}
+      {run.activatedSkills?.map(sk => <span className="activity__skill-chip" key={'c:' + sk.skillId}>
+        <b>${sk.slug}</b>
+        <small>{sk.reason}</small>
+      </span>)}
       {run.changes.map((change, index) => <span className="activity__file-chip" key={change.path + ':c:' + index}>
         <span>{changeLabels[change.kind]}: {change.path}</span>
         {(change.added > 0 || change.removed > 0) && <b>+{change.added}/-{change.removed}</b>}

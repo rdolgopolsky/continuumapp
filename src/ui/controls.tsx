@@ -8,6 +8,10 @@ export type Run = <T>(work:()=>Promise<T>)=>Promise<T|undefined>;
 export const access = {chat:'Лише чат',read:'Лише читання',write:'Запис у просторі',execute:'Підтверджене виконання',full:'Повний доступ у папці'};
 export const bytes = (value:number) => (value/1024**3).toFixed(1)+' ГіБ';
 export const date = (value:number) => new Date(value).toLocaleString('uk-UA',{dateStyle:'short',timeStyle:'short'});
+export function imageSource(base64:string) {
+  const type = base64.startsWith('iVBORw0KGgo') ? 'png' : base64.startsWith('UklGR') ? 'webp' : 'jpeg';
+  return 'data:image/' + type + ';base64,' + base64;
+}
 
 export function IconButton({label,children,onClick}:{label:string;children:ReactNode;onClick:()=>void}) {
   return <button type="button" className="icon-button" aria-label={label} title={label} onClick={onClick}>{children}</button>;

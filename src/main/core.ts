@@ -3,13 +3,15 @@ import { mkdirSync, readFileSync, lstatSync } from 'node:fs';
 import { join, extname, isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { memoryKinds, modes, settingsSchema, taskGrantSchema, workspacePermissionsSchema } from '../contracts';
+import { memoryKinds, modes, settingsSchema, skillActivationModes, skillOrigins, skillScopes, skillTrustLevels, taskGrantSchema, workspacePermissionsSchema } from '../contracts';
 import type { ActivityEvent, CycleReport, PlanEvent, State, StreamEvent, WorkspacePermissions } from '../contracts';
-import { BrowserService } from './browser';
+import { BrowserSessionManager, safeUrl } from './browser';
+import { browserState } from './browser-state';
 import { Store } from './database';
 import { addMemory, retrieve } from './memory';
 import { metrics } from './resources';
 import { Runtime } from './runtime';
+import { SkillEngine } from './skills/skill-engine';
 import { command, execute, ProcessManager } from './terminal';
 import { deletedRevisions, hasPermission, makeDirectory, pickWorkspace, projectPath, readText, restore, save, search, tree } from './workspaces';
 
@@ -31,6 +33,7 @@ export interface Host {
   pick(kind:'folder'|'files'):Promise<string[]>;
   directPaths?:boolean;
   exportFile(filename:string,content:string):Promise<boolean|{filename:string;content:string}>;
+  exportBinaryFile?(filename:string,base64:string):Promise<boolean|{filename:string;base64:string}>;
 }
 
 export function createCore(host:Host) {
@@ -46,9 +49,19 @@ export function createCore(host:Host) {
     if (error instanceof Error && /locked/u.test(error.message)) throw new Error('Continuum уже працює з цією базою. Закрийте інший екземпляр.');
     throw error;
   }
-  let browser = new BrowserService(join(directory,'browser',store.profile));
+  const browser = new BrowserSessionManager(undefined,browserState(store));
+  function manualBrowserScope(chat:string) {
+    const profile = store.profile;
+    return {key:profile + ':' + chat,authorize() {
+      if (store.profile !== profile) throw new Error('Активний профіль змінився.');
+      store.item('chats',chat);
+    }};
+  }
+  const skillsEngine = new SkillEngine(directory,store);
+  skillsEngine.ensureBuiltinSeeded();
   const selectedAttachments = new Set<string>();
   let foreground = new AbortController();
+  let closed = false;
   const processManager = new ProcessManager(changed);
   const runtime = new Runtime(
     store,
@@ -62,6 +75,8 @@ export function createCore(host:Host) {
     processManager,
     (title,label,detail) => host.confirm(title,label,detail),
     event => host.publish('plan-event',event),
+    skillsEngine,
+    browser,
   );
 
   function state(): State {
@@ -77,14 +92,17 @@ export function createCore(host:Host) {
       ...(JSON.parse(item.body) as Omit<CycleReport,'id'|'created'>),
     }));
     return {
-      settings:{...settings,autoStart:host.getAutoStart?.() ?? settings.autoStart}, chats:store.list('chats'), workspaces:store.list('workspaces'), tasks:store.list('tasks'), processes:processManager.list(), audit:log.slice(0,150), autonomyLog,
+      settings:{...settings,autoStart:host.getAutoStart?.() ?? settings.autoStart}, chats:store.list('chats'), workspaces:store.list('workspaces'), tasks:store.list('tasks'), processes:processManager.list(), skills:skillsEngine.list(), skillProposals:store.list('skillProposals'), audit:log.slice(0,150), autonomyLog,
       identity:byKind('identity.reflection').slice(0,100), profile:store.profile, profiles:store.list('profiles'), next:runtime.next, busy:runtime.busy,
       analytics:{cycles:byKind('cycle.start').length,messages:byKind('cycle.message').length,proposals:byKind('cycle.proposal').length,errors:byKind('generation.error').length+byKind('cycle.error').length,memories:store.list('memory').length,tokens,tokensPerSecond:time ? tokens/(time/1e9) : null,started:store.item('profiles',store.profile).created},
     };
   }
 
 
-  function changed() { host.publish('state-event',state()); }
+  function changed() {
+    if (closed) return;
+    host.publish('state-event',state());
+  }
 
   const methods = new Map<string,(input:unknown)=>unknown>();
   function bind<Schema extends z.ZodType, Result>(name:string,schema:Schema,handler:(data:z.output<Schema>)=>Result) {
@@ -156,6 +174,7 @@ export function createCore(host:Host) {
   bind('processes',noArg,() => processManager.list());
   bind('stop-process',id,processId => processManager.stop(processId));
   bind('send',z.object({chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional(),forcePlan:z.boolean().optional()}),async input => {
+    store.item('chats',input.chat);
     let text = input.text;
     const images: string[] = [];
     for (const file of input.attachments) {
@@ -169,11 +188,23 @@ export function createCore(host:Host) {
         images.push(readFileSync(resolved).toString('base64'));
       } else text += '\n\nВкладення ' + space.name + '\n' + readText(resolved,16000);
     }
-    const page = input.browserImage || input.browserPage ? await browser.report(input.browserImage) : undefined;
+    const page = input.browserImage || input.browserPage ? await browser.action(input.chat,input.browserImage ? 'screenshot' : 'report',undefined,undefined,manualBrowserScope(input.chat)) : undefined;
+    if (page && !page.url) throw new Error('Відкрийте сторінку в браузері цього чату.');
     if (page?.screenshot) images.push(page.screenshot);
     if (!text.trim() && !images.length && !page) throw new Error('Додайте повідомлення або вкладення.');
     return runtime.send(input.chat,text || 'Проаналізуй вкладення.',images,{
-      page:page ? JSON.stringify({...page,screenshot:undefined}) : undefined,
+      page:page ? JSON.stringify({
+        url:page.url,
+        title:page.title,
+        layout:page.layout,
+        lastInspection:page.lastInspection,
+        elements:page.elements,
+        text:page.text.slice(0,2500),
+        dom:page.dom.slice(0,2500),
+        accessibility:page.accessibility.slice(0,2000),
+        console:page.console,
+        network:page.network,
+      }) : undefined,
       remember:!page && !input.attachments.length ? input.text : undefined,
       clientMessageId:input.clientMessageId,
       forcePlan:input.forcePlan,
@@ -294,8 +325,8 @@ export function createCore(host:Host) {
     await browser.close();
     const profile = input.name ? store.put('profiles',{id:randomUUID(),name:input.name,created:Date.now()}) : store.item('profiles',input.id ?? store.profile);
     store.profile = profile.id;
+    skillsEngine.ensureBuiltinSeeded();
     selectedAttachments.clear();
-    browser = new BrowserService(join(directory,'browser',profile.id));
     store.set('activeProfile',profile.id);
     store.log('profile.open',{name:profile.name});
     runtime.schedule();
@@ -330,11 +361,154 @@ export function createCore(host:Host) {
       throw error;
     } finally { changed(); }
   });
-  bind('browser',z.object({action:z.enum(['go','close','back','click','type','scroll','viewport','switch','close-tab','report','screenshot','tabs','inspect']),value:z.string().max(3000).optional(),second:z.string().max(3000).optional()}),async input => {
-    const report = await browser.action(input.action,input.value,input.second);
-    store.log('browser.action',{action:input.action,url:report.url});
+  bind('browser',z.object({chat:id,action:z.enum(['go','new-tab','close','back','forward','reload','click','click-point','type','scroll','viewport','switch','close-tab','report','screenshot','tabs','inspect','allow-origin','revoke-origin','artifact','task-preview']),value:z.string().max(3000).optional(),second:z.string().max(3000).optional()}),async input => {
+    const chat = store.item('chats',input.chat);
+    if (input.action === 'artifact') {
+      const ref = {attachmentId:id.parse(input.value),artifactId:z.string().regex(/^[a-f0-9]{64}$/u).parse(input.second)};
+      return {url:'',title:'',text:'',dom:'',accessibility:'',console:[],network:[],tabs:[],screenshot:store.attachedImages(chat.id,[ref])[0]};
+    }
+    const scope = manualBrowserScope(input.chat);
+    if (input.action === 'task-preview') {
+      const run = store.item('runs',id.parse(input.value));
+      if (run.chatId !== chat.id) throw new Error('Запуск не належить поточному чату.');
+      const plan = store.list('plans').find(item => item.runId === run.id && item.chatId === chat.id);
+      return browser.taskPreview(scope.key + ':' + (plan?.id ?? run.taskId),scope.authorize);
+    }
+    if (input.action === 'allow-origin' || input.action === 'revoke-origin') {
+      const origin = safeUrl(input.value ?? '').origin;
+      const before = chat.browserOrigins ?? [];
+      const origins = input.action === 'allow-origin' ? [...new Set([...before,origin])] : before.filter(item => item !== origin);
+      if (origins.length > 16) throw new Error('Для чату можна дозволити до 16 сайтів.');
+      store.put('chats',{...chat,browserOrigins:origins});
+      changed();
+      return {url:'',title:'',text:'',dom:'',accessibility:'',console:[],network:[],tabs:[],allowedOrigins:origins};
+    }
+    const report = await browser.action(input.chat,input.action,input.value,input.second,scope);
+    scope.authorize();
+    store.log('browser.action',{chat:input.chat,action:input.action,tab:report.tabs.find(tab => tab.active)?.id});
     changed();
-    return report;
+    return {...report,allowedOrigins:store.item('chats',input.chat).browserOrigins};
+  });
+  bind('skills',noArg,() => skillsEngine.list());
+  bind('skill-detail',id,skillId => skillsEngine.detail(skillId));
+  bind('skill-resource',z.object({skillId:id,path:z.string().trim().min(1).max(400)}),input => skillsEngine.readResource(input.skillId,input.path));
+  bind('skill-create',z.object({
+    name:z.string().trim().min(2).max(64),
+    description:z.string().trim().min(3).max(1024),
+    category:z.string().trim().max(80).optional(),
+    body:z.string().trim().min(10).max(100000),
+    scope:z.enum(skillScopes).optional(),
+    workspaceIds:z.array(id).max(30).optional(),
+    compatibility:z.string().trim().max(500).optional(),
+    license:z.string().trim().max(200).optional(),
+    allowedTools:z.array(z.string().trim().max(64)).max(30).optional(),
+  }),input => {
+    const detail = skillsEngine.create(input);
+    changed();
+    return detail;
+  });
+  bind('skill-save',z.object({id,markdown:z.string().min(10).max(200000),reason:z.string().max(200).optional()}),input => {
+    const detail = skillsEngine.saveMarkdown(input.id,input.markdown,input.reason);
+    changed();
+    return detail;
+  });
+  bind('skill-delete',id,skillId => {
+    skillsEngine.delete(skillId);
+    for (const chat of store.list('chats')) {
+      if (chat.pinnedSkillIds?.includes(skillId)) {
+        store.put('chats',{...chat,pinnedSkillIds:chat.pinnedSkillIds.filter(s => s !== skillId)});
+      }
+    }
+    changed();
+    return state();
+  });
+  bind('skill-settings',z.object({
+    id,
+    enabled:z.boolean().optional(),
+    mode:z.enum(skillActivationModes).optional(),
+    scope:z.enum(skillScopes).optional(),
+    workspaceIds:z.array(id).max(30).optional(),
+    trust:z.enum(skillTrustLevels).optional(),
+    category:z.string().trim().min(1).max(80).optional(),
+  }),input => {
+    if (input.workspaceIds) input.workspaceIds.forEach(wid => store.item('workspaces',wid));
+    const updated = skillsEngine.updateSettings(input);
+    changed();
+    return updated;
+  });
+  bind('skill-revisions',id,skillId => skillsEngine.revisions(skillId));
+  bind('skill-restore',z.object({skillId:id,revisionId:id}),input => {
+    const detail = skillsEngine.restoreRevision(input.skillId,input.revisionId);
+    changed();
+    return detail;
+  });
+  bind('skill-discover-local',z.array(path).max(10).optional(),customDirs => skillsEngine.discoverLocal(customDirs ?? []));
+  bind('skill-import-folder',z.object({path:path.optional(),origin:z.enum(skillOrigins).optional()}),async input => {
+    let targetPath = input.path?.trim() ?? '';
+    if (!targetPath) {
+      const picked = await host.pick('folder');
+      if (!picked.length) throw new Error('Імпорт скасовано користувачем.');
+      targetPath = picked[0];
+    }
+    if (!isAbsolute(targetPath)) throw new Error('Вкажіть абсолютний шлях до папки навички.');
+    const detail = skillsEngine.importFolder(targetPath,input.origin ?? 'folder');
+    changed();
+    return detail;
+  });
+  bind('skill-import-zip',z.object({path:path.optional(),filename:z.string().max(200).optional(),base64:z.string().max(8*1024*1024).optional()}),async input => {
+    let buffer: Buffer;
+    let name = input.filename ?? 'skill.zip';
+    if (input.base64) {
+      buffer = Buffer.from(input.base64,'base64');
+    } else {
+      let targetPath = input.path?.trim() ?? '';
+      if (!targetPath) {
+        const picked = await host.pick('files');
+        if (!picked.length) throw new Error('Імпорт ZIP скасовано користувачем.');
+        targetPath = picked[0];
+      }
+      if (!isAbsolute(targetPath)) throw new Error('Вкажіть абсолютний шлях до ZIP-архіву.');
+      const stat = lstatSync(targetPath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 5*1024*1024) {
+        throw new Error('ZIP-файл недоступний або перевищує 5 МіБ.');
+      }
+      buffer = readFileSync(targetPath);
+      name = targetPath.split(/[\\/]/u).at(-1) ?? name;
+    }
+    const detail = skillsEngine.importZipBuffer(buffer,name);
+    changed();
+    return detail;
+  });
+  bind('skill-export-zip',id,async skillId => {
+    const exported = skillsEngine.exportZipBuffer(skillId);
+    const base64 = exported.buffer.toString('base64');
+    if (host.exportBinaryFile) return host.exportBinaryFile(exported.filename,base64);
+    return host.exportFile(exported.filename,base64);
+  });
+  bind('chat-skills',z.object({chatId:id,skillIds:z.array(id).max(30)}),input => {
+    const chat = store.item('chats',input.chatId);
+    const unique = [...new Set(input.skillIds)].filter(sid => {
+      try { store.item('skills',sid); return true; } catch { return false; }
+    });
+    store.put('chats',{...chat,pinnedSkillIds:unique});
+    changed();
+    return state();
+  });
+  bind('skill-proposals',noArg,() => store.list('skillProposals'));
+  bind('skill-proposal-decide',z.object({id,approve:z.boolean()}),input => {
+    const proposal = store.item('skillProposals',input.id);
+    if (proposal.status !== 'pending') return state();
+    if (input.approve) {
+      if (proposal.kind === 'improve' && proposal.targetSkillId) {
+        skillsEngine.saveMarkdown(proposal.targetSkillId,proposal.markdown,'Схвалена пропозиція на основі досвіду');
+      } else {
+        skillsEngine.installFromMarkdown(proposal.markdown,'experience','verified','global');
+      }
+    }
+    store.put('skillProposals',{...proposal,status:input.approve ? 'approved' : 'rejected',decidedAt:new Date().toISOString()});
+    store.log('skill.proposal.decided',{id:proposal.id,approve:input.approve});
+    changed();
+    return state();
   });
 
   return {
@@ -357,6 +531,7 @@ export function createCore(host:Host) {
     },
     emergency,
     async close() {
+      closed = true;
       stop();
       runtime.shutdown();
       await Promise.allSettled([browser.close(),runtime.idle()]);

@@ -49,23 +49,27 @@ export function estimateToolsTokens(tools?: object[], scale = 1): number {
 }
 
 export class ContextBudgetManager {
-  readonly contextWindow: number;
-  readonly maxOutputTokens: number;
-  readonly thinkingReserve: number;
-  readonly safetyMargin: number;
-  readonly availableInputTokens: number;
+  contextWindow!: number;
+  maxOutputTokens!: number;
+  thinkingReserve!: number;
+  safetyMargin!: number;
+  availableInputTokens!: number;
   private scale = 1;
   private lastActualPromptTokens = 0;
   private totalInputTokens = 0;
   private totalOutputTokens = 0;
 
   constructor(settings: Settings, thinkingEnabled = false) {
-    this.contextWindow = settings.context;
-    this.maxOutputTokens = Math.min(settings.tokens, Math.max(128, Math.floor(settings.context * 0.45)));
+    this.reconfigure(settings.context, settings.tokens, thinkingEnabled);
+  }
+
+  reconfigure(contextWindow: number, maxTokens: number, thinkingEnabled = false) {
+    this.contextWindow = Math.max(2048, contextWindow);
+    this.maxOutputTokens = Math.min(maxTokens, Math.max(128, Math.floor(this.contextWindow * 0.45)));
     this.thinkingReserve = thinkingEnabled
-      ? Math.min(Math.floor(settings.context * 0.2), Math.max(192, Math.floor(this.maxOutputTokens * 0.35)))
+      ? Math.min(Math.floor(this.contextWindow * 0.2), Math.max(192, Math.floor(this.maxOutputTokens * 0.35)))
       : 0;
-    this.safetyMargin = Math.max(192, Math.floor(settings.context * 0.08));
+    this.safetyMargin = Math.max(192, Math.floor(this.contextWindow * 0.08));
     this.availableInputTokens = Math.max(
       512,
       this.contextWindow - this.maxOutputTokens - this.thinkingReserve - this.safetyMargin,
@@ -74,6 +78,12 @@ export class ContextBudgetManager {
 
   get currentScale(): number {
     return this.scale;
+  }
+
+  allocateSkillBudget(usedNonSkillTokens = 0): number {
+    const remaining = Math.max(0, this.availableInputTokens - usedNonSkillTokens - 300);
+    const ratioCap = Math.min(1500, Math.floor(this.availableInputTokens * 0.25));
+    return Math.max(200, Math.min(ratioCap, remaining || ratioCap));
   }
 
   observeUsage(estimatedPromptTokens: number, actualPromptTokens: number, actualOutputTokens: number) {
@@ -149,27 +159,73 @@ export class ContextBudgetManager {
 
   trimMessagesToBudget(messages: ChatInput[], tools?: object[]): ChatInput[] {
     if (messages.length <= 2) return messages;
-    const copy = [...messages];
+    const copy = messages.map(m => ({ ...m }));
     const toolsTokens = estimateToolsTokens(tools, this.scale);
     const targetLimit = Math.max(384, Math.floor(this.availableInputTokens * 0.88) - toolsTokens);
     const hasAnchor = copy[0]?.role === 'system' && copy[1]?.role === 'user' && copy[1].content.includes('ОРИГІНАЛЬНЕ ЗАВДАННЯ КОРИСТУВАЧА');
     if (hasAnchor && copy.length <= 4) return copy;
-    let total = copy.reduce((sum, item) => sum + estimateMessageTokens(item, this.scale), 0);
-    while (total > targetLimit) {
-      if (hasAnchor) {
-        if (copy.length <= 4) break;
-        const removed = copy.splice(2, 1)[0];
-        if (removed) total -= estimateMessageTokens(removed, this.scale);
-        while (copy.length > 4 && copy[2]?.role === 'tool') {
-          const toolMsg = copy.splice(2, 1)[0];
-          if (toolMsg) total -= estimateMessageTokens(toolMsg, this.scale);
+
+    const firstTool = copy.findIndex(item => item.role === 'tool' || (item.role === 'assistant' && Boolean(item.tool_calls?.length)));
+    const searchEnd = firstTool >= 0 ? firstTool : copy.length;
+    let anchorIndex = hasAnchor ? 1 : -1;
+    if (anchorIndex < 0) {
+      for (let i = searchEnd - 1; i >= 0; i--) {
+        if (copy[i]?.role === 'user') {
+          anchorIndex = i;
+          break;
         }
-      } else {
-        if (copy.length <= 2) break;
-        const dropIndex = copy[0]?.role === 'system' ? 1 : 0;
-        if (dropIndex >= copy.length - 1) break;
-        const removed = copy.splice(dropIndex, 1)[0];
-        if (removed) total -= estimateMessageTokens(removed, this.scale);
+      }
+      if (anchorIndex < 0) anchorIndex = copy.findIndex(item => item.role === 'user');
+    }
+
+    const computeTotal = () => copy.reduce((sum, item) => sum + estimateMessageTokens(item, this.scale), 0);
+    let total = computeTotal();
+
+    if (total > targetLimit) {
+      for (let i = 0; i < copy.length - 2 && total > targetLimit; i++) {
+        if (copy[i]?.role === 'tool' && copy[i].content.length > 900) {
+          copy[i] = { ...copy[i], content: copy[i].content.slice(0, 600) + '\n… [скорочено для бюджету контексту]' };
+          total = computeTotal();
+        }
+      }
+    }
+
+    while (total > targetLimit) {
+      if (hasAnchor && copy.length <= 4) break;
+      if (copy.length <= 2) break;
+      const start = copy[0]?.role === 'system' ? 1 : 0;
+      const isProtected = (idx: number) =>
+        idx < start ||
+        idx === anchorIndex ||
+        idx >= copy.length - 1 ||
+        Boolean(copy[idx]?.images?.length) ||
+        copy[idx]?.role === 'tool';
+
+      let dropIndex = -1;
+      for (let i = start; i < anchorIndex; i++) {
+        if (!isProtected(i)) {
+          dropIndex = i;
+          break;
+        }
+      }
+      if (dropIndex < 0) {
+        const searchFrom = hasAnchor ? 2 : start;
+        for (let i = searchFrom; i < copy.length - 1; i++) {
+          if (!isProtected(i)) {
+            dropIndex = i;
+            break;
+          }
+        }
+      }
+      if (dropIndex < 0) break;
+
+      const removed = copy.splice(dropIndex, 1)[0];
+      if (removed) total -= estimateMessageTokens(removed, this.scale);
+      if (anchorIndex > dropIndex) anchorIndex--;
+      while (dropIndex < copy.length - 1 && copy[dropIndex]?.role === 'tool') {
+        const toolMsg = copy.splice(dropIndex, 1)[0];
+        if (toolMsg) total -= estimateMessageTokens(toolMsg, this.scale);
+        if (anchorIndex > dropIndex) anchorIndex--;
       }
     }
     return copy;
@@ -219,6 +275,7 @@ export class ContextBudgetManager {
       input.checkpoint.summary ? 'СТАН КОНТРОЛЬНОЇ ТОЧКИ:\n' + input.checkpoint.summary : '',
       notesBlock.trim(),
       [
+        'ФОКУС: Виконуй ТІЛЬКИ поточний етап, не роби майбутні етапи наперед. Після завершення поточного етапу переходь до наступного автоматично.',
         `ПОТОЧНИЙ ЕТАП (${input.activeStage.index + 1}/${input.plan.stages.length}): ${input.activeStage.title} [id=${input.activeStage.id}]`,
         'Ціль етапу: ' + input.activeStage.objective,
         input.activeStage.acceptanceCriteria.length
@@ -240,6 +297,7 @@ export class ContextBudgetManager {
         irreversibleList ? 'ВИКОНАНІ НЕЗВОРОТНІ ДІЇ: ' + irreversibleList : '',
         input.checkpoint.summary ? 'КОНТРОЛЬНА ТОЧКА: ' + input.checkpoint.summary.slice(0, 320) : '',
         notesBlock.trim(),
+        'ФОКУС: Виконуй ТІЛЬКИ поточний етап, не роби майбутні етапи наперед.',
         `ПОТОЧНИЙ ЕТАП (${input.activeStage.index + 1}/${input.plan.stages.length}) [${input.activeStage.id}]: ${input.activeStage.title}\nЦіль: ${input.activeStage.objective}` +
           (input.activeStage.acceptanceCriteria.length ? '\nКритерії: ' + input.activeStage.acceptanceCriteria.join('; ') : '') +
           retryFeedback,

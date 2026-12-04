@@ -18,7 +18,7 @@ async function body(request:IncomingMessage) {
   for await (const part of request) {
     const chunk = Buffer.from(part as Uint8Array);
     size += chunk.length;
-    if (size > 2*1024*1024) throw new Error('Запит завеликий.');
+    if (size > 8*1024*1024) throw new Error('Запит завеликий.');
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
@@ -48,6 +48,7 @@ export async function startWeb(directory:string,renderer:string,port=32147) {
     async confirm() { return false; },
     async pick() { return []; },
     async exportFile(filename,content) { return {filename,content}; },
+    async exportBinaryFile(filename,base64) { return {filename,base64}; },
   });
   const server = createServer((request,response) => {
     void handle(request,response).catch(error => {

@@ -1,18 +1,19 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
-import { ArrowUp, Atom, CircleStop, Copy, File, Folder, Paperclip, RotateCcw, Settings2, X } from 'lucide-react';
-import type { AgentRun, Chat, ExecutionPlan, Message, Workspace } from '../contracts';
+import { ArrowUp, Atom, CircleStop, Copy, File, Folder, Paperclip, RotateCcw, Settings2, Sparkles, X } from 'lucide-react';
+import type { AgentRun, Chat, ExecutionPlan, Message, SkillRecord, Workspace } from '../contracts';
 import { ActivityBlock } from './ActivityBlock';
 import { PlanBlock } from './PlanBlock';
-import { api, date, IconButton } from './controls';
+import { api, date, IconButton, imageSource } from './controls';
 
 export type Capture = 'off' | 'page' | 'image';
 type Props = {
   chat?: Chat;
   space?: Workspace;
   workspaces: Workspace[];
+  skills: SkillRecord[];
   messages: Message[];
   runs: AgentRun[];
   plans: ExecutionPlan[];
@@ -32,6 +33,7 @@ type Props = {
   onRetry: () => void;
   onRetryMessage: (message: Message) => void;
   onBindWorkspace: (workspaceId: string) => void;
+  onPinSkills: (skillIds: string[]) => void;
   onOpenWorkspace: (workspaceId: string) => void;
   onOpenFile: (workspaceId: string, path: string, revisionId?: string, diff?: boolean) => void;
   onPausePlan: (planId: string) => void;
@@ -50,7 +52,11 @@ export function Conversation(props: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const prevCount = useRef(0);
-  const { messages, runs, plans, activeRun, stream, thinking, pending, chat, space, workspaces, text, attachments, capture } = props;
+  const [skillMenuOpen, setSkillMenuOpen] = useState(false);
+  const { messages, runs, plans, activeRun, stream, thinking, pending, chat, space, workspaces, skills, text, attachments, capture } = props;
+  const pinnedIds = chat?.pinnedSkillIds ?? [];
+  const availableSkills = skills.filter(s => s.enabled && s.mode !== 'disabled' && s.trust !== 'untrusted');
+  const pinnedSkills = availableSkills.filter(s => pinnedIds.includes(s.id));
 
   const allRuns: AgentRun[] = [];
   const seenRuns = new Set<string>();
@@ -94,7 +100,51 @@ export function Conversation(props: Props) {
         </select>
         {space && <button type="button" className="button workspace-badge__btn" onClick={() => props.onOpenWorkspace(space.id)}><Settings2 size={13} />Дозволи</button>}
       </div>
+      <div className="conversation__skills-bar">
+        <button type="button" className="button workspace-badge__btn" onClick={() => setSkillMenuOpen(!skillMenuOpen)} aria-expanded={skillMenuOpen}>
+          <Sparkles size={13} />Навички ({pinnedSkills.length})
+        </button>
+        {pinnedSkills.map(sk => <button
+          type="button"
+          key={sk.id}
+          className="chip"
+          onClick={() => props.onPinSkills(pinnedIds.filter(id => id !== sk.id))}
+        >
+          ${sk.slug}<X size={12} />
+        </button>)}
+      </div>
     </div>
+    {skillMenuOpen && <div className="skills__picker" role="region" aria-label="Вибір навичок для чату">
+      <div className="skills__picker-list">
+        {availableSkills.map(sk => {
+          const active = pinnedIds.includes(sk.id);
+          return <div className="skills__picker-item" key={sk.id}>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={active}
+                onChange={e => {
+                  const next = e.target.checked ? [...new Set([...pinnedIds, sk.id])] : pinnedIds.filter(id => id !== sk.id);
+                  props.onPinSkills(next);
+                }}
+              />
+              <span><strong>${sk.slug}</strong> — {sk.name}</span>
+            </label>
+            <button
+              type="button"
+              className="button activity__btn"
+              onClick={() => {
+                const token = '$' + sk.slug;
+                props.onText(text.includes(token) ? text : (text ? text + ' ' + token : token + ' '));
+                setSkillMenuOpen(false);
+              }}
+            >
+              Вставити ${sk.slug}
+            </button>
+          </div>;
+        })}
+      </div>
+    </div>}
 
     <div
       className="conversation__scroll"
@@ -152,7 +202,7 @@ export function Conversation(props: Props) {
               </span>
             </div>
             <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <div className="message__code"><IconButton label="Скопіювати код" onClick={() => void navigator.clipboard.writeText(extract(children))}><Copy size={14} /></IconButton><pre>{children}</pre></div> }}>{item.content}</Markdown>
-            {Boolean(item.images?.length) && <div className="message__images">{item.images?.map((image, index) => <img key={index} src={'data:image/jpeg;base64,' + image} alt={'Вкладення ' + (index + 1)} />)}</div>}
+            {Boolean(item.images?.length) && <div className="message__images">{item.images?.map((image, index) => <img key={item.attachments?.[index]?.attachmentId ?? index} src={imageSource(image)} alt={'Вкладення ' + (index + 1)} />)}</div>}
             {item.status === 'failed' && <div className="message__retry-row">
               {item.error && <small className="message__status--error">{item.error}</small>}
               <button type="button" className="button" onClick={() => props.onRetryMessage(item)}><RotateCcw size={14} />Повторити</button>

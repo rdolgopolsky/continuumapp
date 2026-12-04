@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
-import type {
-  AgentOperation,
-  ExecutionPlan,
-  PlanCheckpoint,
-  PlanStage,
-  Settings,
-  Workspace,
+import {
+  subtaskAdaptiveProposalSchema,
+  taskProfileKinds,
+  type AgentOperation,
+  type ExecutionPlan,
+  type PlanCheckpoint,
+  type PlanStage,
+  type Settings,
+  type Workspace,
 } from '../contracts';
+import { analyzeBrowserRequirements, verifyBrowserCompletion } from './browser-verification';
 import { estimateTokens } from './context-budget';
 import { fileHash, hasPermission, projectPathFor, readText } from './workspaces';
 
@@ -42,6 +45,24 @@ export const planGenerationJsonSchema = {
           dependsOn: { type: 'array', items: { type: 'string' } },
           acceptanceCriteria: { type: 'array', items: { type: 'string' }, minItems: 1 },
           verificationHint: { type: 'string' },
+          proposedParams: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              profile: { type: 'string', enum: [...taskProfileKinds] },
+              contextWindow: { type: 'integer' },
+              maxOutputTokens: { type: 'integer' },
+              temperature: { type: 'number' },
+              thinking: { type: 'boolean' },
+              toolCallBudget: { type: 'integer' },
+              maxIterations: { type: 'integer' },
+              timeoutSeconds: { type: 'integer' },
+              recommendedSkills: { type: 'array', items: { type: 'string' } },
+              memoryLimit: { type: 'integer' },
+              requiredFiles: { type: 'array', items: { type: 'string' } },
+              reason: { type: 'string' },
+            },
+          },
         },
         required: ['id', 'title', 'objective', 'dependsOn', 'acceptanceCriteria'],
       },
@@ -62,6 +83,7 @@ export const generatedPlanSchema = z.object({
         dependsOn: z.array(z.string().trim().max(60)).max(6).default([]),
         acceptanceCriteria: z.array(z.string().trim().min(2).max(300)).min(1).max(6),
         verificationHint: z.string().trim().max(240).optional(),
+        proposedParams: subtaskAdaptiveProposalSchema.optional().catch(undefined),
       }),
     )
     .min(2)
@@ -150,6 +172,7 @@ export function shouldUseLongHorizonPlan(
   forcePlan?: boolean,
 ): boolean {
   if (!hasActionableWorkspaceTools(space)) return false;
+  if (forcePlan === false) return false;
   if (forcePlan) return true;
   const clean = prompt.trim();
   const listItems = clean.match(/(?:^|\n)\s*(?:\d+[.)]|[-*•])\s+\S+/gu) ?? [];
@@ -193,6 +216,7 @@ export function verifyStageEvidence(
   stage: PlanStage,
   stageOps: AgentOperation[],
   readHashes: Map<string, string>,
+  options: { hasBrowserTab?: boolean; supportsVision?: boolean; checkBrowser?: boolean; allOperations?: AgentOperation[]; originalPrompt?: string; planModifiedFiles?: string[] } = {},
 ): { passed: boolean; summary: string; errors: string[] } {
   const errors: string[] = [];
   const completedOps = stageOps.filter(op => op.status === 'completed');
@@ -230,14 +254,31 @@ export function verifyStageEvidence(
   }
 
   const stageText = (stage.title + ' ' + stage.objective + ' ' + stage.acceptanceCriteria.join(' ')).toLowerCase();
-  const expectsTestRun = /(?:тест|npm test|node --test|vitest|збірк|build|перевір.*команд|git\s+(?:init|commit|status))/iu.test(stageText);
-  const expectsFileMutation = /(?:створ|напиш|редаг|онови|додай.*(?:файл|модул|функц|тест|readme)|ініціалізуй|патч)/iu.test(stageText);
+  const expectsTestRun = /(?:запусти[^\n]{0,30}(?:тест|збірк|перевір|команд)|npm test|node --test|vitest|викона[^\n]{0,25}(?:тест|команд)|пройшл[^\n]{0,20}тест|переконайся[^\n]{0,30}тест|валідац|git\s+(?:init|commit|status))/iu.test(stageText);
+  const cleanedForMutation = stageText
+    .replace(/створ[а-яіїєґ']*(?:\s+[а-яіїєґ'a-z0-9_-]+){0,2}\s+(?:процес|сервер|вкладк|таб|сесі|звіт|скриншот|скріншот|план|перевір)\S*/giu, '')
+    .replace(/онови[а-яіїєґ']*(?:\s+[а-яіїєґ'a-z0-9_-]+){0,2}\s+(?:сторінк|вкладк|браузер|екран|вікн)\S*/giu, '');
+  const expectsFileMutation = /(?:створ|напиш|редаг|онови|додай[^\n]{0,30}(?:файл|модул|функц|тест|readme)|ініціалізуй|патч)/iu.test(cleanedForMutation);
 
-  if (!completedOps.length) {
+  const opsPool = options.allOperations ?? stageOps;
+  const browserCheck = options.checkBrowser
+    ? verifyBrowserCompletion({
+        text: stage.title + '\n' + stage.objective + '\n' + stage.acceptanceCriteria.join('\n'),
+        operations: opsPool,
+        modifiedFiles: stage.modifiedFiles,
+        hasBrowserTab: Boolean(options.hasBrowserTab),
+        hasBrowserInspect: hasPermission(space, 'read'),
+        supportsVision: options.supportsVision ?? true,
+        isStage: true,
+      })
+    : undefined;
+
+  if (!completedOps.length && !(browserCheck?.required && browserCheck.passed && !expectsFileMutation && !expectsTestRun)) {
     errors.push('Жодної підтвердженої операції інструментами не виконано.');
   }
 
-  if (expectsFileMutation && writeOps.length === 0 && terminalOkOps.length === 0) {
+  const alreadyEditedTargetFile = Boolean(options.planModifiedFiles?.some(file => stageText.includes(file.toLowerCase())));
+  if (expectsFileMutation && writeOps.length === 0 && stage.modifiedFiles.length === 0 && !alreadyEditedTargetFile && terminalOkOps.length === 0) {
     errors.push('Етап передбачає зміну або створення файлів, але інструменти запису/патчу не виконані.');
   }
 
@@ -258,6 +299,50 @@ export function verifyStageEvidence(
     errors.push('Невиправлена помилка: ' + (unresolvedFailures.at(-1)?.error ?? unresolvedFailures.at(-1)?.tool));
   }
 
+  if (browserCheck) {
+    if (!browserCheck.passed) {
+      errors.push(...browserCheck.missing);
+    }
+    if (options.originalPrompt && options.supportsVision !== false) {
+      const globalReq = analyzeBrowserRequirements(options.originalPrompt);
+      const stageBrowserReq = analyzeBrowserRequirements(stageText);
+      const stageDidInspectOrViewport = completedOps.some(
+        op => op.tool === 'browser_inspect' || (op.tool === 'browser_tab' && (op.target === 'inspect' || op.target === 'viewport')),
+      );
+      const stageDidShot = completedOps.some(op => op.tool === 'browser_tab' && op.target === 'screenshot');
+      const stageExpectsInspectOrShot =
+        stageBrowserReq.needsInspect || stageBrowserReq.needsViewport || stageBrowserReq.needsScreenshot || /\bdom\b/iu.test(stageText) || stageDidInspectOrViewport;
+      const completedPool = opsPool.filter(op => op.status === 'completed');
+      if (
+        globalReq.needsInspect &&
+        options.hasBrowserTab &&
+        (stageDidInspectOrViewport || stageDidShot) &&
+        !completedPool.some(op => op.tool === 'browser_tab' && op.target === 'inspect')
+      ) {
+        const inspectMsg = 'Дослідити DOM і computed styles через browser_tab (action="inspect", selector=...)';
+        if (!errors.some(e => e.includes('inspect'))) errors.push(inspectMsg);
+      }
+      if (globalReq.expectsTwoScreenshots && stageExpectsInspectOrShot) {
+        const hasBrowserOp = completedPool.some(op => op.tool === 'browser_tab' || op.tool === 'browser_inspect');
+        const hasWriteOp = completedPool.some(
+          op =>
+            op.tool === 'workspace_apply_patch' ||
+            op.tool === 'workspace_create_file' ||
+            op.tool === 'workspace_write' ||
+            op.tool === 'workspace_restore_revision',
+        );
+        const hasScreenshot = completedPool.some(op => Boolean(op.imageAttachment));
+        if (hasBrowserOp && !hasWriteOp && !hasScreenshot) {
+          errors.push(
+            options.hasBrowserTab && globalReq.expectsBrowserTab
+              ? 'Зробити початковий скриншот до редагування через browser_tab (action="screenshot")'
+              : 'Зробити початковий скриншот до редагування',
+          );
+        }
+      }
+    }
+  }
+
   if (errors.length) {
     return { passed: false, summary: errors.join('; '), errors };
   }
@@ -272,6 +357,29 @@ export function verifyStageEvidence(
     summary: 'Перевірено (' + summaryParts.join(', ') + ')',
     errors: [],
   };
+}
+
+const testCommandPattern = /^(?:(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?test\b|node(?:\.exe)?\s+--test\b|vitest\b)/iu;
+
+export function tapTestIssue(command:string,output:string) {
+  if (!testCommandPattern.test(command) || !/^TAP version \d+/mu.test(output)) return undefined;
+  if (output.split(/\r?\n/u).some(line => /^[ \t]*not ok \d+\b/u.test(line) && !/#\s*(?:TODO|SKIP)\b/iu.test(line))) {
+    return 'У звіті TAP є невдалі тести або набори тестів.';
+  }
+  if (/^# tests 0\s*$/mu.test(output)) return 'Звіт TAP не підтвердив виконання жодного тесту.';
+  return undefined;
+}
+
+export function planTestIssue(prompt:string,operations:AgentOperation[]) {
+  const requested = /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b|\bnode\s+--test\b/iu.test(prompt);
+  const lastTest = operations.findLastIndex(op => op.tool === 'terminal_run' && testCommandPattern.test(op.target ?? ''));
+  const test = operations[lastTest];
+  if (!test) return requested ? 'Потрібен підтверджений запуск тестової команди.' : undefined;
+  if (test.status !== 'completed') return 'Тестова команда завершилася з помилкою. Виправ причину й повтори запуск: ' + test.target;
+  const changedAfterTest = operations.slice(lastTest + 1).some(op => op.status === 'completed' &&
+    op.change && !/\.(?:md|txt)$/iu.test(op.change.path));
+  if (changedAfterTest) return 'Після запуску тестів код або конфігурацію змінено. Повтори запуск: ' + test.target;
+  return undefined;
 }
 
 export function createCheckpoint(
@@ -304,6 +412,7 @@ export function createCheckpoint(
     id: randomUUID(),
     createdAt: Date.now(),
     stageId,
+    imageAttachments: plan.imageAttachments?.length || plan.browserImages?.length ? [...(plan.imageAttachments ?? []),...(plan.browserImages ?? [])] : undefined,
     reason,
     summary: stageSummaries || 'План запущено, триває робота над етапом ' + stageId,
     completedStageIds: completedStages.map(s => s.id),
@@ -347,4 +456,75 @@ export function inspectRecoveryState(
     changedFiles.length ? 'змінені зовні: ' + changedFiles.join(', ') : '',
   ].filter(Boolean);
   return { missingFiles, changedFiles, summary: parts.join(' · ') };
+}
+
+export function autoSplitStageAtMaxContext(
+  plan: ExecutionPlan,
+  stageId: string,
+): { split: boolean; firstStageId: string; secondStageId?: string } {
+  const index = plan.stages.findIndex(item => item.id === stageId);
+  if (index < 0 || plan.stages.length >= 12) {
+    return { split: false, firstStageId: stageId };
+  }
+  const original = plan.stages[index];
+  if (original.id.includes('-part-') && plan.stages.filter(s => s.id.startsWith(original.id.split('-part-')[0])).length >= 3) {
+    return { split: false, firstStageId: stageId };
+  }
+  const suffix = plan.stages.length + 1;
+  const partOneId = `${original.id}-part-a-${suffix}`;
+  const partTwoId = `${original.id}-part-b-${suffix}`;
+  const midCriteria = Math.max(1, Math.ceil(original.acceptanceCriteria.length / 2));
+  const firstCriteria = original.acceptanceCriteria.slice(0, midCriteria);
+  const secondCriteria = original.acceptanceCriteria.slice(midCriteria);
+  const partOne: PlanStage = {
+    id: partOneId,
+    index: original.index,
+    title: `${original.title} (частина 1)`,
+    objective: `Перша половина етапу після авторозбиття через тиск контексту: ${original.objective}`,
+    dependsOn: [...original.dependsOn],
+    acceptanceCriteria: firstCriteria.length ? firstCriteria : original.acceptanceCriteria,
+    verificationHint: original.verificationHint,
+    status: 'pending',
+    attempts: 0,
+    maxAttempts: original.maxAttempts,
+    verified: false,
+    modifiedFiles: [...original.modifiedFiles],
+    errors: [],
+    decisions: ['Етап автоматично розбито через ліміт контексту/пам’яті'],
+    activatedSkills: original.activatedSkills,
+    profile: original.profile,
+    proposedParams: original.proposedParams,
+  };
+  const partTwo: PlanStage = {
+    id: partTwoId,
+    index: original.index + 1,
+    title: `${original.title} (частина 2)`,
+    objective: `Завершення етапу після контрольної точки: ${original.objective}`,
+    dependsOn: [partOneId],
+    acceptanceCriteria: secondCriteria.length ? secondCriteria : original.acceptanceCriteria,
+    verificationHint: original.verificationHint,
+    status: 'pending',
+    attempts: 0,
+    maxAttempts: original.maxAttempts,
+    verified: false,
+    modifiedFiles: [],
+    errors: [],
+    decisions: ['Очікує завершення частини 1'],
+    activatedSkills: original.activatedSkills,
+    profile: original.profile,
+    proposedParams: original.proposedParams,
+  };
+  for (const stage of plan.stages) {
+    if (stage.id !== original.id && stage.dependsOn.includes(original.id)) {
+      stage.dependsOn = stage.dependsOn.map(dep => (dep === original.id ? partTwoId : dep));
+    }
+  }
+  original.status = 'skipped';
+  original.resultSummary = 'Автоматично розбито на частини через межу контексту або VRAM';
+  plan.stages.splice(index + 1, 0, partOne, partTwo);
+  plan.stages.forEach((stage, idx) => {
+    stage.index = idx;
+  });
+  plan.currentStageId = partOneId;
+  return { split: true, firstStageId: partOneId, secondStageId: partTwoId };
 }

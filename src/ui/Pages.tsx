@@ -111,9 +111,25 @@ export function Preferences({settings,health,modify,run}:{settings:Settings;heal
     <NumberField title="Ліміт часу завдання, с" value={settings.maxTaskSeconds} min={30} max={3600} commit={maxTaskSeconds => modify({maxTaskSeconds})}/>
     <NumberField title="Ліміт токенів завдання" value={settings.maxTaskTokens} min={512} max={524288} commit={maxTaskTokens => modify({maxTaskTokens})}/>
     <NumberField title="Ліміт викликів інструментів" value={settings.maxToolCalls} min={4} max={300} commit={maxToolCalls => modify({maxToolCalls})}/>
+    <label className="field">Адаптивний підбір параметрів<select value={settings.adaptiveMode} onChange={event => modify({adaptiveMode:event.target.value as Settings['adaptiveMode']})}><option value="auto">Автоматично</option><option value="manual">Ручна конфігурація</option></select></label>
+    <label className="field">Режим Thinking<select value={settings.thinkingMode} onChange={event => modify({thinkingMode:event.target.value as Settings['thinkingMode']})}><option value="auto">Автоматично</option><option value="on">Увімкнено</option><option value="off">Вимкнено</option></select></label>
+    <NumberField title="Мінімальний контекст, токенів" value={settings.minContext} min={2048} max={65536} commit={minContext => modify({minContext, maxContext: Math.max(minContext, settings.maxContext)})}/>
+    <NumberField title="Максимальний контекст, токенів" value={settings.maxContext} min={2048} max={65536} commit={maxContext => modify({maxContext, minContext: Math.min(settings.minContext, maxContext)})}/>
+    <NumberField title="Макс. генерація за виклик, токенів" value={settings.maxOutputPerCall} min={128} max={8192} commit={maxOutputPerCall => modify({maxOutputPerCall})}/>
+    <NumberField title="Мінімальна температура" value={settings.minTemperature} min={0} max={2} decimal commit={minTemperature => modify({minTemperature, maxTemperature: Math.max(minTemperature, settings.maxTemperature)})}/>
+    <NumberField title="Максимальна температура" value={settings.maxTemperature} min={0} max={2} decimal commit={maxTemperature => modify({maxTemperature, minTemperature: Math.min(settings.minTemperature, maxTemperature)})}/>
+    <NumberField title="Програмний орієнтир VRAM, МБ" value={settings.vramBudgetMb} min={1024} max={65536} commit={vramBudgetMb => modify({vramBudgetMb})}/>
+    <SettingToggle title="Дозволити CPU offload" value={settings.allowCpuOffload} change={allowCpuOffload => modify({allowCpuOffload})}/>
+    <NumberField title="Фоновий ліміт контексту" value={settings.backgroundMaxContext} min={2048} max={32768} commit={backgroundMaxContext => modify({backgroundMaxContext})}/>
+    <NumberField title="Фонових викликів за цикл" value={settings.backgroundMaxCallsPerCycle} min={1} max={20} commit={backgroundMaxCallsPerCycle => modify({backgroundMaxCallsPerCycle})}/>
     <NumberField title="Повторні спроби етапу" value={settings.maxStageRetries} min={0} max={5} commit={maxStageRetries => modify({maxStageRetries})}/>
     <SettingToggle title="Thinking для сумісних моделей" value={settings.thinking} change={thinking => modify({thinking})}/>
     <SettingToggle title="Згортати у системний трей" value={settings.tray} change={tray => modify({tray})}/>
+    <div className="preferences__notice" role="note">
+      <strong>Орієнтир VRAM:</strong> зазначений ліміт VRAM є програмним орієнтиром для вибору контексту та зупинки надлишкової ескалації в Continuum, а не апаратним блокуванням пам’яті драйвера GPU.
+      {health?.vramAdvisory && <span> {health.vramAdvisory}</span>}
+    </div>
+    <SettingToggle title="Відкривати панель під час роботи агента в браузері" value={settings.browserAutoOpen} change={browserAutoOpen => modify({browserAutoOpen})}/>
     {createShortcut && <>
       <SettingToggle title="Автозапуск при вході у Windows" value={settings.autoStart} change={autoStart => modify({autoStart})}/>
       <div className="preferences__shortcut">

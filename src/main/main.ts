@@ -57,6 +57,12 @@ void app.whenReady().then(() => {
       writeFileSync(result.filePath,content,'utf8');
       return true;
     },
+    async exportBinaryFile(filename,base64) {
+      const result = await dialog.showSaveDialog(window,{defaultPath:filename});
+      if (!result.filePath || result.canceled) return false;
+      writeFileSync(result.filePath,Buffer.from(base64,'base64'));
+      return true;
+    },
   });
   for (const channel of core.channels) ipcMain.handle(channel,(event:IpcMainInvokeEvent,value:unknown) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');

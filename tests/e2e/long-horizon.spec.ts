@@ -30,7 +30,7 @@ function seedInterruptedPlan(directory: string, project: string): { spaceId: str
 
   seeded.put('chats', { id: chatId, workspace: space.id, title: 'Довготривалий проєкт', autonomous: 0, unread: 0, created: Date.now() - 6000 });
   seeded.put('messages', { id: msgId, chat: chatId, role: 'user', content: '1. Створи a.js\n2. Створи b.js і протестуй', created: Date.now() - 5000, status: 'sent' });
-  seeded.settings({ ...seeded.settings(), context: 3072, tokens: 768, temperature: 0, thinking: false });
+  seeded.settings({ ...seeded.settings(), context: 4096, tokens: 768, temperature: 0, thinking: false });
 
   const plan: ExecutionPlan = {
     id: planId,
@@ -90,10 +90,10 @@ function seedInterruptedPlan(directory: string, project: string): { spaceId: str
       toolCalls: 1,
       compactions: 0,
       retries: 0,
-      lastContextWindow: 3072,
+      lastContextWindow: 4096,
       lastPromptTokens: 450,
     },
-    budgets: { maxTaskSeconds: 180, maxTaskTokens: 24000, maxToolCalls: 40, maxStageRetries: 2, maxModelCalls: 24 },
+    budgets: { maxTaskSeconds: 180, maxTaskTokens: 64000, maxToolCalls: 40, maxStageRetries: 2, maxModelCalls: 24 },
     updatedAt: Date.now() - 5000,
   };
   seeded.put('plans', plan);
@@ -129,6 +129,8 @@ test('Desktop E2E: відновлення плану після перезапу
 
     await page.getByRole('button', { name: 'Продовжити', exact: true }).click();
     await expect(page.locator('.plan')).toHaveClass(/plan--completed/, { timeout: 120000 });
+    await expect(page.locator('.plan__body')).toHaveCount(0);
+    await page.locator('.plan__header').click();
     await expect(page.locator('.plan__verification--passed')).toBeVisible({ timeout: 15000 });
     expect(existsSync(join(project, 'tests/calc.test.js'))).toBe(true);
   } finally {
@@ -152,7 +154,7 @@ test('Web SSE E2E: план виконання відображається, з�
 
     await expect(page.locator('.plan')).toBeVisible({ timeout: 15000 });
     await expect(page.locator('.plan')).toHaveClass(/plan--paused/);
-    await expect(page.locator('.plan__metrics')).toContainText('600 / 24000');
+    await expect(page.locator('.plan__metrics')).toContainText('600 / 64000');
 
     await page.getByRole('button', { name: 'Скасувати', exact: true }).click();
     await expect(page.locator('.plan')).toHaveClass(/plan--cancelled/, { timeout: 15000 });

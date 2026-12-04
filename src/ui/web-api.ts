@@ -85,6 +85,34 @@ export async function connectWeb():Promise<Continuum> {
     },
     terminal:() => Promise.reject(new Error('Підтвердження термінальних команд доступне у десктопному застосунку.')),
     browser:input => post('browser',input),
+    skills:() => post('skills'),
+    skillDetail:id => post('skill-detail',id),
+    skillResource:input => post('skill-resource',input),
+    skillCreate:input => post('skill-create',input),
+    skillSave:input => post('skill-save',input),
+    skillDelete:id => post('skill-delete',id),
+    skillSettings:input => post('skill-settings',input),
+    skillRevisions:id => post('skill-revisions',id),
+    skillRestore:input => post('skill-restore',input),
+    skillDiscoverLocal:customDirs => post('skill-discover-local',customDirs),
+    skillImportFolder:input => post('skill-import-folder',input),
+    skillImportZip:input => post('skill-import-zip',input),
+    async skillExportZip(id) {
+      const data = await post<{filename:string;base64:string}>('skill-export-zip',id);
+      const bin = atob(data.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = data.filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url),1000);
+      return true;
+    },
+    chatSkills:input => post('chat-skills',input),
+    skillProposals:() => post('skill-proposals'),
+    skillProposalDecide:input => post('skill-proposal-decide',input),
     onStream:listener => subscribe<StreamEvent>('stream-event',listener),
     onState:listener => subscribe<State>('state-event',listener),
     onActivity:listener => subscribe<ActivityEvent>('activity-event',listener),

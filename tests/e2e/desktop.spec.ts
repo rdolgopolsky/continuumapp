@@ -110,26 +110,25 @@ test('Playwright Chromium, DOM, стилі й аналіз скриншота м
     const launched = await launch(dataDirectory());
     application = launched.application;
     const {page} = launched;
-    await page.getByRole('navigation').getByRole('button',{name:'Браузер',exact:true}).click();
+    await page.getByRole('button',{name:'Відкрити браузер чату',exact:true}).click();
     await page.getByRole('textbox',{name:'Адреса браузера'}).fill('http://127.0.0.1:'+address.port);
     await page.getByRole('button',{name:'Відкрити',exact:true}).click();
-    await expect(page.getByText('CSS fixture',{exact:true})).toBeVisible({timeout:20000});
-    const report = await page.evaluate(() => window.continuum.browser({action:'inspect',value:'main'}));
+    await expect(page.getByRole('button',{name:'CSS fixture',exact:true})).toBeVisible({timeout:20000});
+    const report = await page.evaluate(async () => window.continuum.browser({chat:(await window.continuum.state()).chats[0].id,action:'inspect',value:'main'}));
     expect(report.dom).toContain('main');
     const container = JSON.parse(report.text) as {bounds:{height:number};styles:{display:string;alignItems:string}};
     expect(container.styles.display).toBe('flex');
     expect(['flex-end','flow-end']).toContain(container.styles.alignItems);
-    const image = await page.evaluate(() => window.continuum.browser({action:'inspect',value:'img'}));
+    const image = await page.evaluate(async () => window.continuum.browser({chat:(await window.continuum.state()).chats[0].id,action:'inspect',value:'img'}));
     const {bounds} = JSON.parse(image.text) as {bounds:{y:number;height:number}};
     expect(bounds.y+bounds.height).toBeCloseTo(container.bounds.height,0);
-    await page.getByRole('button',{name:'Скриншот',exact:true}).click();
     await expect(page.getByRole('img',{name:'Скриншот браузера',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Скриншот у чат'}).click();
     await send(page,'What color is the rectangle and is it at the top or bottom? Name the CSS align-items value that causes that position in a horizontal flex container. Answer in English.');
     const answer = page.locator('.message').last();
     await expect(answer).toContainText(/red/i);
     await expect(answer).toContainText(/bottom/i);
-    await expect(answer).toContainText(/flex-end/i);
+    await expect(answer).toContainText(/flex-end|flow-end/i);
   } finally {await application?.close();server.close();}
 });
 

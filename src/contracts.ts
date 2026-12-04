@@ -1,6 +1,38 @@
 import { z } from 'zod';
 
 export const modelName = z.string().trim().regex(/^[a-zA-Z0-9_.-]+(?::[a-zA-Z0-9_.-]+)?$/).refine(name => !name.endsWith('-cloud'));
+export const adaptiveModeSchema = z.enum(['auto', 'manual']);
+export const thinkingModeSchema = z.enum(['auto', 'on', 'off']);
+export const taskProfileKinds = [
+  'chat',
+  'file_analysis',
+  'simple_code',
+  'complex_diagnostics',
+  'architecture_planning',
+  'refactoring',
+  'tool_execution',
+  'final_verification',
+  'autonomous_reflection',
+  'memory_consolidation',
+] as const;
+export type TaskProfileKind = (typeof taskProfileKinds)[number];
+export const taskProfileSchema = z.enum(taskProfileKinds);
+export const subtaskAdaptiveProposalSchema = z.object({
+  profile: taskProfileSchema.optional(),
+  contextWindow: z.number().int().min(2048).max(65536).optional(),
+  maxOutputTokens: z.number().int().min(64).max(8192).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  thinking: z.boolean().optional(),
+  toolCallBudget: z.number().int().min(1).max(300).optional(),
+  maxIterations: z.number().int().min(1).max(50).optional(),
+  timeoutSeconds: z.number().int().min(10).max(3600).optional(),
+  recommendedSkills: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
+  memoryLimit: z.number().int().min(0).max(24).optional(),
+  requiredFiles: z.array(z.string().trim().min(1).max(260)).max(24).optional(),
+  reason: z.string().trim().max(400).optional(),
+});
+export type SubtaskAdaptiveProposal = z.output<typeof subtaskAdaptiveProposalSchema>;
+
 export const settingsSchema = z.object({
   model: modelName.default('qwen3.5:9b'),
   embeddingModel: modelName.default('embeddinggemma'),
@@ -20,11 +52,23 @@ export const settingsSchema = z.object({
   gameMode: z.boolean().default(false),
   tray: z.boolean().default(true),
   autoStart: z.boolean().default(false),
+  browserAutoOpen: z.boolean().default(false),
   maxIterations: z.number().int().min(1).max(50).default(16),
   maxTaskSeconds: z.number().int().min(30).max(3600).default(300),
   maxTaskTokens: z.number().int().min(512).max(524288).default(16384),
   maxToolCalls: z.number().int().min(4).max(300).default(60),
   maxStageRetries: z.number().int().min(0).max(5).default(2),
+  adaptiveMode: adaptiveModeSchema.default('auto'),
+  minContext: z.number().int().min(2048).max(65536).default(4096),
+  maxContext: z.number().int().min(2048).max(65536).default(16384),
+  maxOutputPerCall: z.number().int().min(128).max(8192).default(2048),
+  minTemperature: z.number().min(0).max(2).default(0.1),
+  maxTemperature: z.number().min(0).max(2).default(0.75),
+  thinkingMode: thinkingModeSchema.default('auto'),
+  vramBudgetMb: z.number().int().min(1024).max(65536).default(14336),
+  allowCpuOffload: z.boolean().default(false),
+  backgroundMaxContext: z.number().int().min(2048).max(32768).default(8192),
+  backgroundMaxCallsPerCycle: z.number().int().min(1).max(20).default(4),
   left: z.number().int().min(0).max(380).default(235),
   right: z.number().int().min(0).max(520).default(290),
 });
@@ -110,8 +154,156 @@ export type Decision = z.infer<typeof decisionSchema>;
 export type Mode = typeof modes[number];
 export type MemoryKind = typeof memoryKinds[number];
 
-export interface Chat { id: string; title: string; created: number; autonomous: number; unread: number; workspace: string; autonomousAt?: number; preview?: string }
-export interface Message { id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string }
+export const skillScopes = ['global', 'workspace', 'chat', 'task'] as const;
+export const skillActivationModes = ['auto', 'mandatory', 'disabled'] as const;
+export const skillTrustLevels = ['builtin', 'verified', 'untrusted'] as const;
+export const skillOrigins = ['builtin', 'local', 'folder', 'zip', 'codex', 'experience'] as const;
+export type SkillScope = typeof skillScopes[number];
+export type SkillActivationMode = typeof skillActivationModes[number];
+export type SkillTrust = typeof skillTrustLevels[number];
+export type SkillOrigin = typeof skillOrigins[number];
+
+export interface SkillFrontmatter {
+  name: string;
+  description: string;
+  license?: string;
+  compatibility?: string;
+  metadata: Record<string, string>;
+  allowedTools: string[];
+}
+
+export interface SkillResource {
+  path: string;
+  kind: 'reference' | 'script' | 'asset' | 'other';
+  size: number;
+}
+
+export interface SkillCompatibilityReport {
+  compatible: boolean;
+  status: 'compatible' | 'partial' | 'incompatible';
+  warnings: string[];
+  errors: string[];
+  requiredTools: string[];
+  unsupportedTools: string[];
+  agentQuirks: string[];
+  securityFlags: string[];
+}
+
+export interface SkillUsageStats {
+  activations: number;
+  manualActivations: number;
+  autoActivations: number;
+  completedRuns: number;
+  failedRuns: number;
+  totalTokensLoaded: number;
+  lastUsedAt?: string;
+}
+
+export interface SkillRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: string;
+  tags: string[];
+  origin: SkillOrigin;
+  sourcePath?: string;
+  scope: SkillScope;
+  workspaceIds: string[];
+  mode: SkillActivationMode;
+  trust: SkillTrust;
+  enabled: boolean;
+  version: number;
+  frontmatter: SkillFrontmatter;
+  compatibility: SkillCompatibilityReport;
+  resources: SkillResource[];
+  usage: SkillUsageStats;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillDetail {
+  skill: SkillRecord;
+  markdown: string;
+  body: string;
+}
+
+export interface SkillRevision {
+  id: string;
+  skillId: string;
+  version: number;
+  markdown: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface DiscoveredLocalSkill {
+  slug: string;
+  name: string;
+  description: string;
+  source: 'codex' | 'agents' | 'custom';
+  directory: string;
+  alreadyImported: boolean;
+  compatibility: SkillCompatibilityReport;
+}
+
+export interface SkillExperienceSource {
+  kind: 'run' | 'plan';
+  id: string;
+  summary: string;
+  verifiedFiles: string[];
+}
+
+export interface SkillProposal {
+  id: string;
+  kind: 'create' | 'improve';
+  targetSkillId?: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: string;
+  rationale: string;
+  verificationCriteria: string[];
+  experienceSources: SkillExperienceSource[];
+  markdown: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: string;
+  decidedAt?: string;
+}
+
+export interface ActivatedSkill {
+  skillId: string;
+  slug: string;
+  name: string;
+  reason: 'manual' | 'chat' | 'mandatory' | 'stage' | 'auto';
+  score: number;
+  estimatedTokens: number;
+  resourcesLoaded: string[];
+}
+
+export interface BrowserInspectElement {
+  selector: string;
+  found: boolean;
+  count: number;
+  boundingBox: { x: number; y: number; width: number; height: number } | null;
+  computedStyles: Record<string, string>;
+  textSnippet: string;
+}
+
+export interface BrowserInspectReport {
+  screenshot?: string;
+  url: string;
+  viewport: { width: number; height: number };
+  consoleErrors: string[];
+  pageErrors: string[];
+  horizontalOverflow: boolean;
+  documentWidth: number;
+  viewportWidth: number;
+  elements: BrowserInspectElement[];
+}
+
+export interface Chat { id: string; title: string; created: number; autonomous: number; unread: number; workspace: string; autonomousAt?: number; preview?: string; pinnedSkillIds?: string[]; browserOrigins?: string[] }
+export interface Message { id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; attachments?: ImageAttachment[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string }
 export interface Workspace { id: string; root: string; name: string; mode: Mode; directory: number; background: number; permissions?: WorkspacePermissions }
 export interface Entry { path: string; name: string; directory: boolean }
 export interface Revision { id: string; path: string; created: number; before: string | null; after: string | null }
@@ -121,8 +313,67 @@ export interface Memory { id: string; kind: MemoryKind; text: string; source: st
 export interface Audit { id: number; kind: string; body: string; created: number }
 export interface CycleReport { id: number; created: number; trigger: string; contextChars: number; promptTokens: number; memoriesLoaded: number; conversationsLoaded: number; openTasksLoaded: number; action: Decision['action'] | 'DEFERRED'; reason: string; outcome: string; blockedReason: string | null; nextActivation: number | null; tokens: number }
 export interface Profile { id: string; name: string; created: number }
-export interface Model { name: string; digest: string; capabilities?: string[] }
-export interface Metrics { cpu: number | null; ram: number; ramTotal: number; vram: number | null; running: string[]; models: Model[]; online: boolean }
+export interface ModelCapabilities {
+  name: string;
+  capabilities: string[];
+  thinkingSupported: boolean;
+  toolsSupported: boolean;
+  contextLength: number | null;
+  parameterSize: string | null;
+  quantization: string | null;
+  family: string | null;
+}
+export interface ResolvedCallParams {
+  profile: TaskProfileKind;
+  contextWindow: number;
+  maxOutputTokens: number;
+  temperature: number;
+  thinking: boolean;
+  toolCallBudget: number;
+  maxIterations: number;
+  timeoutSeconds: number;
+  recommendedSkills: string[];
+  memoryLimit: number;
+  requiredFiles: string[];
+  mode: 'auto' | 'manual';
+  reason: string;
+  escalations: number;
+  clampedFields: string[];
+  vramAdjusted: boolean;
+}
+export interface ParameterChangeEvent {
+  at: number;
+  stageId?: string;
+  profile: TaskProfileKind;
+  iteration: number;
+  reason: string;
+  from: Partial<Pick<ResolvedCallParams, 'contextWindow' | 'maxOutputTokens' | 'temperature' | 'thinking' | 'maxIterations' | 'toolCallBudget'>>;
+  to: Pick<ResolvedCallParams, 'contextWindow' | 'maxOutputTokens' | 'temperature' | 'thinking' | 'maxIterations' | 'toolCallBudget'>;
+}
+export interface AdaptiveRunStats {
+  mode: 'auto' | 'manual';
+  currentProfile: TaskProfileKind;
+  currentStageTitle?: string;
+  currentParams: ResolvedCallParams;
+  actualPromptTokens: number;
+  actualOutputTokens: number;
+  loadDurationMs: number;
+  promptEvalDurationMs: number;
+  evalDurationMs: number;
+  doneReason?: string;
+  vramUsedMb: number | null;
+  vramTotalMb: number | null;
+  vramSource: 'ollama_ps' | 'unavailable';
+  vramAdvisory: string | null;
+  modelCapabilities: ModelCapabilities | null;
+  activeSkills: string[];
+  changes: ParameterChangeEvent[];
+  escalations: number;
+  truncatedCount: number;
+  totalDurationMs: number;
+}
+export interface Model { name: string; digest: string; capabilities?: string[]; parameterSize?: string; quantization?: string; contextLength?: number; thinkingSupported?: boolean }
+export interface Metrics { cpu: number | null; ram: number; ramTotal: number; vram: number | null; vramTotal?: number | null; vramSource?: 'ollama_ps' | 'unavailable'; vramAdvisory?: string | null; running: string[]; models: Model[]; online: boolean }
 export type OperationStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'awaiting_approval';
 export type FileChangeKind = 'create' | 'edit' | 'delete' | 'rename';
 export interface FileChange { path: string; kind: FileChangeKind; added: number; removed: number; revisionId?: string; previousPath?: string }
@@ -141,6 +392,7 @@ export interface AgentOperation {
   result?: string;
   error?: string;
   change?: FileChange;
+  imageAttachment?: ImageAttachment;
 }
 export interface AgentRun {
   id: string;
@@ -154,6 +406,8 @@ export interface AgentRun {
   finishedAt?: number;
   operations: AgentOperation[];
   changes: FileChange[];
+  activatedSkills?: ActivatedSkill[];
+  adaptive?: AdaptiveRunStats;
   iterations: number;
   tokens: number;
   error?: string;
@@ -199,6 +453,10 @@ export interface PlanStage {
   modifiedFiles: string[];
   errors: string[];
   decisions: string[];
+  activatedSkills?: ActivatedSkill[];
+  profile?: TaskProfileKind;
+  proposedParams?: SubtaskAdaptiveProposal;
+  resolvedParams?: ResolvedCallParams;
 }
 export interface PlanCheckpoint {
   id: string;
@@ -213,6 +471,7 @@ export interface PlanCheckpoint {
   nextAction: string;
   promptTokensAtCheckpoint: number;
   totalTokensAtCheckpoint: number;
+  imageAttachments?: ImageAttachment[];
 }
 export interface PlanFinalVerification {
   passed: boolean;
@@ -220,6 +479,8 @@ export interface PlanFinalVerification {
   checkedAt: number;
   missingRequirements: string[];
 }
+export interface ImageAttachment { attachmentId: string; artifactId: string }
+
 export interface ExecutionPlan {
   id: string;
   chatId: string;
@@ -227,6 +488,8 @@ export interface ExecutionPlan {
   runId: string;
   workspaceId: string;
   originalPrompt: string;
+  imageAttachments?: ImageAttachment[];
+  browserImages?: ImageAttachment[];
   requirements: string[];
   acceptanceCriteria: string[];
   status: PlanStatus;
@@ -237,6 +500,8 @@ export interface ExecutionPlan {
   modifiedFiles: string[];
   irreversibleActions: Array<{ tool: string; target: string; at: number; stageId: string }>;
   finalVerification?: PlanFinalVerification;
+  adaptiveChanges?: ParameterChangeEvent[];
+  adaptiveSummary?: AdaptiveRunStats;
   metrics: {
     startedAt: number;
     finishedAt?: number;
@@ -265,11 +530,34 @@ export interface PlanEvent {
   chat: string;
   plan: ExecutionPlan;
 }
-export interface State { settings: Settings; chats: Chat[]; workspaces: Workspace[]; tasks: Task[]; processes: ManagedProcess[]; audit: Audit[]; autonomyLog: CycleReport[]; identity: Audit[]; profile: string; profiles: Profile[]; next: number | null; busy: boolean; analytics: {cycles:number; messages:number; proposals:number; errors:number; memories:number; tokens:number; tokensPerSecond:number|null; started:number} }
+export interface State { settings: Settings; chats: Chat[]; workspaces: Workspace[]; tasks: Task[]; processes: ManagedProcess[]; skills: SkillRecord[]; skillProposals: SkillProposal[]; audit: Audit[]; autonomyLog: CycleReport[]; identity: Audit[]; profile: string; profiles: Profile[]; next: number | null; busy: boolean; analytics: {cycles:number; messages:number; proposals:number; errors:number; memories:number; tokens:number; tokensPerSecond:number|null; started:number} }
 export interface StreamEvent { chat: string; content?: string; thinking?: string; done?: boolean; error?: string; message?: Message; runId?: string }
 export type TerminalAction = 'git-status' | 'git-diff' | 'git-log' | 'npm-build' | 'npm-test' | 'npm-dev' | 'node-check';
 export interface Approval { id: string; workspace: string; label: string }
-export interface BrowserReport { url: string; title: string; text: string; dom: string; accessibility: string; console: string[]; network: string[]; screenshot?: string }
+export interface BrowserReportElement {
+  tag: string;
+  id: string;
+  class: string | null;
+  role: string | null;
+  parentTag: string | null;
+  bounds: { x: number; y: number; width: number; height: number } | null;
+  styles: Record<string, string>;
+}
+export interface BrowserReport {
+  url: string;
+  title: string;
+  text: string;
+  dom: string;
+  accessibility: string;
+  console: string[];
+  network: string[];
+  tabs: { id: string; url: string; title: string; active: boolean }[];
+  layout?: { viewportWidth: number; viewportHeight: number; documentWidth: number; horizontalOverflow: boolean };
+  elements?: BrowserReportElement[];
+  lastInspection?: Record<string, unknown>;
+  screenshot?: string;
+  allowedOrigins?: string[];
+}
 export interface Continuum {
   state(): Promise<State>;
   createDesktopShortcut?():Promise<string>;
@@ -309,7 +597,23 @@ export interface Continuum {
   stopProcess(id: string): Promise<void>;
   export(input: {type: 'memory' | 'experiment'; format: 'json' | 'csv'}): Promise<boolean>;
   terminal(input: {id: string; action: TerminalAction; path?: string}): Promise<string>;
-  browser(input: {action: string; value?: string; second?: string}): Promise<BrowserReport>;
+  browser(input: {chat: string; action: string; value?: string; second?: string}): Promise<BrowserReport>;
+  skills(): Promise<SkillRecord[]>;
+  skillDetail(id: string): Promise<SkillDetail>;
+  skillResource(input: {skillId: string; path: string}): Promise<string>;
+  skillCreate(input: {name: string; description: string; category?: string; body: string; scope?: SkillScope; workspaceIds?: string[]; compatibility?: string; license?: string; allowedTools?: string[]}): Promise<SkillDetail>;
+  skillSave(input: {id: string; markdown: string; reason?: string}): Promise<SkillDetail>;
+  skillDelete(id: string): Promise<State>;
+  skillSettings(input: {id: string; enabled?: boolean; mode?: SkillActivationMode; scope?: SkillScope; workspaceIds?: string[]; trust?: SkillTrust; category?: string}): Promise<SkillRecord>;
+  skillRevisions(id: string): Promise<SkillRevision[]>;
+  skillRestore(input: {skillId: string; revisionId: string}): Promise<SkillDetail>;
+  skillDiscoverLocal(customDirs?: string[]): Promise<DiscoveredLocalSkill[]>;
+  skillImportFolder(input: {path?: string; origin?: SkillOrigin}): Promise<SkillDetail>;
+  skillImportZip(input: {path?: string; filename?: string; base64?: string}): Promise<SkillDetail>;
+  skillExportZip(id: string): Promise<boolean>;
+  chatSkills(input: {chatId: string; skillIds: string[]}): Promise<State>;
+  skillProposals(): Promise<SkillProposal[]>;
+  skillProposalDecide(input: {id: string; approve: boolean}): Promise<State>;
   onStream(listener: (event: StreamEvent) => void): () => void;
   onState(listener: (state: State) => void): () => void;
   onActivity(listener: (event: ActivityEvent) => void): () => void;

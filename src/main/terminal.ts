@@ -271,6 +271,18 @@ function resolveWorkspaceCwd(space: Workspace, rawCwd?: string): string {
   return trimmed;
 }
 
+function buildChildEnv(workspaceRoot: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.NODE_OPTIONS;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const nativeRoot = realpathSync.native(workspaceRoot);
+  const ceilingDir = dirname(nativeRoot);
+  if (ceilingDir && ceilingDir !== nativeRoot) {
+    env.GIT_CEILING_DIRECTORIES = ceilingDir;
+  }
+  return env;
+}
+
 export async function runProcess(
   space: Workspace,
   spec: ProcessSpec,
@@ -297,9 +309,7 @@ export async function runProcess(
       rejectPromise(new Error('Виконання скасовано.'));
       return;
     }
-    const nativeEnv = { ...process.env };
-    delete nativeEnv.NODE_OPTIONS;
-    delete nativeEnv.ELECTRON_RUN_AS_NODE;
+    const nativeEnv = buildChildEnv(space.root);
     const child = spawn(prepared.program, prepared.args, { cwd, env: nativeEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const stop = () => killProcessTree(child.pid, () => child.kill());
     limit.addEventListener('abort', stop, { once: true });
@@ -353,9 +363,7 @@ export class ProcessManager {
     if (classification.dangerous) throw new Error(classification.dangerousReason ?? 'Команда потребує явного підтвердження.');
     const cwd = projectPathFor(space, resolveWorkspaceCwd(space, spec.cwd), 'devServer');
     const prepared = resolveProcessInvocation(cwd, spec);
-    const nativeEnv = { ...process.env };
-    delete nativeEnv.NODE_OPTIONS;
-    delete nativeEnv.ELECTRON_RUN_AS_NODE;
+    const nativeEnv = buildChildEnv(space.root);
     const id = randomUUID();
     const child = spawn(prepared.program, prepared.args, { cwd, env: nativeEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const record: ManagedProcess = {
@@ -457,9 +465,7 @@ export function execute(prepared: ReturnType<typeof command>, signal: AbortSigna
       rejectPromise(new Error('Виконання скасовано.'));
       return;
     }
-    const nativeEnv = { ...process.env };
-    delete nativeEnv.NODE_OPTIONS;
-    delete nativeEnv.ELECTRON_RUN_AS_NODE;
+    const nativeEnv = buildChildEnv(prepared.cwd);
     const processHandle = spawn(prepared.program, prepared.args, { cwd: prepared.cwd, env: nativeEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const stop = () => killProcessTree(processHandle.pid, () => processHandle.kill());
     limit.addEventListener('abort', stop, { once: true });

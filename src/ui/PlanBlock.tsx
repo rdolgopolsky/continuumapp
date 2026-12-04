@@ -12,7 +12,20 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import type { ExecutionPlan, PlanStage, PlanStageStatus, PlanStatus } from '../contracts';
+import type { ExecutionPlan, PlanStage, PlanStageStatus, PlanStatus, TaskProfileKind } from '../contracts';
+
+const adaptiveProfileNames: Record<TaskProfileKind, string> = {
+  chat: 'Звичайний чат',
+  file_analysis: 'Аналіз файлів',
+  simple_code: 'Простий код',
+  complex_diagnostics: 'Діагностика',
+  architecture_planning: 'Архітектура',
+  refactoring: 'Рефакторинг',
+  tool_execution: 'Інструменти',
+  final_verification: 'Верифікація',
+  autonomous_reflection: 'Рефлексія',
+  memory_consolidation: 'Пам’ять',
+};
 
 const planStatusLabels: Record<PlanStatus, string> = {
   planning: 'Планування',
@@ -158,6 +171,24 @@ export function PlanBlock({
             </div>
           </div>
 
+          {plan.adaptiveSummary && (
+            <div className="plan__adaptive">
+              <div className="plan__adaptive-head">
+                <strong>Адаптивний профіль: {adaptiveProfileNames[plan.adaptiveSummary.currentProfile]}</strong>
+                <span>{plan.adaptiveSummary.mode === 'auto' ? 'Автопідбір' : 'Ручний режим'}</span>
+                <span>ctx {plan.adaptiveSummary.currentParams.contextWindow}</span>
+                <span>gen {plan.adaptiveSummary.currentParams.maxOutputTokens}</span>
+                <span>t={plan.adaptiveSummary.currentParams.temperature}</span>
+                <span>{plan.adaptiveSummary.currentParams.thinking ? 'Thinking увімк.' : 'Thinking вимк.'}</span>
+                {plan.adaptiveSummary.vramUsedMb !== null && <span>VRAM {plan.adaptiveSummary.vramUsedMb} МБ</span>}
+              </div>
+              <div className="plan__adaptive-reason">{plan.adaptiveSummary.currentParams.reason}</div>
+              {Boolean(plan.adaptiveChanges?.length) && (
+                <div className="plan__adaptive-reason">Змін параметрів: {plan.adaptiveChanges?.length} ({plan.adaptiveChanges?.at(-1)?.reason})</div>
+              )}
+            </div>
+          )}
+
           {plan.requirements.length > 0 && (
             <div className="plan__requirements">
               <div className="plan__section-title">Виділені вимоги ({plan.requirements.length})</div>
@@ -189,6 +220,23 @@ export function PlanBlock({
                   {stage.attempts > 1 && <span className="plan__attempts">Спроба {stage.attempts}</span>}
                 </div>
                 <div className="plan__stage-objective">{stage.objective}</div>
+                {stage.resolvedParams && (
+                  <div className="plan__stage-params">
+                    <span>{adaptiveProfileNames[stage.resolvedParams.profile]}</span>
+                    <span>ctx {stage.resolvedParams.contextWindow}</span>
+                    <span>gen {stage.resolvedParams.maxOutputTokens}</span>
+                    <span>t={stage.resolvedParams.temperature}</span>
+                    <span>{stage.resolvedParams.thinking ? 'think' : 'fast'}</span>
+                    <small>{stage.resolvedParams.reason}</small>
+                  </div>
+                )}
+                {Boolean(stage.activatedSkills?.length) && <div className="activity__skills">
+                  <span className="activity__skills-label">Навички етапу:</span>
+                  {stage.activatedSkills?.map(sk => <span className="activity__skill-chip" key={sk.skillId}>
+                    <b>${sk.slug}</b>
+                    <small>{sk.reason}</small>
+                  </span>)}
+                </div>}
                 {stage.verificationResult && <div className="plan__stage-result">{stage.verificationResult}</div>}
                 {stage.errors.length > 0 && <div className="plan__stage-error">{stage.errors.at(-1)}</div>}
                 {stage.modifiedFiles.length > 0 && (
