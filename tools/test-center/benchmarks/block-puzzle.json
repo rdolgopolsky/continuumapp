@@ -1,0 +1,119 @@
+{
+  "id": "block-puzzle",
+  "name": "Block Puzzle (Vite + DOM + Drag&Drop)",
+  "description": "Повноцінна браузерна гра Block Puzzle на полі 8x8 із чистого Vite-проєкту, тестами node:test та перевіркою DOM/перетягування в Chromium.",
+  "prompt": "Зроби повноцінну браузерну гру Block Puzzle в підготовленому Vite-проєкті. Почни з ігрової логіки та використай наявні точку входу й npm-скрипти.\nПотрібні поле 8×8, набір фігур, перетягування мишею і пальцем, очищення повних рядків та стовпців, очки, рекорд у localStorage, перезапуск і завершення гри, коли жодна фігура не поміщається.\nДодай автоматизовані тести правил через node:test у tests, запусти npm test і npm run build.\nПотрібна адаптивність на 390 і 1280 px.\nДля незалежної перевірки UI використай data-cell на кожній клітинці, data-piece на кожній доступній фігурі та data-score на числовому рахунку.",
+  "starterFiles": [
+    {
+      "path": "package.json",
+      "content": "{\n  \"name\": \"block-puzzle\",\n  \"type\": \"module\",\n  \"scripts\": {\n    \"dev\": \"vite\",\n    \"build\": \"vite build\",\n    \"test\": \"node --test\"\n  },\n  \"devDependencies\": {\n    \"vite\": \"8.4.1\"\n  }\n}\n"
+    },
+    {
+      "path": "index.html",
+      "content": "<!doctype html>\n<html lang=\"uk\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n  <title>Block Puzzle</title>\n</head>\n<body>\n  <div id=\"app\"></div>\n  <script type=\"module\" src=\"/src/main.js\"></script>\n</body>\n</html>\n"
+    },
+    {
+      "path": "src/main.js",
+      "content": "import './style.css';\ndocument.querySelector('#app').textContent = 'Vite';\n"
+    },
+    {
+      "path": "src/style.css",
+      "content": "body { margin: 0; }\n"
+    },
+    {
+      "path": "AGENTS.md",
+      "content": "# Block Puzzle\nVite і npm-скрипти вже налаштовані. Використовуй наявний src/main.js, CSS і node:test, без нових залежностей.\nУ JS, HTML і CSS не додавай коментарів. Імена нових класів формуй за BEM.\n"
+    }
+  ],
+  "attachments": [],
+  "allowedTools": [
+    "workspace_list",
+    "workspace_search",
+    "workspace_read",
+    "workspace_write",
+    "workspace_mkdir",
+    "workspace_delete",
+    "workspace_move",
+    "terminal_execute",
+    "browser_inspect",
+    "browser_tab"
+  ],
+  "limits": {
+    "maxTaskTokens": 240000,
+    "maxTaskSeconds": 1140,
+    "maxIterations": 56,
+    "maxToolCalls": 140,
+    "maxContext": 12288,
+    "maxOutputPerCall": 4096,
+    "thinkingMode": "off"
+  },
+  "model": "qwen3.5:9b",
+  "acceptanceCriteria": [
+    "Наявні ігрове поле 8x8 ([data-cell] = 64), фігури ([data-piece]) та рахунок ([data-score]).",
+    "Проходять автоматизовані тести правил у tests/ через node --test.",
+    "Проходить незалежна виробнича збірка vite build із формуванням dist/index.html.",
+    "Відсутнє горизонтальне переповнення на 390 px та 1280 px і відсутні pageerror у браузері.",
+    "Перетягування фігури мишею на клітинку змінює рахунок гри."
+  ],
+  "checks": [
+    {
+      "id": "tests-exist",
+      "title": "Наявність файлів тестів у tests/",
+      "type": "files-exist",
+      "config": {
+        "directory": "tests",
+        "pattern": "\\.(?:js|mjs|cjs)$"
+      }
+    },
+    {
+      "id": "node-test-pass",
+      "title": "Незалежний запуск node --test",
+      "type": "node-test",
+      "config": {}
+    },
+    {
+      "id": "vite-build-pass",
+      "title": "Незалежна збірка vite build",
+      "type": "vite-build",
+      "config": {}
+    },
+    {
+      "id": "browser-dom-64-cells",
+      "title": "DOM-структура: 64 клітинки [data-cell], фігури [data-piece] та [data-score]",
+      "type": "playwright-dom",
+      "config": {
+        "cellSelector": "[data-cell]",
+        "expectedCells": 64,
+        "pieceSelector": "[data-piece]",
+        "scoreSelector": "[data-score]"
+      }
+    },
+    {
+      "id": "browser-responsive-390-1280",
+      "title": "Адаптивність без горизонтального переповнення (390 px та 1280 px)",
+      "type": "playwright-responsive",
+      "config": {
+        "widths": [390, 1280]
+      }
+    },
+    {
+      "id": "browser-drag-score-update",
+      "title": "Перетягування фігури змінює [data-score]",
+      "type": "playwright-drag-score",
+      "config": {
+        "pieceSelector": "[data-piece]",
+        "cellSelector": "[data-cell]",
+        "cellIndex": 18,
+        "scoreSelector": "[data-score]"
+      }
+    },
+    {
+      "id": "browser-zero-pageerrors",
+      "title": "Відсутність необроблених помилок сторінки (pageerror)",
+      "type": "playwright-no-errors",
+      "config": {}
+    }
+  ],
+  "timeoutMs": 1260000,
+  "updatedAt": 1733349359000
+}

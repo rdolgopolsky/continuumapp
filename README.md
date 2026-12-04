@@ -36,6 +36,21 @@ npm.cmd run test:e2e
 
 У звичайному сеансі Windows запустіть `.\scripts\test-desktop.cmd` для повної перевірки з Ollama та E2E. Прапорець `-BrowserOnly` запускає браузерні й десктопні сценарії, зокрема виправлення тестового фронтенду моделлю `qwen3.5:9b`. Сценарій використовує наявний Chromium у `.cache/playwright` і пише результати до `.cache/desktop-interactive.log`.
 
+## Continuum Test Center
+
+Незалежний локальний інтерфейс керування тестуванням розташовано в `tools/test-center/` (детальніше див. `tools/test-center/README.md`).
+
+```powershell
+.\start-test-center.cmd
+```
+
+Test Center працює окремо від Electron і Agent Runtime на `127.0.0.1:32149` з одноразовим ключем запуску, ізолює тестові дані в `.cache/test-center/`, формує детерміновані звіти `TEST_REPORT.md` / `TEST_REPORT.json` без викликів LLM та надає готові профілі й практичні бенчмарки (`tools/test-center/benchmarks/`). Збірка та власні перевірки Test Center:
+
+```powershell
+npm.cmd run test-center:build
+npm.cmd run test-center:test
+```
+
 ## Робота із застосунком
 
 - Створіть чат або відкрийте папку через **Робочі простори**. Для розмови з кодом натисніть **Чат у просторі** або оберіть простір безпосередньо в заголовку чату. Автономні повідомлення, що стосуються проєкту, прив’язуються до відповідного `workspaceId` і після підтвердження користувачем («зроби», «виконай», «так») запускають робочий агентний цикл.

@@ -11,7 +11,9 @@
     "build": "tsc --noEmit && vite build && node scripts/bundle.mjs",
     "test": "vitest run tests/unit",
     "test:e2e": "playwright test",
-    "package": "npm run build && powershell.exe -NoProfile -File scripts/package.ps1"
+    "package": "npm run build && powershell.exe -NoProfile -File scripts/package.ps1",
+    "test-center:build": "tsc -p tools/test-center/tsconfig.json --noEmit && node tools/test-center/build.mjs",
+    "test-center:test": "vitest run tools/test-center/tests"
   },
   "dependencies": {
     "highlight.js": "11.12.0",

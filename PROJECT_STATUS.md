@@ -36,6 +36,25 @@
 
 ---
 
+## 4 грудня 2026 — Continuum Test Center
+
+### Реалізовані зміни
+
+- **Незалежний сервер та безпека (`tools/test-center/server/`)**: локальний HTTP/SSE-сервер на `127.0.0.1:32149` (не залежить від Electron і Agent Runtime), одноразовий ключ запуску у фрагменті URL -> `HttpOnly; SameSite=Strict` cookie-сесія, сувора перевірка `Host`, `Origin`, `x-test-center-request: 1`, CSP-заголовки, відсутність маршрутів виконання довільних команд.
+- **Динамічний реєстр, профілі та інспекція середовища (`registry.ts`, `profiles.ts`, `environment.ts`)**: 22 категорії з явним відображенням порожніх категорій (`Git`, `Execution Continuity`, `Context Budget Management`, `Memory`), автоматичне виявлення файлів та окремих тестів Vitest/Playwright і бенчмарків, 8 вбудованих і збережені користувацькі профілі, перевірка Node.js/npm/Ollama/моделей/Electron/Chromium/Git/портів і блокувань `continuum-local` до запуску.
+- **Виконання, ізоляція, телеметрія, історія та AI-звіти (`runner.ts`, `isolation.ts`, `telemetry.ts`, `storage.ts`, `reports.ts`)**: послідовне виконання з урахуванням залежностей, окремі статуси (`queued`, `running`, `passed`, `failed`, `skipped`, `cancelled`, `timeout`, `blocked`), завершення дерева дочірніх процесів при скасуванні/таймауті, ізоляція у `.cache/test-center/runs/<runId>/`, окрема БД історії (`history.sqlite`), відновлення перерваних прогонів після перезапуску, порівняння прогонів із попередженням про різну конфігурацію, детермінована генерація `TEST_REPORT.md` та `TEST_REPORT.json` без викликів LLM і з приховуванням секретів.
+- **Практичні агентні бенчмарки (`tools/test-center/benchmarks/block-puzzle.json`, `benchmarks.ts`, `benchmark-worker.ts`)**: сценарій Block Puzzle на чистому Vite-проєкті із 7 незалежними перевірками (наявність тестів, `node --test`, `vite build`, 64 клітинки `[data-cell]`, адаптивність 390/1280 px, перетягування зі зміною `[data-score]`, відсутність `pageerror`) та редагуванням сценаріїв у репозиторії.
+- **UI та запуск у Windows (`tools/test-center/ui/`, `start-test-center.cmd`, `tools/test-center/start-test-center.ps1`)**: інтерфейс українською мовою на React + TypeScript strict + плоский BEM SCSS (темна/світла тема Continuum), жива консоль із фільтрами, перегляд помилок, артефактів/скриншотів/traces, кнопки експорту та копіювання звіту для AI.
+
+### Фактичні перевірки
+
+- Статичний контроль `tools/test-center/`: `0` коментарів і `0` `any`.
+- `npm.cmd run test-center:build` (`tsc -p tools/test-center/tsconfig.json --noEmit && node tools/test-center/build.mjs`): **пройшла** з кодом `0`; основна збірка `npm.cmd run build` **пройшла** з кодом `0`.
+- `npm.cmd run test-center:test` (`vitest run tools/test-center/tests`): **4/4 пройшли (`9.41s`)** — виявлення тестів у 22 категоріях і профілі, захист локального API та блокування довільних команд/traversal/повтору ключа, запуск окремого й змішаного набору (`pass`/`fail`/`skip`/`blocked`), формування `TEST_REPORT.md`/`TEST_REPORT.json` із маскуванням секретів, порівняння запусків, повтор невдалих, таймаут, скасування, відновлення після перезапуску та незмінність `continuum-local/continuum.sqlite`.
+- Інтеграція через зібраний `dist/test-center/entry.cjs` (`Node v22.23.4`, `npm 10.9.9`, `Ollama 0.40.13`, `qwen3.5:9b`): реальний Vitest-тест `tests/unit/adaptive-params.test.ts` (**passed**, `1313 ms`), реальний Playwright-тест `tests/e2e/browser.spec.ts` (**passed**, `5626 ms`), реальний live-тест Ollama `tests/unit/adaptive-live.test.ts` (**passed**, `1650 ms`).
+
+---
+
 ## 3 грудня 2026 — Long-Horizon Task Execution & Context Management
 
 ### Реалізовані зміни
