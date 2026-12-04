@@ -785,7 +785,7 @@ export class Runtime {
     private db: Store,
     private stream: (event: StreamEvent) => void,
     private changed: () => void,
-    private notify: (message: string) => void,
+    private notify: (message: string, chatId?: string) => void,
     private approveWrite = async (_path: string, _text: string) => false,
     private emitActivity: (event: ActivityEvent) => void = () => undefined,
     private processManager?: ProcessManager,
@@ -3822,7 +3822,7 @@ export class Runtime {
         } else {
           this.db.set(backoffKey, null);
           const delivered = this.deliverAutonomousMessage(text, choice);
-          if (config.notifications) this.notify(text);
+          if (config.notifications) this.notify(text, delivered.chat.id);
           else this.db.log('notification.skipped', { reason: 'disabled-by-settings', chat: delivered.chat.id });
           outcome = 'Повідомлення доставлено у чат та розділ «Вхідні»';
         }
@@ -4076,7 +4076,7 @@ export class Runtime {
         this.db.log('task.completed', { id: task.id, action: choice.action, scope, files, changed, chat: deliveredChat.id });
       });
       this.stream({ chat: deliveredChat.id, message: deliveredMessage });
-      if (config.notifications) this.notify((task.title.slice(0, 120) + '\n' + text).slice(0, 400));
+      if (config.notifications) this.notify((task.title.slice(0, 120) + '\n' + text).slice(0, 400), deliveredChat.id);
       else this.db.log('notification.skipped', { reason: 'disabled-by-settings', chat: deliveredChat.id });
       this.changed();
       return { outcome: 'Завдання виконано, звіт доставлено у «Вхідні»', blockedReason: null, extraTokens: totalTokens };

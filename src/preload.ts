@@ -8,8 +8,10 @@ function subscribe<T>(channel: string, listener: (value: T) => void) {
 }
 
 const api: Continuum = {
+  desktop: true,
   state: () => ipcRenderer.invoke('state'),
-  createDesktopShortcut: () => ipcRenderer.invoke('desktop-shortcut'),
+  copyText: text => ipcRenderer.invoke('copy-text', text),
+  readClipboardImage: () => ipcRenderer.invoke('clipboard-image'),
   settings: value => ipcRenderer.invoke('settings', value),
   newChat: workspace => ipcRenderer.invoke('new-chat', workspace),
   chatWorkspace: input => ipcRenderer.invoke('chat-workspace', input),
@@ -72,6 +74,7 @@ const api: Continuum = {
   onActivity: listener => subscribe<ActivityEvent>('activity-event', listener),
   onPlan: listener => subscribe<PlanEvent>('plan-event', listener),
   onApproval: listener => subscribe<Approval>('approval-event', listener),
+  onOpenChat: listener => subscribe<string>('open-chat', listener),
 };
 
 contextBridge.exposeInMainWorld('continuum', api);

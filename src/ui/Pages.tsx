@@ -96,9 +96,7 @@ function SettingToggle({title,value,change}:{title:string;value:boolean;change:(
   return <label className="card--row"><input type="checkbox" checked={value} onChange={event => change(event.target.checked)}/>{title}</label>;
 }
 
-export function Preferences({settings,health,modify,run}:{settings:Settings;health?:Metrics;modify:Modify;run:Run}) {
-  const [shortcut,setShortcut] = useState('');
-  const createShortcut = api.createDesktopShortcut;
+export function Preferences({settings,health,modify}:{settings:Settings;health?:Metrics;modify:Modify}) {
   return <div className="card card--grid preferences">
     <label className="field">Локальна модель<select value={settings.model} onChange={event => modify({model:event.target.value})}>{[...new Set([settings.model,...(health?.models.map(item => item.name) ?? [])])].map(item => <option key={item}>{item}</option>)}</select></label>
     <label className="field">Модель embeddings<select value={settings.embeddingModel} onChange={event => modify({embeddingModel:event.target.value})}>{[...new Set([settings.embeddingModel,...(health?.models.filter(item => item.capabilities?.includes('embedding')).map(item => item.name) ?? [])])].map(item => <option key={item}>{item}</option>)}</select></label>
@@ -130,13 +128,7 @@ export function Preferences({settings,health,modify,run}:{settings:Settings;heal
       {health?.vramAdvisory && <span> {health.vramAdvisory}</span>}
     </div>
     <SettingToggle title="Відкривати панель під час роботи агента в браузері" value={settings.browserAutoOpen} change={browserAutoOpen => modify({browserAutoOpen})}/>
-    {createShortcut && <>
-      <SettingToggle title="Автозапуск при вході у Windows" value={settings.autoStart} change={autoStart => modify({autoStart})}/>
-      <div className="preferences__shortcut">
-        <button className="button" onClick={() => void run(async () => setShortcut(await createShortcut()))}>Створити ярлик на робочому столі</button>
-        {shortcut && <small role="status">Ярлик створено: {shortcut}</small>}
-      </div>
-    </>}
+    {Boolean(api.desktop) && <SettingToggle title="Автозапуск при вході у Windows" value={settings.autoStart} change={autoStart => modify({autoStart})}/>}
   </div>;
 }
 

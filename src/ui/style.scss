@@ -105,6 +105,7 @@ summary { color: var(--text); }
 .composer:focus-within { border-color: var(--accent); }
 .composer__controls, .composer__attachments { display: flex; align-items: center; gap: 8px; padding: 0 4px; flex-wrap: wrap; }
 .composer__controls span { font-size: 12px; color: var(--muted); flex: 1; }
+.composer__thumb { width: 20px; height: 20px; object-fit: cover; border-radius: 4px; }
 .composer__send { width: 34px; height: 34px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); }
 .chip { display: flex; align-items: center; gap: 6px; max-width: 100%; border-radius: 6px; background: var(--accent-wash); padding: 4px 8px; color: var(--accent-text); }
 .message { max-width: 780px; margin: 0 auto 23px; padding: 4px; overflow-wrap: anywhere; }
@@ -159,18 +160,6 @@ summary { color: var(--text); }
 .browser-panel__preview .browser__screenshot { display: block; width: 100%; margin: 0; }
 .browser-panel .toolbar { flex-wrap: wrap; }
 .browser-panel pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-
-.preferences__shortcut {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-  grid-column: 1 / -1;
-}
-
-.preferences__shortcut .button {
-  white-space: normal;
-}
 
 .workspace__notice {
   font-size: 12px;

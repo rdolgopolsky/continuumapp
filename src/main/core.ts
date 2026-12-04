@@ -24,16 +24,45 @@ const taskActions = z.enum(['git-status','git-diff','git-log','npm-build','npm-t
 export interface Host {
   directory: string;
   publish(channel:'state-event'|'stream-event'|'activity-event'|'plan-event',value:State|StreamEvent|ActivityEvent|PlanEvent):void;
-  notify(text:string):void;
+  notify(text:string,chatId?:string):void;
   clearNotifications():void;
   setAutoStart?(enabled:boolean):void;
   getAutoStart?():boolean;
-  createDesktopShortcut?():string;
   confirm(title:string,label:string,detail:string):Promise<boolean>;
   pick(kind:'folder'|'files'):Promise<string[]>;
   directPaths?:boolean;
   exportFile(filename:string,content:string):Promise<boolean|{filename:string;content:string}>;
   exportBinaryFile?(filename:string,base64:string):Promise<boolean|{filename:string;base64:string}>;
+}
+
+function decodePastedImage(raw: string): string {
+  const clean = raw.trim().replace(/^data:image\/(?:png|jpeg|webp);base64,/iu, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(clean) || clean.length % 4 !== 0) {
+    throw new Error('Непідтримуваний формат зображення з буфера обміну.');
+  }
+  const buf = Buffer.from(clean, 'base64');
+  if (!buf.length || buf.length > 6 * 1024 * 1024) {
+    throw new Error('Зображення з буфера обміну перевищує 6 МіБ або порожнє.');
+  }
+  const isPng =
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a;
+  const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isWebp =
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  if (!isPng && !isJpeg && !isWebp) {
+    throw new Error('Непідтримуваний формат зображення з буфера обміну.');
+  }
+  return buf.toString('base64');
 }
 
 export function createCore(host:Host) {
@@ -141,10 +170,6 @@ export function createCore(host:Host) {
     changed();
     return state();
   });
-  bind('desktop-shortcut',noArg,() => {
-    if (!host.createDesktopShortcut) throw new Error('Створення ярлика доступне в десктопному застосунку.');
-    return host.createDesktopShortcut();
-  });
   bind('new-chat',id.or(z.literal('')).optional(),workspace => {
     if (workspace) store.item('workspaces',workspace);
     const chat = runtime.chat(workspace);
@@ -173,8 +198,9 @@ export function createCore(host:Host) {
   bind('cancel-plan',id,planId => runtime.cancelPlan(planId));
   bind('processes',noArg,() => processManager.list());
   bind('stop-process',id,processId => processManager.stop(processId));
-  bind('send',z.object({chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional(),forcePlan:z.boolean().optional()}),async input => {
+  bind('send',z.object({chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),images:z.array(z.string().min(16).max(9_000_000)).max(6).optional(),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional(),forcePlan:z.boolean().optional()}),async input => {
     store.item('chats',input.chat);
+    if (input.attachments.length + (input.images?.length ?? 0) > 6) throw new Error('Максимум 6 вкладень на повідомлення.');
     let text = input.text;
     const images: string[] = [];
     for (const file of input.attachments) {
@@ -187,6 +213,9 @@ export function createCore(host:Host) {
         if (lstatSync(resolved).size > 6*1024*1024) throw new Error('Зображення понад 6 МіБ.');
         images.push(readFileSync(resolved).toString('base64'));
       } else text += '\n\nВкладення ' + space.name + '\n' + readText(resolved,16000);
+    }
+    for (const pasted of input.images ?? []) {
+      images.push(decodePastedImage(pasted));
     }
     const page = input.browserImage || input.browserPage ? await browser.action(input.chat,input.browserImage ? 'screenshot' : 'report',undefined,undefined,manualBrowserScope(input.chat)) : undefined;
     if (page && !page.url) throw new Error('Відкрийте сторінку в браузері цього чату.');
@@ -205,7 +234,7 @@ export function createCore(host:Host) {
         console:page.console,
         network:page.network,
       }) : undefined,
-      remember:!page && !input.attachments.length ? input.text : undefined,
+      remember:!page && !input.attachments.length && !(input.images?.length) ? input.text : undefined,
       clientMessageId:input.clientMessageId,
       forcePlan:input.forcePlan,
     });

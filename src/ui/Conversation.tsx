@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
-import { ArrowUp, Atom, CircleStop, Copy, File, Folder, Paperclip, RotateCcw, Settings2, Sparkles, X } from 'lucide-react';
+import { Check, ArrowUp, Atom, CircleStop, Copy, File, Folder, Paperclip, RotateCcw, Settings2, Sparkles, X } from 'lucide-react';
 import type { AgentRun, Chat, ExecutionPlan, Message, SkillRecord, Workspace } from '../contracts';
 import { ActivityBlock } from './ActivityBlock';
 import { PlanBlock } from './PlanBlock';
 import { api, date, IconButton, imageSource } from './controls';
 
 export type Capture = 'off' | 'page' | 'image';
+export type PastedImage = { id: string; name: string; data: string };
 type Props = {
   chat?: Chat;
   space?: Workspace;
@@ -23,11 +24,13 @@ type Props = {
   pending: boolean;
   text: string;
   attachments: string[];
+  pastedImages: PastedImage[];
   capture: Capture;
   model: string;
   onSubmit: (event: FormEvent) => void;
   onText: (text: string) => void;
   onAttachments: (items: string[]) => void;
+  onPastedImages: (items: PastedImage[]) => void;
   onCapture: (capture: Capture) => void;
   onPick: (folder: boolean) => void;
   onRetry: () => void;
@@ -48,12 +51,102 @@ function extract(node: ReactNode): string {
   return '';
 }
 
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error ?? new Error('Не вдалося прочитати зображення.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function blobToSupportedBase64(blob: Blob): Promise<string> {
+  const dataUrl = await readBlobAsDataUrl(blob);
+  const directMatch = /^data:image\/(?:png|jpeg|webp);base64,(.+)$/iu.exec(dataUrl);
+  if (directMatch?.[1]) return directMatch[1];
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Непідтримуваний формат зображення з буфера обміну.'));
+      el.src = objectUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || img.width || 1;
+    canvas.height = img.naturalHeight || img.height || 1;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Не вдалося підготувати зображення.');
+    ctx.drawImage(img, 0, 0);
+    return canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/iu, '');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => {
+    if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
+  }, []);
+
+  function copy() {
+    void api.copyText(extract(children)).then(() => {
+      setCopied(true);
+      if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1500);
+    });
+  }
+
+  return <div className="message__code">
+    <IconButton label={copied ? 'Скопійовано' : 'Скопіювати код'} onClick={copy}>
+      {copied ? <Check size={14} /> : <Copy size={14} />}
+    </IconButton>
+    <pre>{children}</pre>
+  </div>;
+}
+
 export function Conversation(props: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const prevCount = useRef(0);
   const [skillMenuOpen, setSkillMenuOpen] = useState(false);
-  const { messages, runs, plans, activeRun, stream, thinking, pending, chat, space, workspaces, skills, text, attachments, capture } = props;
+  const { messages, runs, plans, activeRun, stream, thinking, pending, chat, space, workspaces, skills, text, attachments, pastedImages, capture } = props;
+
+  async function handlePaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const imageBlobs = items
+      .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+      .map(item => item.getAsFile())
+      .filter((file): file is globalThis.File => Boolean(file));
+    const capacity = Math.max(0, 6 - attachments.length - pastedImages.length);
+    if (imageBlobs.length > 0) {
+      event.preventDefault();
+      if (!capacity) return;
+      const converted = await Promise.all(
+        imageBlobs.slice(0, capacity).map(async (file, index) => ({
+          id: crypto.randomUUID(),
+          name: file.name || `Зображення ${pastedImages.length + index + 1}.png`,
+          data: await blobToSupportedBase64(file),
+        })),
+      );
+      props.onPastedImages([...pastedImages, ...converted].slice(0, Math.max(0, 6 - attachments.length)));
+      return;
+    }
+    const plain = event.clipboardData?.getData('text/plain') ?? '';
+    if (!plain && capacity > 0 && api.readClipboardImage) {
+      const nativeImage = await api.readClipboardImage();
+      if (nativeImage) {
+        event.preventDefault();
+        props.onPastedImages([
+          ...pastedImages,
+          { id: crypto.randomUUID(), name: `Зображення ${pastedImages.length + 1}.png`, data: nativeImage },
+        ].slice(0, Math.max(0, 6 - attachments.length)));
+      }
+    }
+  }
   const pinnedIds = chat?.pinnedSkillIds ?? [];
   const availableSkills = skills.filter(s => s.enabled && s.mode !== 'disabled' && s.trust !== 'untrusted');
   const pinnedSkills = availableSkills.filter(s => pinnedIds.includes(s.id));
@@ -201,7 +294,7 @@ export function Conversation(props: Props) {
                 <time className="message__time">{date(item.created)}</time>
               </span>
             </div>
-            <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <div className="message__code"><IconButton label="Скопіювати код" onClick={() => void navigator.clipboard.writeText(extract(children))}><Copy size={14} /></IconButton><pre>{children}</pre></div> }}>{item.content}</Markdown>
+            <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock> }}>{item.content}</Markdown>
             {Boolean(item.images?.length) && <div className="message__images">{item.images?.map((image, index) => <img key={item.attachments?.[index]?.attachmentId ?? index} src={imageSource(image)} alt={'Вкладення ' + (index + 1)} />)}</div>}
             {item.status === 'failed' && <div className="message__retry-row">
               {item.error && <small className="message__status--error">{item.error}</small>}
@@ -224,11 +317,15 @@ export function Conversation(props: Props) {
       event.preventDefault();
       props.onAttachments([...new Set([...attachments, ...Array.from(event.dataTransfer.files).map(api.attachmentPath).filter(Boolean)])].slice(0, 6));
     }}>
-      {(attachments.length > 0 || capture !== 'off') && <div className="composer__attachments">{attachments.map(path => <button type="button" key={path} className="chip" onClick={() => props.onAttachments(attachments.filter(item => item !== path))}><File size={13} />{path.split(/[\\/]/u).at(-1)}<X size={12} /></button>)}{capture !== 'off' && <button type="button" className="chip" onClick={() => props.onCapture('off')}>{capture === 'image' ? 'Скриншот браузера' : 'Дані сторінки'}<X size={12} /></button>}</div>}
-      <textarea aria-label="Повідомлення" placeholder="Напиши повідомлення або перетягни файл…" value={text} onChange={event => props.onText(event.target.value)} onKeyDown={event => {
+      {(attachments.length > 0 || pastedImages.length > 0 || capture !== 'off') && <div className="composer__attachments">
+        {attachments.map(path => <button type="button" key={path} className="chip" onClick={() => props.onAttachments(attachments.filter(item => item !== path))}><File size={13} />{path.split(/[\\/]/u).at(-1)}<X size={12} /></button>)}
+        {pastedImages.map(item => <button type="button" key={item.id} className="chip" onClick={() => props.onPastedImages(pastedImages.filter(entry => entry.id !== item.id))}><img className="composer__thumb" src={imageSource(item.data)} alt={item.name} />{item.name}<X size={12} /></button>)}
+        {capture !== 'off' && <button type="button" className="chip" onClick={() => props.onCapture('off')}>{capture === 'image' ? 'Скриншот браузера' : 'Дані сторінки'}<X size={12} /></button>}
+      </div>}
+      <textarea aria-label="Повідомлення" placeholder="Напиши повідомлення або перетягни файл…" value={text} onChange={event => props.onText(event.target.value)} onPaste={event => void handlePaste(event)} onKeyDown={event => {
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); }
       }} />
-      <div className="composer__controls"><IconButton label="Додати вкладення" onClick={() => props.onPick(false)}><Paperclip size={18} /></IconButton><span>{props.model}</span>{pending ? <IconButton label="Зупинити генерацію" onClick={() => void api.stop()}><CircleStop size={19} /></IconButton> : <button className="composer__send" type="submit" aria-label="Надіслати" disabled={!text.trim() && !attachments.length && capture === 'off'}><ArrowUp size={20} /></button>}</div>
+      <div className="composer__controls"><IconButton label="Додати вкладення" onClick={() => props.onPick(false)}><Paperclip size={18} /></IconButton><span>{props.model}</span>{pending ? <IconButton label="Зупинити генерацію" onClick={() => void api.stop()}><CircleStop size={19} /></IconButton> : <button className="composer__send" type="submit" aria-label="Надіслати" disabled={!text.trim() && !attachments.length && !pastedImages.length && capture === 'off'}><ArrowUp size={20} /></button>}</div>
     </form>
   </div>;
 }

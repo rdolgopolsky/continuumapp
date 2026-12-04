@@ -559,8 +559,10 @@ export interface BrowserReport {
   allowedOrigins?: string[];
 }
 export interface Continuum {
+  desktop?: boolean;
   state(): Promise<State>;
-  createDesktopShortcut?():Promise<string>;
+  copyText(text: string): Promise<void>;
+  readClipboardImage?(): Promise<string | null>;
   settings(value: Settings): Promise<State>;
   newChat(workspace?: string): Promise<Chat>;
   chatWorkspace(input: {chat: string; workspace: string}): Promise<State>;
@@ -570,7 +572,7 @@ export interface Continuum {
   pausePlan(planId: string): Promise<ExecutionPlan>;
   resumePlan(planId: string): Promise<void>;
   cancelPlan(planId: string): Promise<ExecutionPlan>;
-  send(input: {chat: string; text: string; attachments: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string; forcePlan?: boolean}): Promise<void>;
+  send(input: {chat: string; text: string; attachments: string[]; images?: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string; forcePlan?: boolean}): Promise<void>;
   retry(chat: string): Promise<void>;
   stop(): Promise<void>;
   emergency(): Promise<void>;
@@ -619,6 +621,7 @@ export interface Continuum {
   onActivity(listener: (event: ActivityEvent) => void): () => void;
   onPlan(listener: (event: PlanEvent) => void): () => void;
   onApproval(listener: (approval: Approval) => void): () => void;
+  onOpenChat(listener: (chatId: string) => void): () => void;
 }
 
 

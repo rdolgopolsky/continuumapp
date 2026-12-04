@@ -1,13 +1,18 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, Tray } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { z } from 'zod';
 import { createCore } from './core';
 import { appId, windowsLaunch } from './windows-launch';
 
 const customPath = process.env.CONTINUUM_DATA_DIR;
+const isTestSession = Boolean(customPath && /continuum-test-data/iu.test(customPath));
 if (customPath) app.setPath('userData',customPath);
+else if (!app.isPackaged && existsSync(join(app.getAppPath(),'start-continuum.ps1'))) {
+  app.setPath('userData',join(app.getAppPath(),'continuum-local'));
+}
 protocol.registerSchemesAsPrivileged([{scheme:'continuum',privileges:{standard:true,secure:true,supportFetchAPI:true,codeCache:true}}]);
 let window: BrowserWindow;
 let tray: Tray | undefined;
@@ -22,27 +27,40 @@ void app.whenReady().then(() => {
     return net.fetch(pathToFileURL(join(__dirname,'renderer',url.pathname.slice(1))).href);
   });
   const notifications = new Set<Notification>();
-  const show = () => { if (!window?.isDestroyed()) { window.show(); window.focus(); } };
+  const launch = windowsLaunch();
+  let lastNotifiedChatId: string | undefined;
+  const show = (chatId?: string) => {
+    if (!window || window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    if (chatId && !window.webContents.isDestroyed()) window.webContents.send('open-chat',chatId);
+  };
+  const icon = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAlklEQVR42mNgGAVQYKAR9J+eeOg54NTu/3BMiRqSHYBsKDomRQ1NHEAMppoDqClHFQcQ8ilVHUDIcHyOoKoDSI13ih1AasIiRT1eB+AyhFgH4DODoAPwWUpMAYNLH7ojsDoAl2vxiZGjftQBg9cBA54IB0U2HBQF0aApigdNZTTg1fGgaJAMeJNswBqlA94sHzk9oxELAOriBjLiWETCAAAAAElFTkSuQmCC');
   app.setAppUserModelId(appId);
   const core = createCore({
     directory:app.getPath('userData'),
     publish(channel,value) {
       if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel,value);
     },
-    notify(message) {
+    notify(message,chatId) {
       const currentSettings = core.settings();
       if (!currentSettings.notifications || currentSettings.gameMode || !Notification.isSupported()) return;
-      const notice = new Notification({title:'Continuum',body:message.slice(0,400)});
-    notifications.add(notice);
-    notice.on('click',show);
-    notice.on('show',() => core.log('notification.shown',{system:'Windows'}));
-    notice.on('close',() => notifications.delete(notice));
-    notice.on('failed',() => {notifications.delete(notice);core.log('notification.error',{system:'Windows'});});
-    notice.show();
-    core.log('notification.requested',{system:'Windows'});
+      if (chatId) lastNotifiedChatId = chatId;
+      const notice = new Notification({title:'Continuum',body:message.slice(0,400),icon});
+      notifications.add(notice);
+      notice.on('click',() => {
+        lastNotifiedChatId = undefined;
+        show(chatId);
+      });
+      notice.on('show',() => core.log('notification.shown',{system:'Windows'}));
+      notice.on('close',() => notifications.delete(notice));
+      notice.on('failed',() => {notifications.delete(notice);core.log('notification.error',{system:'Windows'});});
+      notice.show();
+      core.log('notification.requested',{system:'Windows',chat:chatId});
     },
     clearNotifications:() => notifications.forEach(notification => notification.close()),
-    ...windowsLaunch(),
+    ...(launch ? { getAutoStart: launch.getAutoStart, setAutoStart: launch.setAutoStart } : {}),
     async confirm(title,label,detail) {
       const choice = await dialog.showMessageBox(window,{type:'question',title,message:label,detail,buttons:['Скасувати','Дозволити'],defaultId:0,cancelId:0});
       return choice.response === 1;
@@ -68,7 +86,28 @@ void app.whenReady().then(() => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');
     return core.invoke(channel,value);
   });
-  const icon = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAlklEQVR42mNgGAVQYKAR9J+eeOg54NTu/3BMiRqSHYBsKDomRQ1NHEAMppoDqClHFQcQ8ilVHUDIcHyOoKoDSI13ih1AasIiRT1eB+AyhFgH4DODoAPwWUpMAYNLH7ojsDoAl2vxiZGjftQBg9cBA54IB0U2HBQF0aApigdNZTTg1fGgaJAMeJNswBqlA94sHzk9oxELAOriBjLiWETCAAAAAElFTkSuQmCC');
+  ipcMain.handle('copy-text',(event:IpcMainInvokeEvent,value:unknown) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');
+    return clipboard.writeText(z.string().max(500_000).parse(value));
+  });
+  ipcMain.handle('clipboard-image',async (event:IpcMainInvokeEvent) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');
+    const items = await clipboard.read();
+    for (const item of items) {
+      const mime = item.types.find(type => type === 'image/png' || type === 'image/jpeg' || type === 'image/webp' || type.startsWith('image/'));
+      if (!mime) continue;
+      const payload = await item.getType(mime);
+      if (payload instanceof Blob) {
+        const buffer = Buffer.from(await payload.arrayBuffer());
+        if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp') {
+          return buffer.toString('base64');
+        }
+        const converted = nativeImage.createFromBuffer(buffer);
+        if (!converted.isEmpty()) return converted.toPNG().toString('base64');
+      }
+    }
+    return null;
+  });
   window = new BrowserWindow({
     width:1480,height:920,minWidth:830,minHeight:570,show:false,backgroundColor:'#111216',title:'Continuum',autoHideMenuBar:true,icon,
     webPreferences:{preload:join(__dirname,'preload.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true,spellcheck:false},
@@ -81,11 +120,15 @@ void app.whenReady().then(() => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;
     core.authorizeAttachment(value);
   });
-  window.once('ready-to-show',show);
+  window.once('ready-to-show',() => show());
   window.on('close',event => {
     if (!quitting && tray && core.settings().tray) { event.preventDefault(); window.hide(); }
   });
-  app.on('second-instance',show);
+  app.on('second-instance',() => {
+    const target = lastNotifiedChatId;
+    lastNotifiedChatId = undefined;
+    show(target);
+  });
   app.on('before-quit',event => {
     if (quitting) return;
     event.preventDefault();
@@ -97,14 +140,29 @@ void app.whenReady().then(() => {
       tray = new Tray(icon);
       tray.setToolTip('Continuum');
       core.log('tray.ready',{});
-      tray.on('double-click',show);
+      tray.on('double-click',() => show());
       tray.setContextMenu(Menu.buildFromTemplate([
-        {label:'Відкрити Continuum',click:show},
+        {label:'Відкрити Continuum',click:() => show()},
         {label:'Аварійна зупинка',click:() => void core.emergency()},
         {label:'Вийти',click:() => app.quit()},
       ]));
     }
   } catch (error) { core.log('tray.error',String(error)); }
+
+  if (!isTestSession && launch) {
+    try {
+      launch.ensureStartMenuShortcut();
+    } catch (error) {
+      core.log('shortcut.error',String(error));
+    }
+    try {
+      if (core.settings().autoStart && !launch.getAutoStart()) {
+        launch.setAutoStart(true);
+      }
+    } catch (error) {
+      core.log('autostart.error',String(error));
+    }
+  }
 
   core.start();
   void window.loadURL('continuum://app/index.html');

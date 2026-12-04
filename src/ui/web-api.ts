@@ -8,6 +8,25 @@ async function post<T>(method:string,input?:unknown):Promise<T> {
   return parsed as T;
 }
 
+async function copyWebText(text: string): Promise<void> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch {
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.left = '-9999px';
+  document.body.appendChild(area);
+  area.select();
+  document.execCommand('copy');
+  area.remove();
+}
+
 export async function connectWeb():Promise<Continuum> {
   const key = location.hash.slice(1);
   history.replaceState(null,'',location.pathname);
@@ -35,7 +54,9 @@ export async function connectWeb():Promise<Continuum> {
     };
   }
   return {
+    desktop:false,
     state:() => post('state'),
+    copyText:text => copyWebText(text),
     settings:value => post('settings',value),
     newChat:workspace => post('new-chat',workspace),
     chatWorkspace:input => post('chat-workspace',input),
@@ -118,6 +139,7 @@ export async function connectWeb():Promise<Continuum> {
     onActivity:listener => subscribe<ActivityEvent>('activity-event',listener),
     onPlan:listener => subscribe<PlanEvent>('plan-event',listener),
     onApproval:() => () => undefined,
+    onOpenChat:() => () => undefined,
   };
 }
 

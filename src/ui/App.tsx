@@ -4,7 +4,7 @@ import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, CodeXml, Fold
 import type { ActivityEvent, AgentRun, Chat, Entry, ExecutionPlan, Message, Metrics, PlanEvent, Settings, State, StreamEvent, WorkspacePermissions } from '../contracts';
 import { access, api, bytes, date, eventName, IconButton, Timeline } from './controls';
 import { Conversation } from './Conversation';
-import type { Capture } from './Conversation';
+import type { Capture, PastedImage } from './Conversation';
 import { WorkspaceView, Tree } from './WorkspaceView';
 import type { FileTarget } from './WorkspaceView';
 import { BrowserView } from './BrowserView';
@@ -17,6 +17,8 @@ const sections = [
   ['settings', 'Налаштування', Settings2],
 ] as const;
 type View = 'chat' | 'inbox' | typeof sections[number][0];
+type ComposerDraft = { text: string; attachments: string[]; pastedImages: PastedImage[]; capture: Capture };
+const emptyDraft: ComposerDraft = { text: '', attachments: [], pastedImages: [], capture: 'off' };
 
 function mergeIncomingMessage(list: Message[], incoming: Message): Message[] {
   const index = list.findIndex(item => item.id === incoming.id || (Boolean(incoming.clientMessageId) && item.clientMessageId === incoming.clientMessageId));
@@ -44,9 +46,7 @@ export function App() {
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [plans, setPlans] = useState<ExecutionPlan[]>([]);
   const [activeRun, setActiveRun] = useState<AgentRun>();
-  const [text, setText] = useState('');
-  const [attachments, setAttachments] = useState<string[]>([]);
-  const [capture, setCapture] = useState<Capture>('off');
+  const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserExpanded, setBrowserExpanded] = useState(false);
   const [browserActivity,setBrowserActivity] = useState<{run:string; operation:string}>();
@@ -59,11 +59,18 @@ export function App() {
   const [leftPreview, setLeft] = useState<number>();
   const [rightPreview, setRight] = useState<number>();
   const active = useRef<string | undefined>(undefined);
+  const openChatRef = useRef<(item: Chat) => Promise<void>>(async () => undefined);
   const currentChat = state?.chats.find(item => item.id === chat?.id) ?? chat;
+  const draftKey = currentChat?.id ?? '__new__';
+  const currentDraft = drafts[draftKey] ?? emptyDraft;
   const effectiveSpaceId = view === 'chat' && currentChat?.workspace ? currentChat.workspace : spaceId;
   const space = state?.workspaces.find(item => item.id === effectiveSpaceId);
   const settings = state?.settings;
   const unread = state?.chats.reduce((sum, item) => sum + item.unread, 0) ?? 0;
+
+  function updateDraft(key: string, updater: (draft: ComposerDraft) => ComposerDraft) {
+    setDrafts(previous => ({ ...previous, [key]: updater(previous[key] ?? emptyDraft) }));
+  }
 
   async function run<T>(work: () => Promise<T>) {
     setError('');
@@ -82,7 +89,15 @@ export function App() {
     };
     void track();
     const timer = setInterval(() => void track(), 5000);
-    return () => { unsub(); clearInterval(timer); };
+    const unsubOpen = api.onOpenChat(chatId => {
+      void run(async () => {
+        const latest = await api.state();
+        setState(latest);
+        const found = latest.chats.find(item => item.id === chatId);
+        if (found) await openChatRef.current(found);
+      });
+    });
+    return () => { unsub(); unsubOpen(); clearInterval(timer); };
   }, []);
 
   useEffect(() => api.onStream((event: StreamEvent) => {
@@ -135,7 +150,7 @@ export function App() {
     if (space && space.mode !== 'chat') void run(async () => setTree(await api.tree({ id: space.id, path: '' })));
   }, [space?.id, space?.mode]);
 
-  function fresh() {
+  function fresh(clearNewDraft = false) {
     active.current = undefined;
     setChat(undefined);
     setMessages([]);
@@ -145,7 +160,7 @@ export function App() {
     setStream('');
     setThinking('');
     setPending(false);
-    setCapture('off');
+    if (clearNewDraft) setDrafts(previous => ({ ...previous, __new__: emptyDraft }));
     setBrowserActivity(undefined);
     setView('chat');
   }
@@ -164,15 +179,18 @@ export function App() {
       }
     });
   }
+  openChatRef.current = openChat;
 
-  async function submitPrompt(submittedText: string, submittedAttachments: string[], submittedCapture: Capture, existingClientId?: string) {
+  async function submitPrompt(submittedText: string, submittedAttachments: string[], submittedImages: PastedImage[], submittedCapture: Capture, existingClientId?: string) {
     const clientMessageId = existingClientId ?? crypto.randomUUID();
+    const imagePayloads = submittedImages.map(image => image.data);
     const optimistic: Message = {
       id: clientMessageId,
       clientMessageId,
       chat: active.current ?? 'pending',
       role: 'user',
       content: submittedText || 'Проаналізуй вкладення.',
+      images: imagePayloads.length ? imagePayloads : undefined,
       created: Date.now(),
       status: 'sending',
     };
@@ -193,6 +211,7 @@ export function App() {
         chat: item.id,
         text: submittedText,
         attachments: submittedAttachments,
+        images: imagePayloads.length ? imagePayloads : undefined,
         browserImage: submittedCapture === 'image',
         browserPage: submittedCapture === 'page',
         clientMessageId,
@@ -218,23 +237,27 @@ export function App() {
 
   function send(event: FormEvent) {
     event.preventDefault();
-    if (pending || (!text.trim() && !attachments.length && capture === 'off')) return;
-    const submittedText = text;
-    const submittedAttachments = attachments;
-    const submittedCapture = capture;
-    setText('');
-    setAttachments([]);
-    setCapture('off');
-    void submitPrompt(submittedText, submittedAttachments, submittedCapture);
+    if (pending || (!currentDraft.text.trim() && !currentDraft.attachments.length && !currentDraft.pastedImages.length && currentDraft.capture === 'off')) return;
+    const submittedText = currentDraft.text;
+    const submittedAttachments = currentDraft.attachments;
+    const submittedImages = currentDraft.pastedImages;
+    const submittedCapture = currentDraft.capture;
+    setDrafts(previous => ({ ...previous, [draftKey]: emptyDraft }));
+    void submitPrompt(submittedText, submittedAttachments, submittedImages, submittedCapture);
   }
 
   async function pick(folder: boolean, attach = false) {
+    const targetDraftKey = active.current ?? '__new__';
     await run(async () => {
       const items = await api.pick(folder ? 'folder' : 'files');
       if (!items.length) return;
       setState(await api.state());
-      if (attach) setAttachments(previous => [...new Set([...previous, ...items.map(item => item.root)])].slice(0, 6));
-      else { setSpace(items[0].id); setTarget(undefined); setView('spaces'); }
+      if (attach) {
+        updateDraft(targetDraftKey, draft => ({
+          ...draft,
+          attachments: [...new Set([...draft.attachments, ...items.map(item => item.root)])].slice(0, Math.max(0, 6 - draft.pastedImages.length)),
+        }));
+      } else { setSpace(items[0].id); setTarget(undefined); setView('spaces'); }
     });
   }
 
@@ -275,7 +298,7 @@ export function App() {
   return <div className="shell" data-theme={settings?.theme ?? 'dark'} style={{ gridTemplateColumns: `${leftPreview ?? settings?.left ?? 235}px minmax(0,1fr) ${rightWidth}` }}>
     <aside className="sidebar">
       <div className="brand"><div className="brand__mark"><Atom size={22} /></div><div><strong>Continuum</strong><small>Локальний агент</small></div></div>
-      <button className="button button--primary sidebar__new" onClick={fresh}><Plus size={17} />Новий чат</button>
+      <button className="button button--primary sidebar__new" onClick={() => fresh(true)}><Plus size={17} />Новий чат</button>
       <nav className="navigation" aria-label="Навігація">
         <button className={view === 'inbox' ? 'navigation__item navigation__item--active' : 'navigation__item'} onClick={() => go('inbox')}><Bell size={16} />Вхідні{unread > 0 && <b className="navigation__count">{unread}</b>}</button>
         {sections.map(([key, label, Icon]) => <button key={key} className={view === key ? 'navigation__item navigation__item--active' : 'navigation__item'} onClick={() => go(key)}><Icon size={16} />{label}</button>)}
@@ -304,6 +327,7 @@ export function App() {
       </div>}</header>
       {error && <div className="alert" role="alert"><span>{error}</span><IconButton label="Закрити повідомлення" onClick={() => setError('')}><X size={16} /></IconButton></div>}
       {view === 'chat' ? <Conversation
+        key={draftKey}
         chat={currentChat}
         space={space}
         workspaces={state?.workspaces ?? []}
@@ -315,14 +339,16 @@ export function App() {
         stream={stream}
         thinking={thinking}
         pending={pending}
-        text={text}
-        attachments={attachments}
-        capture={capture}
+        text={currentDraft.text}
+        attachments={currentDraft.attachments}
+        pastedImages={currentDraft.pastedImages}
+        capture={currentDraft.capture}
         model={settings?.model ?? 'Ollama'}
         onSubmit={send}
-        onText={setText}
-        onAttachments={setAttachments}
-        onCapture={setCapture}
+        onText={nextText => updateDraft(draftKey, draft => ({ ...draft, text: nextText }))}
+        onAttachments={nextAttachments => updateDraft(draftKey, draft => ({ ...draft, attachments: nextAttachments }))}
+        onPastedImages={nextImages => updateDraft(draftKey, draft => ({ ...draft, pastedImages: nextImages }))}
+        onCapture={nextCapture => updateDraft(draftKey, draft => ({ ...draft, capture: nextCapture }))}
         onPick={folder => void pick(folder, !folder)}
         onRetry={() => {
           if (!currentChat) return;
@@ -330,7 +356,7 @@ export function App() {
           void run(() => api.retry(currentChat.id)).finally(() => setPending(false));
         }}
         onRetryMessage={failed => {
-          void submitPrompt(failed.content, [], 'off', failed.clientMessageId ?? failed.id);
+          void submitPrompt(failed.content, [], [], 'off', failed.clientMessageId ?? failed.id);
         }}
         onBindWorkspace={workspaceId => {
           setSpace(workspaceId);
@@ -344,6 +370,11 @@ export function App() {
             if (!currentChat) {
               active.current = targetChat.id;
               setChat(targetChat);
+              setDrafts(previous => {
+                const moved = previous.__new__;
+                if (!moved) return previous;
+                return { ...previous, [targetChat.id]: moved, __new__: emptyDraft };
+              });
             }
             setState(await api.chatSkills({ chatId: targetChat.id, skillIds }));
           });
@@ -413,14 +444,14 @@ export function App() {
         {view === 'skills' && state && <SkillsPage skills={state.skills ?? []} proposals={state.skillProposals ?? []} workspaces={state.workspaces ?? []} run={run} onStateChange={async () => { const latest = await api.state(); setState(latest); }} />}
         {view === 'memory' && state && <MemoryPage run={run} workspace={spaceId} profile={state.profile} />}
         {view === 'autonomy' && state && <Autonomy state={state} modify={values => void modify(values)} />}
-        {view === 'settings' && settings && <Preferences settings={settings} health={health} modify={values => void modify(values)} run={run} />}
-        {view === 'experiment' && state && <Experiment state={state} run={run} changed={value => { setState(value); setSpace(''); fresh(); setView('experiment'); }} />}
+        {view === 'settings' && settings && <Preferences settings={settings} health={health} modify={values => void modify(values)} />}
+        {view === 'experiment' && state && <Experiment state={state} run={run} changed={value => { setState(value); setSpace(''); setDrafts({}); fresh(true); setView('experiment'); }} />}
         {view === 'log' && <Timeline items={state?.audit ?? []} />}
       </div>}
     </main>
     <aside className="inspector">
       {(Boolean(settings?.right) || showBrowser) && <div className="inspector__resize" onPointerDown={event => { setBrowserExpanded(false); drag('right', event); }} />}
-      {showBrowser ? <BrowserView key={currentChat.id} chat={currentChat.id} run={run} capture={setCapture} expanded={browserExpanded} onExpand={() => setBrowserExpanded(!browserExpanded)} activity={browserActivity} /> : <>
+      {showBrowser ? <BrowserView key={currentChat.id} chat={currentChat.id} run={run} capture={nextCapture => updateDraft(currentChat.id, draft => ({ ...draft, capture: nextCapture }))} expanded={browserExpanded} onExpand={() => setBrowserExpanded(!browserExpanded)} activity={browserActivity} /> : <>
       <div className="inspector__header"><CodeXml size={18} /><strong>Робочий контекст</strong></div>
       <section className="inspector__section"><h2><Activity size={16} />Агент</h2><div className="inspector__row"><span>Стан</span><b>{pending || state?.busy ? 'Працює' : health?.online ? 'Готовий' : 'Офлайн'}</b></div><div className="inspector__row"><span>Автономність</span><b>{settings?.autonomous && !settings.gameMode ? 'Активна' : 'Вимкнена'}</b></div>{state?.next && <div className="inspector__row"><span>Наступний цикл</span><b>{date(state.next)}</b></div>}</section>
       <section className="inspector__section"><h2><Folder size={16} />Файли</h2>{space ? <><button className="button inspector__space" onClick={() => go('spaces')}>{space.name}</button><Tree items={tree.slice(0, 30)} open={entry => { setTarget({ ...entry }); go('spaces'); }} /></> : <button className="button" onClick={() => void pick(true)}><Plus size={15} />Додати папку</button>}</section>

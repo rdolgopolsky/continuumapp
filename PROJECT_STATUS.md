@@ -298,3 +298,19 @@ Ollama 0.40.13, `qwen3.5:9b` Q4_K_M, digest `56671c2ab938`, Radeon RX 6900 XT ч
   - Повторний контрольний прогін `.\scripts\test-desktop.ps1 -BrowserOnly` (після фінальних правок і після повного E2E): **7/7 тестів пройдено (3,9 хв)** без жодних помилок завершення.
 - **Портативний Windows-пакет (`.\scripts\package.ps1`):** сформовано `release/Continuum-win-x64.zip` розміром `384 087 356` байтів, `SHA-256: 4A3DDF6863581C082A56B048DE19040F7B2DF040A6D0D6A21416C15F11846F42`.
 
+## 4 грудня 2026 — Desktop UX: буфер обміну, копіювання коду, чернетки чатів, автозапуск і сповіщення
+
+- **Виправлено 6 десктопних і UX-проблем Windows/Electron:**
+  - **Вставка зображень із буфера обміну в чат:** у `src/main/main.ts` реалізовано IPC `clipboard-image` через асинхронний `clipboard.read()` (API Electron 45), у `src/main/core.ts` — валідацію `decodePastedImage` (base64, magic bytes PNG/JPEG/WebP, ліміт 6 МіБ і до 6 вкладень на повідомлення в `send`), у `src/preload.ts` та `src/contracts.ts` — типізований контракт `readClipboardImage` і `images`, а в `src/ui/Conversation.tsx` і `src/ui/style.scss` — обробник `onPaste` (разом із canvas-конвертацією та fallback на `api.readClipboardImage()`) і мініатюри `.composer__thumb`.
+  - **Копіювання блоків коду:** у `src/main/main.ts` додано IPC `copy-text` через `clipboard.writeText`, у `src/preload.ts` та `src/ui/web-api.ts` — `copyText` / `copyWebText`, а в `src/ui/Conversation.tsx` — компонент `CodeBlock` з індикацією «Скопійовано» та іконкою `Check`.
+  - **Видалення зайвої кнопки ярлика з налаштувань:** прибрано `createDesktopShortcut` та пов’язані елементи інтерфейсу з `src/main/windows-launch.ts`, `src/main/core.ts`, `src/contracts.ts`, `src/ui/Pages.tsx`, `src/ui/App.tsx` та `src/ui/style.scss`.
+  - **Автозапуск при вході у Windows:** у `src/main/windows-launch.ts` додано `buildAutoStartConfig` (`wscript.exe` + `start-continuum.vbs` або `powershell.exe -ExecutionPolicy Bypass` без подвійних внутрішніх лапок навколо шляху), а в `src/main/main.ts` — автоматичне відновлення коректного запису реєстру при звичайному запуску, якщо `settings.autoStart` увімкнено.
+  - **Перехід зі сповіщень Windows у відповідний чат:** у `src/main/windows-launch.ts` додано `ensureStartMenuShortcut` (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Continuum.lnk` із `appUserModelId: 'local.continuum.desktop'`), у `src/main/main.ts` — `show(chatId?)`, `notify(message, chatId)`, `second-instance` із `lastNotifiedChatId`, у `src/main/runtime.ts` — передачу `chatId`, а в `src/preload.ts` та `src/ui/App.tsx` — підписку `onOpenChat` для відкриття цільового чату.
+  - **Окремі чернетки поля вводу для кожного чату:** у `src/ui/App.tsx` стан поля вводу перенесено у словник `drafts: Record<string, ComposerDraft>` з ключем `currentChat?.id ?? '__new__'` та `key={draftKey}` на `<Conversation>` (текст, вкладення, вставлені зображення і режим захвату зберігаються індивідуально для кожного чату).
+- **Фактичні результати перевірок:**
+  - `npm run build` (`tsc --noEmit && vite build && node scripts/bundle.mjs`): успішно (код `0`).
+  - Модульні тести (`npm test`): **12 файлів пройдено | 5 пропущено (17)**, **54 тести пройдено | 22 пропущено (76)** (`15.97s`), зокрема `tests/unit/desktop-ux.test.ts` — **3/3 пройдено**.
+  - Живі E2E-перевірки (`tests/e2e/desktop-ux.spec.ts`, `tests/e2e/desktop.spec.ts`, `tests/e2e/autonomy.spec.ts`): **7/7 пройдено (3.1 хв)**.
+  - Статичні перевірки: `0` коментарів і `0` входжень `any` у `src/` та `tests/` (65 файлів), `git diff --check` без зауважень.
+  - Портативний Windows-пакет (`.\scripts\package.ps1`): `release/Continuum-win-x64.zip` розміром `384 091 990` байтів, `SHA-256: DE876E2CE0E9ABCBBAB1C22512D3BCED2CAA8DB7874A1AEACD8FE21B6F004A34`.
+
