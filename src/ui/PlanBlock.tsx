@@ -125,6 +125,7 @@ export function PlanBlock({
           <span className="plan__chevron">{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>
           {isActive && <span className="activity__pulse" aria-hidden="true" />}
           <span className="plan__status">{planStatusLabels[plan.status]}</span>
+          {plan.modelBinding && <span className="plan__status">{plan.modelBinding.modelName}</span>}
           {plan.stopReason && plan.stopReason !== 'completed' && (
             <span className="plan__status">{stopReasonLabels[plan.stopReason]}</span>
           )}

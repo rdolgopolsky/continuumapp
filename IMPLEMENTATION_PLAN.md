@@ -1,5 +1,49 @@
 # План реалізації Continuum
 
+# Intelligent Resource Management, Model Selection & Settings Simplification
+
+Початковий стан: гілка `main`, контрольна точка `f9f689e0a0e74e7b49d44765aa9472fac9a36ccd`, відбиток `sha256:bed89a6fa48c203efe34740825d6e87bb64e533e888e1d76c501b7ecdf222c7a`.
+
+## Етап 1 — Аудит наявної архітектури
+
+| Область | Поточний стан | Обмеження / ризик | Рішення |
+|---|---|---|---|
+| Апаратний профіль і телеметрія (`src/main/resources.ts`) | Читає лише `os.cpus()`, `freemem()`, `totalmem()` та Ollama `/api/ps` (`size_vram`, `size`, `context_length`) без кешу чи історії | Немає виявлення GPU (AMD/NVIDIA/Intel/integrated/multi-GPU/CPU-only), немає апаратного відбитка, WMI `AdapterRAM` у Windows має 32-бітне обмеження 4 GiB | Додати `HardwareService` (`src/main/hardware.ts`) через 64-бітний реєстр + WMI fallback та централізований кешований `HardwareTelemetryService` у `src/main/resources.ts` |
+| Інвентар моделей і клієнт Ollama (`src/main/ollama.ts`) | `models()` читає `/api/tags` без `size` та `family`; `complete()` жорстко використовує глобальний `settings.model` | Неможливо ізолювати виконання чату/плану від глобальної зміни моделі; `/api/show` не парсить MoE (`expert_count`) і не відділяє embedding-only від chat-моделей | Додати `model?: string` у `complete()`, розширити `models()`/`inspectModelCapabilities()`, створити `ModelInventoryService` (`src/main/model-inventory.ts`) і `assessModelCompatibility` (`src/main/model-compatibility.ts`) |
+| Калібрування і профілі продуктивності | Відсутні; єдиним орієнтиром є статичні пресети в `CALIBRATED_PROFILES` | Контекст і параметри не враховують реальне завантаження ваг, KV-кешу, швидкодії або OOM конкретного ПК | Створити `ModelPerformanceProfile`, безпечне скасовуване `ModelCalibrationService` (`src/main/model-calibration.ts`) з пресетами `compact`/`balanced`/`extended`/`performance` |
+| Адаптивні параметри й бюджет (`src/main/adaptive-params.ts`, `src/main/task-budget.ts`) | `resolveAdaptiveParams` і `escalateAdaptiveParams` працюють, але початковий бюджет плаский (`16384`), немає планувальника пріоритетів | Можлива конкуренція інтерактивного чату з автономним циклом або консолідацією пам’яті; у `no_progress` адаптивний бюджет не варто нарощувати | Об’єднати `IntelligentResourceController` (`src/main/resource-controller.ts`), `computeInitialTaskBudget`, `no_progress`-запобіжник і `ResourceScheduler` (`src/main/resource-scheduler.ts`) |
+| Вибір моделі й блокування (`src/main/runtime.ts`, `src/main/plan-engine.ts`, `src/main/core.ts`, `src/ui/Conversation.tsx`) | У композиторі лише статичний `<span>{props.model}</span>`; у `runtime.ts` читається глобальний `settings.model` | Немає per-chat вибору моделі, немає `ModelExecutionBinding` та захисту від зміни моделі під час виконання, паузи плану чи відновлення | Додати `Chat.model`, `chat-model` IPC/API, атомарне блокування + `ModelExecutionBinding` на `AgentRun` і `ExecutionPlan`, передвідправні попередження Vision |
+| Налаштування та UI (`src/ui/Pages.tsx`, `src/ui/App.tsx`, `src/ui/style.scss`) | Плоска сітка `Preferences` змішує щоденні опції з низькорівневими параметрами (`context`, `tokens`, `temperature`, `minContext` тощо) | Перевантажений інтерфейс, час завдання у секундах замість годин/хвилин | Поділити на «Основні», «Система та продуктивність», «Обмеження завдань», «Локальні моделі» й згорнутий блок «Налаштування для розробників» |
+| SQLite (`src/main/database.ts`) | Таблиці `preferences`, `records`, `journal`, `vectors`, `image_artifacts`, `image_attachments`, `chat_cleanup`, `memory_index` | Потрібна ідемпотентна міграція профілів обладнання/моделей та legacy-чату/налаштувань без втрати даних | Додати ідемпотентні таблиці `hardware_profiles`/`model_profiles` та безпечну міграцію `settings` зі збереженням усіх наявних записів |
+| Test Center (`tools/test-center/server/profiles.ts`) | Завантажує лише `focused-tests.json` та `recommended-tests.json` | Потрібна реєстрація 3 рекомендованих наборів та підтримка режимів порівняння | Розширити `profiles.ts`, `metadata.ts`, `test-metadata.json` і `runner.ts` для 3 машинно-читаних наборів |
+
+## Послідовність 18 етапів стабілізації ресурсів і моделей
+
+| Етап | Статус | Результат |
+|---|---|---|
+| Етап 1. Аудит наявної архітектури | Виконано | Зафіксовано архітектурні розриви та план 18 етапів. |
+| Етап 2. Контракти та виявлення обладнання | Виконано | Розширено `src/contracts.ts`, створено `src/main/hardware.ts` із 64-бітним Windows GPU-зондівником і fallback. |
+| Етап 3. Централізована телеметрія обладнання | Виконано | Оновлено `src/main/resources.ts` (`HardwareTelemetryService`, кешування 15с/3с, кільцевий буфер на 60 точок). |
+| Етап 4. Інвентар локальних моделей | Виконано | Розширено `src/main/ollama.ts` (`model` override у `complete()`, `/api/version`, MoE), створено `src/main/model-inventory.ts`. |
+| Етап 5. Оцінка сумісності моделей | Виконано | Створено `src/main/model-compatibility.ts` (ваги, KV-кеш, VRAM/RAM/CPU offload, українські статуси). |
+| Етап 6. Профілі продуктивності моделей | Виконано | Реалізовано `ModelPerformanceProfile`, пресети і виявлення застарілих профілів (`isProfileStale`). |
+| Етап 7. Безпечне кероване калібрування | Виконано | Створено `src/main/model-calibration.ts` зі скасуванням, лімітами кроків, OOM-захистом і синтетичними тестами. |
+| Етап 8. Інтелектуальний контролер ресурсів | Виконано | Створено `src/main/resource-controller.ts`, інтегровано з `adaptive-params.ts`. |
+| Етап 9. Інтеграція адаптивного бюджету | Виконано | Додано `computeInitialTaskBudget` і зупинку росту бюджету при `no_progress` у `task-budget.ts`. |
+| Етап 10. Планувальник ресурсів і пріоритети | Виконано | Створено `src/main/resource-scheduler.ts` і пріоритезацію у `runtime.ts` / `core.ts`. |
+| Етап 11. Вибір моделі в чаті | Виконано | Per-chat модель у `Chat`, `chat-model` API, приховування embedding-only і перевірка Vision. |
+| Етап 12. Блокування моделі та неперервність | Виконано | `ModelExecutionBinding`, атомарне блокування в `runtime.ts` і звірка моделі/digest при відновленні. |
+| Етап 13. Спрощення налаштувань | Виконано | Перегруповано `Preferences` у `src/ui/Pages.tsx` (Основні, Система та продуктивність, Обмеження завдань у годинах/хвилинах, Локальні моделі, згорнутий блок розробника зі скиданням). |
+| Етап 14. Інтеграція в UI та теми | Виконано | Селектор моделі в `Conversation.tsx`, попередження Vision, індикатори у `ActivityBlock.tsx`/`PlanBlock.tsx`/`App.tsx`, плоский BEM у `style.scss`. |
+| Етап 15. Безпечна міграція SQLite | Виконано | Додано `hardware_profiles`, `model_profiles` та ідемпотентну `migrateSettings()` у `database.ts`. |
+| Етап 16. Детерміновані, UI E2E та live-тести | Виконано | Додано `tests/unit/resource-management.test.ts`, `tests/e2e/resource-management.spec.ts` та `tests/unit/calibration-live.test.ts`. |
+| Етап 17. Інтеграція в Test Center | Виконано | Категорії `resource-management`/`hardware-calibration`/`model-selection`, метадані, `CONTINUUM_RESOURCE_MODE` і 3 рекомендовані набори у `tools/test-center/`. |
+| Етап 18. Документація та статична перевірка | Виконано | Оновлено `PROJECT_STATUS.md`, `IMPLEMENTATION_PLAN.md`, `README.md`; `tsc`, `test-center:build`, `test-center:registry` і `git diff --check` пройшли без помилок. |
+
+**Детерміноване приймання підтверджено:** `Intelligent Resource Management — Deterministic` (`run-2026-12-06T19-15-19-027Z-5261e6`) — `107/107 passed`; `Hardware & Model Calibration — Live` (`run-2026-12-06T18-55-08-474Z-c9904a`) — `1/1 passed`; `Agent Model Comparison — Automatic Resources` (`run-2026-12-06T18-55-54-348Z-57be99`) — `2/6 passed, 4 failed` (відкриті live-сценарії).
+
+---
+
 # Deterministic Agent Execution Stabilization
 
 ## Етап 1 — Аудит наявної архітектури

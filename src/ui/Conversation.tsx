@@ -2,8 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
-import { Check, ArrowUp, Atom, CircleStop, Copy, File, Folder, Paperclip, RotateCcw, Settings2, Sparkles, X } from 'lucide-react';
-import type { AgentRun, Chat, ExecutionPlan, Message, SkillRecord, Workspace } from '../contracts';
+import { AlertTriangle, Check, ArrowUp, Atom, CircleStop, Copy, File, Folder, Lock, Paperclip, RotateCcw, Settings2, Sparkles, X } from 'lucide-react';
+import type {
+  AgentRun,
+  Chat,
+  ExecutionPlan,
+  Message,
+  Model,
+  ModelCompatibility,
+  ModelInventoryItem,
+  ModelPerformanceProfile,
+  Settings,
+  SkillRecord,
+  Workspace,
+} from '../contracts';
 import { ActivityBlock } from './ActivityBlock';
 import { PlanBlock } from './PlanBlock';
 import { api, date, IconButton, imageSource } from './controls';
@@ -27,6 +39,13 @@ type Props = {
   pastedImages: PastedImage[];
   capture: Capture;
   model: string;
+  adaptiveMode?: Settings['adaptiveMode'];
+  models?: Model[];
+  inventory?: ModelInventoryItem[];
+  compatibilities?: Record<string, ModelCompatibility>;
+  profiles?: Record<string, ModelPerformanceProfile>;
+  modelLocked?: boolean;
+  onChangeModel?: (model: string) => void;
   onSubmit: (event: FormEvent) => void;
   onText: (text: string) => void;
   onAttachments: (items: string[]) => void;
@@ -84,6 +103,24 @@ async function blobToSupportedBase64(blob: Blob): Promise<string> {
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+const MODE_LABELS: Record<Settings['adaptiveMode'], string> = {
+  economy: 'Економний',
+  auto: 'Збалансований',
+  performance: 'Макс. продуктивність',
+  manual: 'Ручний',
+};
+
+const CALIBRATION_LABELS: Record<ModelPerformanceProfile['state'], string> = {
+  uncalibrated: 'Не відкалібровано',
+  estimated: 'Оцінка',
+  calibrating: 'Калібрування…',
+  calibrated: 'Відкалібровано',
+  stale: 'Потрібне повторне калібрування',
+  failed: 'Помилка калібрування',
+  cancelled: 'Скасовано',
+  incompatible: 'Несумісна',
+};
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
@@ -152,6 +189,35 @@ export function Conversation(props: Props) {
   const pinnedIds = chat?.pinnedSkillIds ?? [];
   const availableSkills = skills.filter(s => s.enabled && s.mode !== 'disabled' && s.trust !== 'untrusted');
   const pinnedSkills = availableSkills.filter(s => pinnedIds.includes(s.id));
+
+  const inventoryList = props.inventory ?? [];
+  const rawModels = props.models ?? [];
+  const eligibleNames: string[] = [];
+  if (inventoryList.length > 0) {
+    for (const item of inventoryList) {
+      if (item.chatEligible) eligibleNames.push(item.name);
+    }
+  } else {
+    for (const item of rawModels) {
+      if (item.chatEligible !== false) eligibleNames.push(item.name);
+    }
+  }
+  const selectableModels = Array.from(new Set(props.model ? [props.model, ...eligibleNames] : eligibleNames));
+  const selectedInv = inventoryList.find(item => item.name === props.model || item.name === props.model + ':latest');
+  const selectedCompat = selectedInv ? props.compatibilities?.[selectedInv.name] : props.compatibilities?.[props.model];
+  const selectedProfile = selectedInv ? props.profiles?.[selectedInv.name] : props.profiles?.[props.model];
+  const hasImageAttachment = attachments.some(p => /\.(?:png|jpe?g|webp)$/iu.test(p)) || pastedImages.length > 0 || capture === 'image';
+  const visionUnsupported = Boolean(
+    hasImageAttachment &&
+    selectedInv &&
+    !selectedInv.capabilities.vision,
+  );
+  const lockActive = Boolean(
+    props.modelLocked ||
+    pending ||
+    activeRun?.status === 'running' ||
+    plans.some(p => ['planning', 'running', 'paused', 'verifying'].includes(p.status)),
+  );
 
   const allRuns: AgentRun[] = [];
   const seenRuns = new Set<string>();
@@ -324,10 +390,37 @@ export function Conversation(props: Props) {
         {pastedImages.map(item => <button type="button" key={item.id} className="chip" onClick={() => props.onPastedImages(pastedImages.filter(entry => entry.id !== item.id))}><img className="composer__thumb" src={imageSource(item.data)} alt={item.name} />{item.name}<X size={12} /></button>)}
         {capture !== 'off' && <button type="button" className="chip" onClick={() => props.onCapture('off')}>{capture === 'image' ? 'Скриншот браузера' : 'Дані сторінки'}<X size={12} /></button>}
       </div>}
+      {visionUnsupported && <div className="capability-warning" role="status">
+        <AlertTriangle size={14} />
+        <span>Модель <strong>{props.model}</strong> не підтвердила підтримку зображень (Vision). Оберіть сумісну модель перед відправленням або надішліть текстовий запит.</span>
+      </div>}
       <textarea aria-label="Повідомлення" placeholder="Напиши повідомлення або перетягни файл…" value={text} onChange={event => props.onText(event.target.value)} onPaste={event => void handlePaste(event)} onKeyDown={event => {
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); }
       }} />
-      <div className="composer__controls"><IconButton label="Додати вкладення" onClick={() => props.onPick(false)}><Paperclip size={18} /></IconButton><span>{props.model}</span>{pending ? <IconButton label="Зупинити генерацію" onClick={() => void api.stop()}><CircleStop size={19} /></IconButton> : <button className="composer__send" type="submit" aria-label="Надіслати" disabled={!text.trim() && !attachments.length && !pastedImages.length && capture === 'off'}><ArrowUp size={20} /></button>}</div>
+      <div className="composer__controls">
+        <IconButton label="Додати вкладення" onClick={() => props.onPick(false)}><Paperclip size={18} /></IconButton>
+        <div className="model-picker">
+          <select
+            className="model-picker__select"
+            aria-label="Модель чату"
+            value={props.model}
+            disabled={lockActive}
+            title={lockActive ? 'Модель зафіксована до завершення або скасування активного завдання чи плану' : 'Оберіть мовну модель для цього чату'}
+            onChange={event => props.onChangeModel?.(event.target.value)}
+          >
+            {selectableModels.map(name => {
+              const comp = props.compatibilities?.[name];
+              const label = comp ? `${name} · ${comp.statusLabel}` : name;
+              return <option key={name} value={name}>{label}</option>;
+            })}
+          </select>
+          {lockActive && <span className="model-picker__lock" title="Модель зафіксована на час виконання"><Lock size={12} />Зафіксовано</span>}
+          {selectedCompat && <span className={'model-picker__badge model-picker__badge--' + selectedCompat.status}>{selectedCompat.statusLabel}</span>}
+          {selectedProfile && <span className="model-picker__state">{CALIBRATION_LABELS[selectedProfile.state]}</span>}
+          {props.adaptiveMode && <span className="model-picker__mode">{MODE_LABELS[props.adaptiveMode]}</span>}
+        </div>
+        {pending ? <IconButton label="Зупинити генерацію" onClick={() => void api.stop()}><CircleStop size={19} /></IconButton> : <button className="composer__send" type="submit" aria-label="Надіслати" disabled={!text.trim() && !attachments.length && !pastedImages.length && capture === 'off'}><ArrowUp size={20} /></button>}
+      </div>
     </form>}
   </div>;
 }

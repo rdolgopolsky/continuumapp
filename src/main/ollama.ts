@@ -19,12 +19,22 @@ const embeddingBase = process.env.CONTINUUM_EMBED_SERVER === '1' ? 'http://127.0
 
 export type Tool = z.infer<typeof tool>;
 export type ChatInput = {role: string; content: string; images?: string[]; tool_calls?: Tool[]; tool_name?: string};
-type Request = { format?: object; tools?: object[]; tokens?: number; thinking?: boolean; context?: number; temperature?: number; keepAlive?: number };
+type Request = { model?: string; format?: object; tools?: object[]; tokens?: number; thinking?: boolean; context?: number; temperature?: number; keepAlive?: number; signalTimeoutMs?: number };
 
-export async function api(path: '/api/tags' | '/api/ps' | '/api/embed' | '/api/show', body?: object, signal = AbortSignal.timeout(5000)): Promise<unknown> {
+export async function api(path: '/api/tags' | '/api/ps' | '/api/embed' | '/api/show' | '/api/version', body?: object, signal = AbortSignal.timeout(5000)): Promise<unknown> {
   const response = await fetch(base + path, {redirect:'error', signal, ...(body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {})});
   if (!response.ok) throw new Error('Ollama відповіла HTTP ' + response.status);
   return response.json();
+}
+
+export async function ollamaVersion(signal?: AbortSignal): Promise<string | null> {
+  try {
+    const reqSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(1500)]) : AbortSignal.timeout(1500);
+    const parsed = z.object({ version: z.string().optional() }).parse(await api('/api/version', undefined, reqSignal));
+    return parsed.version?.trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 const showSchema = z.object({
@@ -32,12 +42,24 @@ const showSchema = z.object({
   model_info: z.record(z.string(), z.unknown()).optional(),
   details: z.object({
     family: z.string().optional(),
+    families: z.array(z.string()).optional(),
     parameter_size: z.string().optional(),
     quantization_level: z.string().optional(),
   }).optional(),
 });
 
-const capabilityCache = new Map<string, { value: ModelCapabilities; expiresAt: number }>();
+export interface InspectedShowMetadata {
+  capabilities: string[];
+  capabilitiesSource: 'ollama_show' | 'unknown';
+  contextLength: number | null;
+  architecture: string | null;
+  isMoE: boolean;
+  parameterSize: string | null;
+  quantization: string | null;
+  family: string | null;
+}
+
+const capabilityCache = new Map<string, { value: ModelCapabilities; metadata: InspectedShowMetadata; expiresAt: number }>();
 
 export function clearModelCapabilitiesCache() {
   capabilityCache.clear();
@@ -45,6 +67,8 @@ export function clearModelCapabilitiesCache() {
 
 export async function models(): Promise<Model[]> {
   const tagDetails = z.object({
+    family: z.string().optional(),
+    families: z.array(z.string()).optional(),
     parameter_size: z.string().optional(),
     quantization_level: z.string().optional(),
   }).optional();
@@ -52,28 +76,44 @@ export async function models(): Promise<Model[]> {
     models: z.array(z.object({
       name: z.string(),
       digest: z.string(),
+      size: z.number().optional(),
+      modified_at: z.string().optional(),
       capabilities: z.array(z.string()).optional(),
       details: tagDetails,
     })),
   }).parse(await api('/api/tags'));
   return result.models
     .filter(model => !model.name.endsWith('-cloud') && !model.name.includes('/'))
-    .map(model => ({
-      name: model.name,
-      digest: model.digest,
-      capabilities: model.capabilities,
-      parameterSize: model.details?.parameter_size,
-      quantization: model.details?.quantization_level,
-      thinkingSupported: model.capabilities ? model.capabilities.includes('thinking') : undefined,
-    }));
+    .map(model => {
+      const caps = model.capabilities;
+      return {
+        name: model.name,
+        digest: model.digest,
+        sizeBytes: model.size,
+        modifiedAt: model.modified_at,
+        family: model.details?.family,
+        families: model.details?.families,
+        capabilities: caps,
+        parameterSize: model.details?.parameter_size,
+        quantization: model.details?.quantization_level,
+        thinkingSupported: caps ? caps.includes('thinking') : undefined,
+        toolsSupported: caps ? caps.includes('tools') : undefined,
+        visionSupported: caps ? caps.includes('vision') : undefined,
+        embeddingSupported: caps ? caps.includes('embedding') : undefined,
+        chatEligible: caps ? (!caps.includes('embedding') || caps.includes('completion')) : true,
+      };
+    });
 }
 
-export async function inspectModelCapabilities(modelName: string, force = false, signal?: AbortSignal): Promise<ModelCapabilities> {
+export async function inspectModelDetails(modelName: string, force = false, signal?: AbortSignal): Promise<{ capabilities: ModelCapabilities; metadata: InspectedShowMetadata }> {
   const cached = capabilityCache.get(modelName);
-  if (!force && cached && cached.expiresAt > Date.now()) return cached.value;
+  if (!force && cached && cached.expiresAt > Date.now()) {
+    return { capabilities: cached.value, metadata: cached.metadata };
+  }
   let tagCapabilities: string[] = [];
   let tagParamSize: string | null = null;
   let tagQuant: string | null = null;
+  let tagFamily: string | null = null;
   const reqSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(1500)]) : AbortSignal.timeout(1500);
   try {
     const installed = await models();
@@ -82,6 +122,7 @@ export async function inspectModelCapabilities(modelName: string, force = false,
       tagCapabilities = matched.capabilities ?? [];
       tagParamSize = matched.parameterSize ?? null;
       tagQuant = matched.quantization ?? null;
+      tagFamily = matched.family ?? null;
     }
   } catch {
   }
@@ -93,11 +134,16 @@ export async function inspectModelCapabilities(modelName: string, force = false,
   }
   const mergedCaps = Array.from(new Set([...(shown?.capabilities ?? []), ...tagCapabilities]));
   let contextLength: number | null = null;
+  let architecture: string | null = null;
+  let isMoE = false;
   if (shown?.model_info) {
     for (const [key, value] of Object.entries(shown.model_info)) {
-      if (key.endsWith('.context_length') && typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      if (key === 'general.architecture' && typeof value === 'string' && value.trim()) {
+        architecture = value.trim();
+      } else if (key.endsWith('.context_length') && typeof value === 'number' && Number.isFinite(value) && value > 0) {
         contextLength = Math.floor(value);
-        break;
+      } else if (key.endsWith('.expert_count') && typeof value === 'number' && Number.isFinite(value) && value > 1) {
+        isMoE = true;
       }
     }
   }
@@ -109,10 +155,25 @@ export async function inspectModelCapabilities(modelName: string, force = false,
     contextLength,
     parameterSize: shown?.details?.parameter_size ?? tagParamSize,
     quantization: shown?.details?.quantization_level ?? tagQuant,
-    family: shown?.details?.family ?? null,
+    family: shown?.details?.family ?? tagFamily,
   };
-  capabilityCache.set(modelName, { value: resolved, expiresAt: Date.now() + 60000 });
-  return resolved;
+  const metadata: InspectedShowMetadata = {
+    capabilities: mergedCaps,
+    capabilitiesSource: shown?.capabilities?.length || tagCapabilities.length ? 'ollama_show' : 'unknown',
+    contextLength,
+    architecture: architecture ?? resolved.family,
+    isMoE,
+    parameterSize: resolved.parameterSize,
+    quantization: resolved.quantization,
+    family: resolved.family,
+  };
+  capabilityCache.set(modelName, { value: resolved, metadata, expiresAt: Date.now() + 60000 });
+  return { capabilities: resolved, metadata };
+}
+
+export async function inspectModelCapabilities(modelName: string, force = false, signal?: AbortSignal): Promise<ModelCapabilities> {
+  const { capabilities } = await inspectModelDetails(modelName, force, signal);
+  return capabilities;
 }
 
 export async function embeddings(model: string, input: string[], signal?: AbortSignal) {
@@ -143,13 +204,14 @@ export interface CompletionResult {
 }
 
 export async function complete(settings: Settings, messages: ChatInput[], signal: AbortSignal, emit: (content: string, thinking: string) => void, request: Request = {}): Promise<CompletionResult> {
+  const timeoutMs = request.signalTimeoutMs ?? 180000;
   const response = await fetch(base + '/api/chat', {
     method:'POST',
     headers:{'Content-Type':'application/json'},
     redirect:'error',
-    signal:AbortSignal.any([signal,AbortSignal.timeout(180000)]),
+    signal:AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]),
     body:JSON.stringify({
-      model:settings.model,
+      model:request.model ?? settings.model,
       messages,
       stream:true,
       think:request.thinking ?? settings.thinking,

@@ -149,7 +149,10 @@ export function ActivityBlock({
       {expanded && <div className="activity__body">
       {run.adaptive && <div className="activity__adaptive" aria-label="Адаптивні параметри генерації">
         <div className="activity__adaptive-top">
-          <span className="activity__adaptive-badge">{run.adaptive.mode === 'auto' ? 'Авто' : 'Ручний'}</span>
+          <span className="activity__adaptive-badge">
+            {run.adaptive.mode === 'economy' ? 'Економний' : run.adaptive.mode === 'performance' ? 'Макс. продуктивність' : run.adaptive.mode === 'auto' ? 'Збалансований' : 'Ручний'}
+          </span>
+          {run.modelBinding && <span className="activity__adaptive-badge">{run.modelBinding.modelName}</span>}
           <strong>{profileLabels[run.adaptive.currentProfile]}</strong>
           {run.adaptive.currentStageTitle && <span className="activity__adaptive-stage">· {run.adaptive.currentStageTitle}</span>}
           {run.adaptive.escalations > 0 && <span className="activity__adaptive-badge">Ескалацій: {run.adaptive.escalations}</span>}

@@ -18,7 +18,7 @@ const sections = [
   ['settings', 'Налаштування', Settings2],
 ] as const;
 type View = 'chat' | 'inbox' | typeof sections[number][0];
-type ComposerDraft = { text: string; attachments: string[]; pastedImages: PastedImage[]; capture: Capture };
+type ComposerDraft = { text: string; attachments: string[]; pastedImages: PastedImage[]; capture: Capture; draftModel?: string };
 const emptyDraft: ComposerDraft = { text: '', attachments: [], pastedImages: [], capture: 'off' };
 
 function mergeIncomingMessage(list: Message[], incoming: Message): Message[] {
@@ -67,6 +67,12 @@ export function App() {
   const effectiveSpaceId = view === 'chat' && currentChat?.workspace ? currentChat.workspace : spaceId;
   const space = state?.workspaces.find(item => item.id === effectiveSpaceId);
   const settings = state?.settings;
+  const activeChatModel = currentChat?.model || currentDraft.draftModel || settings?.model || 'Ollama';
+  const modelLocked = Boolean(
+    pending ||
+    activeRun?.status === 'running' ||
+    plans.some(p => ['planning', 'running', 'paused', 'verifying'].includes(p.status)),
+  );
   const unread = state?.chats.filter(item => !item.archived && !item.deleting).reduce((sum, item) => sum + item.unread, 0) ?? 0;
 
   function updateDraft(key: string, updater: (draft: ComposerDraft) => ComposerDraft) {
@@ -194,7 +200,7 @@ export function App() {
   }
   openChatRef.current = openChat;
 
-  async function submitPrompt(submittedText: string, submittedAttachments: string[], submittedImages: PastedImage[], submittedCapture: Capture, existingClientId?: string) {
+  async function submitPrompt(submittedText: string, submittedAttachments: string[], submittedImages: PastedImage[], submittedCapture: Capture, existingClientId?: string, overrideModel?: string) {
     const clientMessageId = existingClientId ?? crypto.randomUUID();
     const imagePayloads = submittedImages.map(image => image.data);
     const optimistic: Message = {
@@ -218,6 +224,9 @@ export function App() {
 
     try {
       const item = chat ?? await api.newChat(space?.id);
+      if (!chat && overrideModel && overrideModel !== item.model && api.chatModel) {
+        setState(await api.chatModel({ chat: item.id, model: overrideModel }));
+      }
       active.current = item.id;
       setChat(item);
       await api.send({
@@ -255,8 +264,9 @@ export function App() {
     const submittedAttachments = currentDraft.attachments;
     const submittedImages = currentDraft.pastedImages;
     const submittedCapture = currentDraft.capture;
+    const submittedModel = currentDraft.draftModel;
     setDrafts(previous => ({ ...previous, [draftKey]: emptyDraft }));
-    void submitPrompt(submittedText, submittedAttachments, submittedImages, submittedCapture);
+    void submitPrompt(submittedText, submittedAttachments, submittedImages, submittedCapture, undefined, submittedModel);
   }
 
   async function pick(folder: boolean, attach = false) {
@@ -365,7 +375,20 @@ export function App() {
         attachments={currentDraft.attachments}
         pastedImages={currentDraft.pastedImages}
         capture={currentDraft.capture}
-        model={settings?.model ?? 'Ollama'}
+        model={activeChatModel}
+        adaptiveMode={settings?.adaptiveMode}
+        models={health?.models}
+        inventory={health?.inventory}
+        compatibilities={health?.compatibilities}
+        profiles={health?.profiles}
+        modelLocked={modelLocked}
+        onChangeModel={nextModel => {
+          if (currentChat && api.chatModel) {
+            void run(async () => setState(await api.chatModel!({ chat: currentChat.id, model: nextModel })));
+          } else {
+            updateDraft(draftKey, draft => ({ ...draft, draftModel: nextModel }));
+          }
+        }}
         onSubmit={send}
         onText={nextText => updateDraft(draftKey, draft => ({ ...draft, text: nextText }))}
         onAttachments={nextAttachments => updateDraft(draftKey, draft => ({ ...draft, attachments: nextAttachments }))}
@@ -467,7 +490,16 @@ export function App() {
         {view === 'skills' && state && <SkillsPage skills={state.skills ?? []} proposals={state.skillProposals ?? []} workspaces={state.workspaces ?? []} run={run} onStateChange={async () => { const latest = await api.state(); setState(latest); }} />}
         {view === 'memory' && state && <MemoryPage run={run} workspace={spaceId} profile={state.profile} />}
         {view === 'autonomy' && state && <Autonomy state={state} modify={values => void modify(values)} />}
-        {view === 'settings' && settings && <Preferences settings={settings} health={health} modify={values => void modify(values)} />}
+        {view === 'settings' && settings && <Preferences
+          settings={settings}
+          health={health}
+          modify={values => void modify(values)}
+          onRefreshHardware={api.refreshHardware ? () => void run(async () => { await api.refreshHardware!(); setHealth(await api.metrics()); }) : undefined}
+          onRefreshModels={api.modelInventory ? () => void run(async () => { await api.modelInventory!(true); setHealth(await api.metrics()); }) : undefined}
+          onCalibrateModel={api.calibrateModel ? (modelName, mode) => void run(async () => { await api.calibrateModel!({ model: modelName, mode }); setHealth(await api.metrics()); }) : undefined}
+          onCancelCalibration={api.cancelCalibration ? () => void run(async () => { await api.cancelCalibration!(); setHealth(await api.metrics()); }) : undefined}
+          onResetDeveloper={api.resetDeveloperSettings ? () => void run(async () => { setState(await api.resetDeveloperSettings!()); }) : undefined}
+        />}
         {view === 'experiment' && state && <Experiment state={state} run={run} changed={value => { setState(value); setSpace(''); setDrafts({}); fresh(true); setView('experiment'); }} />}
         {view === 'log' && <Timeline items={state?.audit ?? []} />}
       </div>}

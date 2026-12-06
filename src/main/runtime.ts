@@ -3,6 +3,7 @@ import {
   accountTaskCall,
   allocateTaskBudget,
   boundModelCall,
+  computeInitialTaskBudget,
   planCallAllowance,
   plannedModelCallLimit,
   shortRunCallAllowance,
@@ -28,12 +29,15 @@ import type {
   ExecutionStopReason,
   FileChange,
   Message,
+  Model,
   ModelCapabilities,
+  ModelExecutionBinding,
   ParameterChangeEvent,
   PlanCheckpoint,
   PlanEvent,
   PlanStage,
   ResolvedCallParams,
+  ResourceDecision,
   Settings,
   StreamEvent,
   SubtaskAdaptiveProposal,
@@ -46,6 +50,12 @@ import {
   resolveAdaptiveParams,
 } from './adaptive-params';
 import type { Store } from './database';
+import type { HardwareService } from './hardware';
+import { estimateInitialProfile, isProfileStale } from './model-calibration';
+import { assessModelCompatibility } from './model-compatibility';
+import { buildCapabilitySnapshot, type ModelInventoryService } from './model-inventory';
+import { IntelligentResourceController } from './resource-controller';
+import { ResourceScheduler } from './resource-scheduler';
 import { inspectRenderedPage, safeUrl } from './browser';
 import type { BrowserSessionManager } from './browser';
 import { analyzeBrowserRequirements, verifyBrowserCompletion } from './browser-verification';
@@ -806,18 +816,30 @@ interface ToolExecutionResult {
   command?: AgentOperation['command'];
 }
 
+export interface RuntimeResourceServices {
+  hardware?: HardwareService;
+  telemetry?: import('./resources').HardwareTelemetryService;
+  inventory?: ModelInventoryService;
+  scheduler?: ResourceScheduler;
+  controller?: IntelligentResourceController;
+  cancelCalibration?: () => void;
+}
+
 export class Runtime {
   next: number | null = null;
   private timer?: ReturnType<typeof setTimeout>;
   private active?: { controller: AbortController; background: boolean; promise: Promise<void>; chat?: string };
   private queue: Promise<void> = Promise.resolve();
   private readonly queuedChats = new Map<string, number>();
+  private readonly modelLockSet = new Set<string>();
   private readonly cleanup = new Set<Promise<void>>();
   private epoch = 0;
   private closed = false;
   private pendingTrigger = 'Плановий інтервал';
   private activePlanControl: { planId: string; plan: ExecutionPlan; pauseRequested: boolean; deadline: number } | null = null;
   private approveDanger: (title: string, label: string, detail: string) => Promise<boolean>;
+  private readonly resourceController: IntelligentResourceController;
+  readonly scheduler: ResourceScheduler;
 
   constructor(
     private db: Store,
@@ -831,8 +853,11 @@ export class Runtime {
     private emitPlan: (event: PlanEvent) => void = () => undefined,
     private skillsEngine?: SkillEngine,
     private browserSessions?: BrowserSessionManager,
+    private resourceServices: RuntimeResourceServices = {},
   ) {
     this.approveDanger = approveDanger ?? (async (_title, label, detail) => this.approveWrite(label, detail));
+    this.resourceController = resourceServices.controller ?? new IntelligentResourceController();
+    this.scheduler = resourceServices.scheduler ?? new ResourceScheduler();
   }
 
   get busy() { return Boolean(this.active); }
@@ -842,7 +867,115 @@ export class Runtime {
     this.active?.controller.abort();
   }
 
-  activeChat(chat: string) { return this.active?.chat === chat || this.queuedChats.has(chat); }
+  activeChat(chat: string) { return this.active?.chat === chat || this.queuedChats.has(chat) || this.modelLockSet.has(chat); }
+
+  isChatModelLocked(chatId: string): boolean {
+    if (this.modelLockSet.has(chatId) || this.activeChat(chatId)) return true;
+    if (this.db.list('runs').some(run => run.chatId === chatId && run.status === 'running')) return true;
+    return this.db.list('plans').some(
+      plan => plan.chatId === chatId && ['planning', 'running', 'paused', 'verifying'].includes(plan.status),
+    );
+  }
+
+  setChatModel(chatId: string, modelName: string): Chat {
+    const chat = this.db.assertChatOpen(chatId);
+    if (this.isChatModelLocked(chatId)) {
+      throw new Error('Неможливо змінити модель під час активного виконання або незавершеного плану.');
+    }
+    const updated: Chat = { ...chat, model: modelName, modelSelectedAt: Date.now() };
+    this.db.put('chats', updated);
+    this.db.log('chat.model.changed', { chatId, model: modelName });
+    this.changed();
+    return updated;
+  }
+
+  private resolveTargetModelName(chat: Chat, settings: Settings): string {
+    return chat.model?.trim() || settings.model;
+  }
+
+  private createBinding(chatId: string, installed: Model, capabilities: ModelCapabilities | null, runId?: string, planId?: string): ModelExecutionBinding {
+    const rawCaps = capabilities?.capabilities.length ? capabilities.capabilities : (installed.capabilities ?? []);
+    const source: 'ollama_show' | 'unknown' = rawCaps.length > 0 ? 'ollama_show' : 'unknown';
+    return {
+      modelName: installed.name,
+      modelDigest: installed.digest || null,
+      chatId,
+      runId,
+      planId,
+      selectedAt: Date.now(),
+      capabilitySnapshot: buildCapabilitySnapshot(rawCaps, source),
+    };
+  }
+
+  private async evaluateManagedResources(input: {
+    settings: Settings;
+    modelName: string;
+    installed: Model;
+    capabilities: ModelCapabilities | null;
+    profile: Parameters<IntelligentResourceController['decide']>[0]['taskProfile'];
+    resources: ResourceSnapshot | null;
+    estimatedPromptTokens?: number;
+    previousParams?: ResolvedCallParams | null;
+    isBackground?: boolean;
+    skillsHint?: string[];
+    reason?: string;
+    signal?: AbortSignal;
+  }): Promise<{ params: ResolvedCallParams; decision: ResourceDecision; keepAliveSeconds: number }> {
+    const hardware = this.resourceServices.hardware
+      ? this.resourceServices.hardware.current() ?? this.db.latestHardwareProfile() ?? null
+      : this.db.latestHardwareProfile() ?? null;
+    if (this.resourceServices.hardware && !this.resourceServices.hardware.current()) {
+      void this.resourceServices.hardware.detect().then(hw => this.db.saveHardwareProfile(hw)).catch(() => undefined);
+    }
+    const telemetry = this.resourceServices.telemetry?.latest() ?? null;
+    const rawCaps = input.capabilities?.capabilities.length ? input.capabilities.capabilities : (input.installed.capabilities ?? []);
+    const invItem = {
+      name: input.installed.name,
+      digest: input.installed.digest,
+      sizeBytes: input.installed.sizeBytes ?? null,
+      parameterSize: input.capabilities?.parameterSize ?? input.installed.parameterSize ?? null,
+      quantization: input.capabilities?.quantization ?? input.installed.quantization ?? null,
+      family: input.capabilities?.family ?? input.installed.family ?? null,
+      architecture: input.capabilities?.family ?? input.installed.family ?? null,
+      isMoE: false,
+      maxContextLength: input.capabilities?.contextLength ?? input.installed.contextLength ?? null,
+      capabilities: buildCapabilitySnapshot(rawCaps, rawCaps.length ? 'ollama_show' : 'unknown'),
+      chatEligible: input.installed.chatEligible ?? true,
+      loaded: Boolean(telemetry?.activeModels.some(m => m.name === input.installed.name)),
+      loadedVramBytes: null,
+      loadedContextLength: null,
+      inspectedAt: Date.now(),
+    };
+    const compatibility = hardware
+      ? assessModelCompatibility(invItem, hardware, { allowCpuOffload: input.settings.allowCpuOffload, vramBudgetMb: input.settings.vramBudgetMb })
+      : null;
+    let perfProfile = hardware
+      ? this.db.modelProfile(input.installed.name, input.installed.digest, hardware.fingerprint) ?? null
+      : null;
+    if (perfProfile && hardware && isProfileStale(perfProfile, input.installed.digest, hardware.fingerprint)) {
+      perfProfile = { ...perfProfile, state: 'stale' };
+    }
+    if (!perfProfile && hardware && compatibility) {
+      perfProfile = estimateInitialProfile(invItem, hardware, compatibility, input.settings.keepModelWarm);
+    }
+    return this.resourceController.decide({
+      settings: input.settings,
+      modelName: input.modelName,
+      taskProfile: input.profile,
+      capabilities: input.capabilities,
+      inventoryItem: invItem,
+      compatibility,
+      performanceProfile: perfProfile,
+      hardware,
+      telemetry,
+      resources: input.resources,
+      estimatedPromptTokens: input.estimatedPromptTokens,
+      previousParams: input.previousParams,
+      isBackground: input.isBackground,
+      skillsHint: input.skillsHint,
+      reason: input.reason,
+    });
+  }
 
   async cleanChat(chat: string, work: () => Promise<void>) {
     const active = this.active;
@@ -961,9 +1094,19 @@ export class Runtime {
     return task;
   }
 
-  chat(workspace = '', title = 'Новий чат', autonomous = false, temporary = false): Chat {
+  chat(workspace = '', title = 'Новий чат', autonomous = false, temporary = false, explicitModel?: string): Chat {
     const now = Date.now();
-    return this.db.put('chats', { id: randomUUID(), workspace, title, autonomous: Number(autonomous), unread: Number(autonomous), created: now, autonomousAt: autonomous ? now : undefined, ...(temporary ? { temporary, retention: 'manual', memoryPolicy: 'isolated' } : {}) });
+    return this.db.put('chats', {
+      id: randomUUID(),
+      workspace,
+      title,
+      autonomous: Number(autonomous),
+      unread: Number(autonomous),
+      created: now,
+      autonomousAt: autonomous ? now : undefined,
+      ...(explicitModel ? { model: explicitModel, modelSelectedAt: now } : {}),
+      ...(temporary ? { temporary, retention: 'manual', memoryPolicy: 'isolated' } : {}),
+    });
   }
 
   private messageHistory(chat:string) {
@@ -1125,13 +1268,23 @@ export class Runtime {
     const profile = this.db.profile;
     const at = this.epoch;
     if (this.active?.background) this.active.controller.abort();
+    this.resourceServices.cancelCalibration?.();
+    this.modelLockSet.add(chatId);
     return this.enqueue(chatId, async () => {
-      if (at !== this.epoch) return;
-      await this.active?.promise.catch(() => undefined);
-      while (this.cleanup.size) await Promise.allSettled(this.cleanup);
-      if (at !== this.epoch) return;
-      if (profile !== this.db.profile || !this.db.list('chats').some(chat => chat.id === chatId && !chat.deleting && !chat.archived)) return;
-      await this.run(false, signal => this.resumeQueuedPlan(planId, signal), chatId);
+      try {
+        if (at !== this.epoch) return;
+        await this.active?.promise.catch(() => undefined);
+        while (this.cleanup.size) await Promise.allSettled(this.cleanup);
+        if (at !== this.epoch) return;
+        if (profile !== this.db.profile || !this.db.list('chats').some(chat => chat.id === chatId && !chat.deleting && !chat.archived)) return;
+        await this.scheduler.schedule({
+          kind: 'plan_resume',
+          label: 'plan:' + planId,
+          run: () => this.run(false, signal => this.resumeQueuedPlan(planId, signal), chatId),
+        });
+      } finally {
+        this.modelLockSet.delete(chatId);
+      }
     });
   }
 
@@ -1195,6 +1348,7 @@ export class Runtime {
   send(chatId: string, text: string, images: string[], options: { retry?: boolean; page?: string; remember?: string; clientMessageId?: string; forcePlan?: boolean } = {}) {
     const at = this.epoch;
     if (this.active?.background) this.active.controller.abort();
+    this.resourceServices.cancelCalibration?.();
     const chat = this.db.assertChatOpen(chatId);
     const profile = this.db.profile;
     let userMessageId = '';
@@ -1222,18 +1376,27 @@ export class Runtime {
       this.stream({ chat: chatId, message: { ...userMessage,images:images.length ? images : undefined } });
       this.changed();
     }
+    this.modelLockSet.add(chatId);
     return this.enqueue(chatId, async () => {
-      if (at !== this.epoch) return;
-      await this.active?.promise.catch(() => undefined);
-      while (this.cleanup.size) await Promise.allSettled(this.cleanup);
-      if (at !== this.epoch) return;
-      if (profile !== this.db.profile || !this.db.list('chats').some(chat => chat.id === chatId && !chat.deleting && !chat.archived)) return;
-      await this.run(false, async signal => {
-        const continuation = !options.forcePlan && !options.page && !images.length &&
-          /^(?:продовжуй|продовжити|далі|завершуй|continue|resume)[.!?…]*$/iu.test(text.trim());
-        if (continuation && await this.continueFromMessage(chatId, signal)) return;
-        await this.generate(chatId, text, { ...options, userMessageId }, signal);
-      }, chatId);
+      try {
+        if (at !== this.epoch) return;
+        await this.active?.promise.catch(() => undefined);
+        while (this.cleanup.size) await Promise.allSettled(this.cleanup);
+        if (at !== this.epoch) return;
+        if (profile !== this.db.profile || !this.db.list('chats').some(chat => chat.id === chatId && !chat.deleting && !chat.archived)) return;
+        await this.scheduler.schedule({
+          kind: 'interactive_chat',
+          label: 'chat:' + chatId,
+          run: () => this.run(false, async signal => {
+            const continuation = !options.forcePlan && !options.page && !images.length &&
+              /^(?:продовжуй|продовжити|далі|завершуй|continue|resume)[.!?…]*$/iu.test(text.trim());
+            if (continuation && await this.continueFromMessage(chatId, signal)) return;
+            await this.generate(chatId, text, { ...options, userMessageId }, signal);
+          }, chatId),
+        });
+      } finally {
+        this.modelLockSet.delete(chatId);
+      }
     });
   }
 
@@ -1316,10 +1479,11 @@ export class Runtime {
 
     try {
       const analyzeOp = addOperation('agent_analyze', 'Аналізує завдання та контекст', space ? space.name : undefined);
-      const installed = (await models()).find(item => item.name === settings.model || item.name === settings.model + ':latest');
+      const targetModelName = this.resolveTargetModelName(chat, settings);
+      const installed = (await models()).find(item => item.name === targetModelName || item.name === targetModelName + ':latest');
       if (!installed) {
-        finishOperation(analyzeOp, 'failed', { error: 'Локальну модель Ollama не знайдено.' });
-        throw new Error('Оберіть встановлену локальну модель Ollama.');
+        finishOperation(analyzeOp, 'failed', { error: `Локальну модель Ollama «${targetModelName}» не знайдено.` });
+        throw new Error(`Оберіть встановлену локальну модель Ollama (${targetModelName} недоступна).`);
       }
       const memory = readsMemory(this.db.item('chats', chatId)) ? await retrieve(this.db, text, chat.workspace, signal) : [];
       agentRun.dependencies = combineSources(this.db, history.map(message => message.dependencies), [], memory.map(item => item.id));
@@ -1330,6 +1494,8 @@ export class Runtime {
         inspectResourceSnapshot(signal).catch(() => null),
       ]);
       signal.throwIfAborted();
+      const modelBinding = this.createBinding(chatId, installed, capabilities, runId);
+      agentRun.modelBinding = modelBinding;
       const knownCapabilities = capabilities?.capabilities.length ? capabilities.capabilities : installed.capabilities;
       const acceptsImages = !knownCapabilities?.length || knownCapabilities.includes('vision');
       const latestImageMessage = history.findLast(message => message.role === 'user' && (message.images?.length || message.attachments?.length));
@@ -1354,14 +1520,21 @@ export class Runtime {
         hasWorkspace: Boolean(space),
         fileCount: currentImageCount,
       });
-      let activeParams = resolveAdaptiveParams({
+      const initialManaged = await this.evaluateManagedResources({
         settings,
-        profile: initialProfile,
+        modelName: installed.name,
+        installed,
         capabilities,
+        profile: initialProfile,
         resources: initialResources,
         skillsHint: preliminarySelection?.activated.map(s => s.slug),
         reason: 'Початковий підбір під запит',
+        signal,
       });
+      let activeParams = initialManaged.params;
+      let activeKeepAliveSeconds = initialManaged.keepAliveSeconds;
+      agentRun.resourceDecision = initialManaged.decision;
+      this.db.log('resource.decision', { chat: chatId, runId, decision: initialManaged.decision });
       const compactMode = activeParams.contextWindow <= 4096;
       const requestsCommit = Boolean(space && gitCommitIssue(executionText, []));
       const getOffer = (workspace?: Workspace, compact = false) => {
@@ -1529,18 +1702,24 @@ export class Runtime {
         }
 
         const initialPromptEst = estimateTokens(messages.map(m => m.content).join('\n')) + (offer ? estimateTokens(JSON.stringify(offer)) : 0);
-        const refinedParams = resolveAdaptiveParams({
+        const refinedManaged = await this.evaluateManagedResources({
           settings,
-          profile: activeParams.profile,
+          modelName: installed.name,
+          installed,
           capabilities,
+          profile: activeParams.profile,
           resources: initialResources,
           estimatedPromptTokens: initialPromptEst,
           previousParams: activeParams,
           skillsHint: agentRun.activatedSkills?.map(s => s.slug),
+          signal,
         });
+        const refinedParams = refinedManaged.params;
         if (refinedParams.contextWindow !== activeParams.contextWindow || refinedParams.reason !== activeParams.reason) {
           recordAdaptiveEvent(agentRun.adaptive, activeParams, refinedParams, 0);
           activeParams = refinedParams;
+          activeKeepAliveSeconds = refinedManaged.keepAliveSeconds;
+          agentRun.resourceDecision = refinedManaged.decision;
           chatBudget.reconfigure(activeParams.contextWindow, activeParams.maxOutputTokens, activeParams.thinking);
           agentRun.adaptive.currentParams = activeParams;
           persistRun();
@@ -1590,7 +1769,13 @@ export class Runtime {
           modelCalls++;
           agentRun.modelCalls = modelCalls;
           try {
-            const result = await complete(settings, budget.messages, chatSignal, emit, { ...request, context: budget.context, tokens: budget.tokens });
+            const result = await complete(settings, budget.messages, chatSignal, emit, {
+              ...request,
+              model: modelBinding.modelName,
+              keepAlive: request.keepAlive ?? activeKeepAliveSeconds,
+              context: budget.context,
+              tokens: budget.tokens,
+            });
             chatTokens += (result.promptTokens || budget.estimate) + result.tokens;
             return result;
           } catch (error) {
@@ -2156,12 +2341,30 @@ export class Runtime {
 
     try {
       const resumeOp = addOperation('plan_resume', 'Відновлює довготривалий план', space.name);
-      const installed = (await models()).find(item => item.name === settings.model || item.name === settings.model + ':latest');
+      const lockedModelName = plan.modelBinding?.modelName || this.resolveTargetModelName(chat, settings);
+      const installed = (await models()).find(item => item.name === lockedModelName || item.name === lockedModelName + ':latest');
       if (!installed) {
-        finishOperation(resumeOp, 'failed', { error: 'Локальну модель Ollama не знайдено.' });
-        throw new Error('Оберіть встановлену локальну модель Ollama.');
+        const missingMsg = `Обрана модель (${lockedModelName}) недоступна в Ollama. Автоматична заміна вимкнена для збереження цілісності плану.`;
+        plan.status = 'paused';
+        plan.stopReason = 'dependency_unavailable';
+        plan.error = missingMsg;
+        this.emitPlanUpdate(plan);
+        finishOperation(resumeOp, 'failed', { error: missingMsg });
+        throw new Error(missingMsg);
+      }
+      if (plan.modelBinding?.modelDigest && installed.digest && plan.modelBinding.modelDigest !== installed.digest) {
+        const digestMsg = `Версія (digest) моделі «${lockedModelName}» змінилася після призупинення плану. Виконання призупинено, щоб уникнути прихованої підміни моделі.`;
+        plan.status = 'paused';
+        plan.stopReason = 'dependency_unavailable';
+        plan.error = digestMsg;
+        this.emitPlanUpdate(plan);
+        finishOperation(resumeOp, 'failed', { error: digestMsg });
+        throw new Error(digestMsg);
       }
       const capabilities = await inspectModelCapabilities(installed.name,false,signal).catch(() => null);
+      const binding = plan.modelBinding ?? this.createBinding(plan.chatId, installed, capabilities, runId, plan.id);
+      plan.modelBinding = { ...binding, planId: plan.id };
+      agentRun.modelBinding = { ...binding, runId, planId: plan.id };
       const supportsTools = capabilities ? capabilities.toolsSupported : Boolean(installed.capabilities?.includes('tools'));
       if (!supportsTools || !hasActionableWorkspaceTools(space)) {
         finishOperation(resumeOp, 'failed', { error: 'Недостатньо дозволів або інструментів моделі для відновлення.' });
@@ -2344,7 +2547,7 @@ export class Runtime {
     signal: AbortSignal,
     request: NonNullable<Parameters<typeof complete>[4]> & { context: number; tokens: number; thinking: boolean },
     phase: 'planning' | 'stage' | 'verification',
-    options: { needsLlmVerification?: boolean; remainingMandatoryCount?: number; compactFallback?: () => ChatInput[] } = {},
+    options: { needsLlmVerification?: boolean; remainingMandatoryCount?: number; noProgress?: boolean; compactFallback?: () => ChatInput[] } = {},
   ) {
     const budget = planCallAllowance(plan, budgetManager, messages, request.tools, request, settings, phase, options);
     signal.throwIfAborted();
@@ -2355,7 +2558,12 @@ export class Runtime {
     this.emitPlanUpdate(plan);
     let result: Awaited<ReturnType<typeof complete>>;
     try {
-      result = await complete(settings, budget.messages, signal, () => undefined, { ...request, context: budget.context, tokens: budget.tokens });
+      result = await complete(settings, budget.messages, signal, () => undefined, {
+        ...request,
+        model: request.model ?? plan.modelBinding?.modelName ?? settings.model,
+        context: budget.context,
+        tokens: budget.tokens,
+      });
     } catch (error) {
       accountTaskCall(plan, budget.estimate, budget.context, undefined, 0, budget.context);
       delete plan.metrics.pendingCall;
@@ -2430,6 +2638,8 @@ export class Runtime {
       irreversibleActions: [],
       adaptiveChanges: [...agentRun.adaptive.changes],
       adaptiveSummary: agentRun.adaptive,
+      modelBinding: agentRun.modelBinding,
+      resourceDecision: agentRun.resourceDecision,
       metrics: {
         startedAt: now,
         elapsedMs: 0,
@@ -2455,6 +2665,9 @@ export class Runtime {
     };
 
     plan.dependencies = agentRun.dependencies;
+    if (plan.modelBinding) {
+      plan.modelBinding = { ...plan.modelBinding, planId: plan.id };
+    }
     const legacyImages = input.imageMessage?.images;
     if (!plan.imageAttachments?.length && legacyImages?.length) {
       plan.imageAttachments = this.db.transaction(() => this.db.attachImages(chatId,legacyImages));
@@ -2525,6 +2738,17 @@ export class Runtime {
       });
       plan.criteria = mergeCriteria(plan.criteria ?? [], extractedCriteria);
       plan.budgets.maxModelCalls = plannedModelCallLimit(plan.stages.length, settings.maxIterations);
+      if (plan.budgets.mode === 'adaptive') {
+        plan.budgets.allocatedTokens = computeInitialTaskBudget({
+          mode: plan.budgets.mode,
+          hardLimit: plan.budgets.maxTaskTokens,
+          configuredInitial: settings.taskInitialTokens,
+          stageCount: plan.stages.length,
+          mandatoryCriteriaCount: plan.criteria.filter(c => c.mandatory).length,
+          estimatedCallCost: plannerParams.contextWindow + plannerParams.maxOutputTokens,
+          performanceMode: settings.adaptiveMode,
+        });
+      }
       plan.currentStageId = plan.stages[0]?.id;
       plan.status = 'running';
       plan.checkpoints.push(
@@ -3216,6 +3440,7 @@ export class Runtime {
           const preparedMessages = budgetManager.trimMessagesToBudget(stageMessages, toolsForCall);
           const preCallEval = evaluatePlanCriteria();
           const { result, estimate: estPrompt } = await this.completePlanCall(plan, settings, budgetManager, preparedMessages, signal, {
+            model: modelName,
             tools: toolsForCall,
             thinking: stageParams.thinking,
             context: stageParams.contextWindow,
@@ -3224,6 +3449,7 @@ export class Runtime {
           }, 'stage', {
             needsLlmVerification: preCallEval.hasLlmOnlyUnverified || !plan.criteria?.length,
             remainingMandatoryCount: preCallEval.unmetMandatory.length,
+            noProgress: progress.idleRounds >= 2,
             compactFallback: () => {
               const cp = createCheckpoint(currentSpace, plan, stage.id, 'context_budget', 'Продовжити етап: ' + stage.title, stage.errors);
               const compactEval = evaluatePlanCriteria();
@@ -3883,6 +4109,7 @@ export class Runtime {
     verifyMessages[1].images = this.planImages(plan);
 
     const { result: res, estimate: estPrompt } = await this.completePlanCall(plan, settings, budgetManager, budgetManager.trimMessagesToBudget(verifyMessages), signal, {
+      model: modelName,
       format: finalVerificationJsonSchema,
       thinking: false,
       context: verifyParams.contextWindow,
@@ -4422,9 +4649,10 @@ export class Runtime {
     const resource = localResources();
     const isQuiet = quiet(new Date().getHours(), config.quietStart, config.quietEnd);
     const overloaded = (resource.cpu ?? 0) > 85 || resource.ramTotal - resource.ram < 2 * 1024 ** 3;
-    if (this.active || isQuiet || overloaded) {
+    const higherPriorityQueued = this.scheduler.hasHigherPriorityDemand('background_autonomy');
+    if (this.active || higherPriorityQueued || isQuiet || overloaded) {
       const nextAt = Date.now() + config.interval * 60000;
-      const skipReason = this.active
+      const skipReason = this.active || higherPriorityQueued
         ? 'Триває активна операція в основному потоці'
         : isQuiet
           ? 'Активні тихі години (' + config.quietStart + ':00–' + config.quietEnd + ':00)'

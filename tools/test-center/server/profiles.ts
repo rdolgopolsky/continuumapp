@@ -22,7 +22,7 @@ export function buildBuiltInProfiles(registry: TestRegistrySnapshot): ProfileDef
 
   const quickCheck = select((item) => item.kind === 'typecheck' || (item.testType === 'unit' && item.dependencies.length === 0));
   const browserVision = select(inCategories('browser', 'vision', 'browser-vision'));
-  const agentRuntime = select(inCategories('agent-execution', 'long-horizon', 'execution-continuity', 'context-budget', 'adaptive-parameters', 'adaptive-task-budget', 'skills-engine', 'autonomy', 'memory', 'git'));
+  const agentRuntime = select(inCategories('agent-execution', 'long-horizon', 'execution-continuity', 'context-budget', 'adaptive-parameters', 'adaptive-task-budget', 'resource-management', 'hardware-calibration', 'model-selection', 'skills-engine', 'autonomy', 'memory', 'git'));
   const architecture = select(inCategories('typescript', 'production-build', 'unit-tests', 'integration-tests', 'workspace-terminal'));
   const security = select(inCategories('security'));
   const fullRegression = select((item) => !practical(item));
@@ -119,6 +119,7 @@ export function buildRegistryProfiles(rootDir: string, registry: TestRegistrySna
   const profiles = buildBuiltInProfiles(registry);
   for (const [id, relativePath] of [
     ['continuum-focused', 'tools/test-center/focused-tests.json'],
+    ['calibration-live', 'tools/test-center/calibration-live-tests.json'],
     ['recommended', recommendationPath],
   ]) {
     const path = join(rootDir, relativePath);

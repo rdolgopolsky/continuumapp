@@ -1,18 +1,24 @@
-import { chatMemoryPolicies, chatRetentions, planTokenLimitSchema } from '../contracts';
+import { chatMemoryPolicies, chatRetentions, modelName, planTokenLimitSchema } from '../contracts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, lstatSync } from 'node:fs';
 import { join, extname, isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { memoryKinds, modes, settingsSchema, skillActivationModes, skillOrigins, skillScopes, skillTrustLevels, taskGrantSchema, workspacePermissionsSchema } from '../contracts';
-import type { ChatDelete, ActivityEvent, CycleReport, PlanEvent, State, StreamEvent, WorkspacePermissions } from '../contracts';
+import type { ChatDelete, ActivityEvent, CycleReport, ModelCompatibility, ModelInventoryItem, ModelPerformanceProfile, PlanEvent, State, StreamEvent, WorkspacePermissions } from '../contracts';
 import { BrowserSessionManager, safeUrl } from './browser';
 import { browserState } from './browser-state';
 import { ChatLifecycle } from './chat-lifecycle';
 import { usableMemory, writesMemory } from './chat-privacy';
 import { Store } from './database';
+import { HardwareService } from './hardware';
 import { addMemory, retrieve } from './memory';
-import { metrics } from './resources';
+import { estimateInitialProfile, isProfileStale, ModelCalibrationService } from './model-calibration';
+import { assessModelCompatibility } from './model-compatibility';
+import { ModelInventoryService } from './model-inventory';
+import { IntelligentResourceController } from './resource-controller';
+import { ResourceScheduler } from './resource-scheduler';
+import { HardwareTelemetryService, metrics } from './resources';
 import { Runtime } from './runtime';
 import { SkillEngine } from './skills/skill-engine';
 import { command, execute, ProcessManager } from './terminal';
@@ -99,14 +105,28 @@ export function createCore(host:Host) {
   }
   const skillsEngine = new SkillEngine(directory,store);
   skillsEngine.ensureBuiltinSeeded();
+  const hardwareService = new HardwareService();
+  const telemetryService = new HardwareTelemetryService();
+  const inventoryService = new ModelInventoryService();
+  const resourceScheduler = new ResourceScheduler();
+  const resourceController = new IntelligentResourceController();
+  let calibrationProgress: { modelName: string; step: string; progress: number } | null = null;
+  let changed = () => undefined;
+  const calibrationService = new ModelCalibrationService({
+    readTelemetry: (force, signal) => telemetryService.collect({ force, active: true, hardware: hardwareService.current(), signal }),
+    onProgress: evt => {
+      calibrationProgress = evt;
+      changed();
+    },
+  });
   const selectedAttachments = new Set<string>();
   let foreground = new AbortController();
   let closed = false;
-  const processManager = new ProcessManager(changed);
+  const processManager = new ProcessManager(() => changed());
   const runtime = new Runtime(
     store,
     event => host.publish('stream-event',event),
-    changed,
+    () => changed(),
     host.notify,
     async (path,text) => {
       return host.confirm('Запит агента на запис',path,text.length > 4000 ? text.slice(0,4000)+'\n… ('+text.length+' символів)' : text);
@@ -117,6 +137,14 @@ export function createCore(host:Host) {
     event => host.publish('plan-event',event),
     skillsEngine,
     browser,
+    {
+      hardware: hardwareService,
+      telemetry: telemetryService,
+      inventory: inventoryService,
+      scheduler: resourceScheduler,
+      controller: resourceController,
+      cancelCalibration: () => calibrationService.cancel(),
+    },
   );
 
   function profileProcesses() {
@@ -144,10 +172,10 @@ export function createCore(host:Host) {
   }
 
 
-  function changed() {
+  changed = () => {
     if (closed) return;
     host.publish('state-event',state());
-  }
+  };
 
   const methods = new Map<string,(input:unknown)=>unknown>();
   function bind<Schema extends z.ZodType, Result>(name:string,schema:Schema,handler:(data:z.output<Schema>)=>Result) {
@@ -157,6 +185,7 @@ export function createCore(host:Host) {
   function stop() {
     foreground.abort();
     foreground = new AbortController();
+    calibrationService.cancel();
     runtime.cancel();
     processManager.stopAll();
   }
@@ -208,8 +237,144 @@ export function createCore(host:Host) {
     }
   }
 
+  function evaluateInventoryBundle(
+    items: ModelInventoryItem[],
+    hardware: Awaited<ReturnType<HardwareService['detect']>>,
+  ): {
+    items: ModelInventoryItem[];
+    compatibilities: Record<string, ModelCompatibility>;
+    profiles: Record<string, ModelPerformanceProfile>;
+  } {
+    const currentSettings = store.settings();
+    const compatibilities: Record<string, ModelCompatibility> = {};
+    const profiles: Record<string, ModelPerformanceProfile> = {};
+    for (const item of items) {
+      const comp = assessModelCompatibility(item, hardware, {
+        allowCpuOffload: currentSettings.allowCpuOffload,
+        vramBudgetMb: currentSettings.vramBudgetMb,
+      });
+      compatibilities[item.name] = comp;
+      let stored = store.modelProfile(item.name, item.digest, hardware.fingerprint);
+      if (stored && isProfileStale(stored, item.digest, hardware.fingerprint)) {
+        stored = { ...stored, state: 'stale' };
+      }
+      if (!stored || (stored.state === 'estimated' && (stored.modelDigest !== item.digest || stored.hardwareFingerprint !== hardware.fingerprint))) {
+        stored = estimateInitialProfile(item, hardware, comp, currentSettings.keepModelWarm);
+      }
+      profiles[item.name] = stored;
+    }
+    return { items, compatibilities, profiles };
+  }
+
   bind('state',noArg,state);
-  bind('metrics',noArg,metrics);
+  bind('metrics',noArg,async () => {
+    const baseMetrics = await metrics();
+    const hw = await hardwareService.detect().catch(() => store.latestHardwareProfile() ?? null);
+    if (hw) store.saveHardwareProfile(hw);
+    const tel = await telemetryService.collect({ force: false, active: runtime.busy, hardware: hw }).catch(() => null);
+    let inventory: ModelInventoryItem[] = [];
+    let compatibilities: Record<string, ModelCompatibility> | undefined;
+    let profiles: Record<string, ModelPerformanceProfile> | undefined;
+    if (hw && baseMetrics.online) {
+      inventory = await inventoryService.inspect({ telemetry: tel }).catch(() => []);
+      if (inventory.length) {
+        const bundle = evaluateInventoryBundle(inventory, hw);
+        compatibilities = bundle.compatibilities;
+        profiles = bundle.profiles;
+      }
+    }
+    return {
+      ...baseMetrics,
+      ...(hw ? { hardware: hw } : {}),
+      ...(tel ? { telemetry: tel } : {}),
+      ...(inventory.length ? { inventory, compatibilities, profiles } : {}),
+      calibrationActive: calibrationProgress,
+      scheduler: resourceScheduler.snapshot(),
+    };
+  });
+  bind('hardware',noArg,async () => {
+    const hw = await hardwareService.detect();
+    store.saveHardwareProfile(hw);
+    return hw;
+  });
+  bind('refresh-hardware',noArg,async () => {
+    const hw = await hardwareService.detect({ force: true });
+    store.saveHardwareProfile(hw);
+    changed();
+    return hw;
+  });
+  bind('model-inventory',z.boolean().optional(),async refresh => {
+    const hw = await hardwareService.detect({ force: Boolean(refresh) });
+    store.saveHardwareProfile(hw);
+    const tel = await telemetryService.collect({ force: Boolean(refresh), active: runtime.busy, hardware: hw }).catch(() => null);
+    const items = await inventoryService.inspect({ force: Boolean(refresh), telemetry: tel });
+    return evaluateInventoryBundle(items, hw);
+  });
+  bind('chat-model',z.strictObject({chat:id,model:modelName}),input => {
+    operationalChat(input.chat);
+    runtime.setChatModel(input.chat, input.model);
+    return state();
+  });
+  bind('calibrate-model',z.strictObject({model:modelName,mode:z.enum(['quick','standard']).optional()}),async input => {
+    const hw = await hardwareService.detect();
+    store.saveHardwareProfile(hw);
+    const items = await inventoryService.inspect({ force: true });
+    const target = items.find(item => item.name === input.model || item.name === input.model + ':latest');
+    if (!target) throw new Error('Обрану модель не знайдено в Ollama.');
+    const currentSettings = store.settings();
+    const comp = assessModelCompatibility(target, hw, {
+      allowCpuOffload: currentSettings.allowCpuOffload,
+      vramBudgetMb: currentSettings.vramBudgetMb,
+    });
+    const profileResult = await resourceScheduler.schedule({
+      kind: 'calibration',
+      label: 'calibrate:' + target.name,
+      cancelPreemptible: () => calibrationService.cancel(),
+      run: () => calibrationService.calibrate({
+        model: target,
+        hardware: hw,
+        compatibility: comp,
+        settings: currentSettings,
+        mode: input.mode ?? 'quick',
+      }),
+    });
+    store.saveModelProfile(profileResult);
+    store.log('model.calibrated', { model: target.name, state: profileResult.state, maxVerifiedContext: profileResult.maxVerifiedContext, warmTokensPerSec: profileResult.warmTokensPerSec });
+    changed();
+    return profileResult;
+  });
+  bind('cancel-calibration',noArg,() => calibrationService.cancel());
+  bind('reset-developer-settings',noArg,() => {
+    const cur = store.settings();
+    const defaults = settingsSchema.parse({});
+    const reset = settingsSchema.parse({
+      ...cur,
+      adaptiveMode: 'auto',
+      developerMode: false,
+      context: defaults.context,
+      tokens: defaults.tokens,
+      temperature: defaults.temperature,
+      keepAlive: defaults.keepAlive,
+      thinking: defaults.thinking,
+      thinkingMode: defaults.thinkingMode,
+      minContext: defaults.minContext,
+      maxContext: defaults.maxContext,
+      maxOutputPerCall: defaults.maxOutputPerCall,
+      minTemperature: defaults.minTemperature,
+      maxTemperature: defaults.maxTemperature,
+      vramBudgetMb: defaults.vramBudgetMb,
+      maxIterations: defaults.maxIterations,
+      maxToolCalls: defaults.maxToolCalls,
+      maxStageRetries: defaults.maxStageRetries,
+      backgroundMaxContext: defaults.backgroundMaxContext,
+      backgroundMaxCallsPerCycle: defaults.backgroundMaxCallsPerCycle,
+      settingsSchemaVersion: 2,
+    });
+    store.settings(reset);
+    store.log('settings.developer.reset', {});
+    changed();
+    return state();
+  });
   bind('settings',settingsSchema,value => {
     const old = store.settings();
     if (value.autoStart !== (host.getAutoStart?.() ?? old.autoStart)) {
@@ -225,13 +390,13 @@ export function createCore(host:Host) {
   });
   bind('new-chat',id.or(z.literal('')).optional(),workspace => {
     if (workspace) store.item('workspaces',workspace);
-    const chat = runtime.chat(workspace);
+    const chat = runtime.chat(workspace, 'Новий чат', false, false, store.settings().model);
     changed();
     return chat;
   });
   bind('new-temporary-chat',id.or(z.literal('')).optional(),workspace => {
     if (workspace) store.item('workspaces', workspace);
-    const chat = runtime.chat(workspace, undefined, false, true);
+    const chat = runtime.chat(workspace, 'Новий чат', false, true, store.settings().model);
     changed();
     return chat;
   });
@@ -694,6 +859,7 @@ export function createCore(host:Host) {
     settings:() => store.settings(),
     start() {
       store.log('app.start',{platform:process.platform,host:host.directPaths ? 'web' : 'desktop'});
+      void hardwareService.detect().then(hw => store.saveHardwareProfile(hw)).catch(() => undefined);
       runtime.reconcileInterruptedPlans();
       sweep();
       sweepTimer = setInterval(sweep, 5000).unref();
@@ -703,6 +869,7 @@ export function createCore(host:Host) {
     async close() {
       closed = true;
       clearInterval(sweepTimer);
+      calibrationService.cancel();
       stop();
       runtime.shutdown();
       await Promise.allSettled([...maintenance.values(), browser.close(),runtime.idle()]);

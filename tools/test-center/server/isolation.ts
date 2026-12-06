@@ -44,12 +44,14 @@ export function buildIsolatedEnv(
     enableEmbedServer: boolean;
     enableWindowsBrowserTests: boolean;
     selectedModel: string;
+    resourceMode?: 'fixed' | 'auto';
   }
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     CONTINUUM_DATA_DIR: paths.dataDir,
     CONTINUUM_MODEL: options.selectedModel,
+    CONTINUUM_RESOURCE_MODE: options.resourceMode ?? (process.env.CONTINUUM_RESOURCE_MODE === 'fixed' ? 'fixed' : 'auto'),
     TEMP: paths.tmpDir,
     TMP: paths.tmpDir,
   };

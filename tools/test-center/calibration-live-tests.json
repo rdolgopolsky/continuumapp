@@ -1,0 +1,9 @@
+{
+  "name": "Hardware & Model Calibration — Live",
+  "description": "Жива перевірка визначення обладнання ПК, інвентарю встановлених моделей Ollama та безпечного керованого калібрування зі збереженням профілю у SQLite.",
+  "include": [
+    {
+      "file": "tests/unit/calibration-live.test.ts"
+    }
+  ]
+}

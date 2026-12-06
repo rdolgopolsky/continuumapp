@@ -2,8 +2,8 @@ import { taskBudgetLimits } from '../contracts';
 import { useEffect, useState } from 'react';
 import { Plus, Search, X } from 'lucide-react';
 import { memoryKinds } from '../contracts';
-import type { Chat, CycleReport, Memory, MemoryKind, Metrics, Settings, State, Task, TaskGrant, Workspace } from '../contracts';
-import { api, date, IconButton, NumberField, Timeline } from './controls';
+import type { Chat, CycleReport, Memory, MemoryKind, Metrics, ModelPerformanceProfile, Settings, State, Task, TaskGrant, Workspace } from '../contracts';
+import { api, bytes, date, IconButton, NumberField, Timeline } from './controls';
 import type { Run } from './controls';
 
 const actionNames: Record<CycleReport['action'], string> = {
@@ -105,22 +105,179 @@ function SettingToggle({title,value,change}:{title:string;value:boolean;change:(
   return <label className="card--row"><input type="checkbox" checked={value} onChange={event => change(event.target.checked)}/>{title}</label>;
 }
 
-export function Preferences({settings,health,modify}:{settings:Settings;health?:Metrics;modify:Modify}) {
-  return <div className="card card--grid preferences">
-    <label className="field">Локальна модель<select value={settings.model} onChange={event => modify({model:event.target.value})}>{[...new Set([settings.model,...(health?.models.map(item => item.name) ?? [])])].map(item => <option key={item}>{item}</option>)}</select></label>
-    <label className="field">Модель embeddings<select value={settings.embeddingModel} onChange={event => modify({embeddingModel:event.target.value})}>{[...new Set([settings.embeddingModel,...(health?.models.filter(item => item.capabilities?.includes('embedding')).map(item => item.name) ?? [])])].map(item => <option key={item}>{item}</option>)}</select></label>
-    <label className="field">Тема<select value={settings.theme} onChange={event => modify({theme:event.target.value as Settings['theme']})}><option value="dark">Темна</option><option value="light">Світла</option></select></label>
-    <label className="field">Режим управління ресурсами<select value={settings.adaptiveMode} onChange={event => modify({adaptiveMode:event.target.value as Settings['adaptiveMode']})}><option value="economy">Економний</option><option value="auto">Автоматичний</option><option value="performance">Продуктивний</option><option value="manual">Ручний</option></select></label>
-    <label className="field">Режим бюджету завдання<select value={settings.taskBudgetMode} onChange={event => modify({taskBudgetMode:event.target.value as Settings['taskBudgetMode']})}><option value="fixed">Фіксований</option><option value="adaptive">Адаптивний</option><option value="unlimited">Без загального ліміту токенів</option></select></label>
-    {settings.taskBudgetMode !== 'unlimited' && <NumberField title="Жорсткий ліміт токенів завдання" value={settings.maxTaskTokens} min={512} max={taskBudgetLimits.tokens} commit={maxTaskTokens => modify({maxTaskTokens})}/>}
-    {settings.taskBudgetMode === 'adaptive' && <NumberField title="Початковий бюджет токенів" value={Math.min(settings.taskInitialTokens, settings.maxTaskTokens)} min={512} max={settings.maxTaskTokens} commit={taskInitialTokens => modify({taskInitialTokens})}/>}
-    <NumberField title="Ліміт часу завдання, с" value={settings.maxTaskSeconds} min={30} max={taskBudgetLimits.seconds} commit={maxTaskSeconds => modify({maxTaskSeconds})}/>
-    <NumberField title="Програмний орієнтир VRAM, МБ" value={settings.vramBudgetMb} min={1024} max={65536} commit={vramBudgetMb => modify({vramBudgetMb})}/>
-    <SettingToggle title="Дозволити CPU offload" value={settings.allowCpuOffload} change={allowCpuOffload => modify({allowCpuOffload})}/>
-    <NumberField title="Фонових викликів за цикл" value={settings.backgroundMaxCallsPerCycle} min={1} max={20} commit={backgroundMaxCallsPerCycle => modify({backgroundMaxCallsPerCycle})}/>
-    <details className="preferences__advanced">
-      <summary>Розширені параметри</summary>
+const calibrationStateNames: Record<ModelPerformanceProfile['state'], string> = {
+  uncalibrated: 'Не відкалібровано',
+  estimated: 'Попередня оцінка',
+  calibrating: 'Виконується калібрування…',
+  calibrated: 'Відкалібровано',
+  stale: 'Потрібне повторне калібрування',
+  failed: 'Помилка калібрування',
+  cancelled: 'Скасовано',
+  incompatible: 'Несумісна',
+};
+
+export function Preferences({
+  settings,
+  health,
+  modify,
+  onRefreshHardware,
+  onRefreshModels,
+  onCalibrateModel,
+  onCancelCalibration,
+  onResetDeveloper,
+}: {
+  settings: Settings;
+  health?: Metrics;
+  modify: Modify;
+  onRefreshHardware?: () => void;
+  onRefreshModels?: () => void;
+  onCalibrateModel?: (model: string, mode?: 'quick' | 'standard') => void;
+  onCancelCalibration?: () => void;
+  onResetDeveloper?: () => void;
+}) {
+  const hw = health?.hardware;
+  const inventory = health?.inventory ?? [];
+  const chatDefaultCandidates = inventory.length > 0
+    ? inventory.filter(item => item.chatEligible).map(item => item.name)
+    : (health?.models ?? []).filter(item => item.chatEligible !== false).map(item => item.name);
+  const embeddingCandidates = inventory.length > 0
+    ? inventory.filter(item => item.capabilities.embedding).map(item => item.name)
+    : (health?.models ?? []).filter(item => item.capabilities?.includes('embedding')).map(item => item.name);
+
+  const totalHours = Math.floor(settings.maxTaskSeconds / 3600);
+  const remainingMinutes = Math.max(0, Math.floor((settings.maxTaskSeconds % 3600) / 60));
+
+  function commitDuration(hours: number, minutes: number) {
+    const nextSeconds = Math.max(60, Math.min(taskBudgetLimits.seconds, Math.round(hours) * 3600 + Math.round(minutes) * 60));
+    modify({ maxTaskSeconds: nextSeconds });
+  }
+
+  return <div className="settings-sections">
+    <section className="card card--grid settings-section" aria-label="Основні налаштування">
+      <h2 className="settings-section__title">Основні</h2>
+      <label className="field">Тема<select value={settings.theme} onChange={event => modify({theme:event.target.value as Settings['theme']})}><option value="dark">Темна</option><option value="light">Світла</option></select></label>
+      <label className="field">Модель за замовчуванням для нових чатів<select value={settings.model} onChange={event => modify({model:event.target.value})}>{[...new Set([settings.model,...chatDefaultCandidates])].map(item => <option key={item}>{item}</option>)}</select></label>
+      <label className="field">Модель embeddings<select value={settings.embeddingModel} onChange={event => modify({embeddingModel:event.target.value})}>{[...new Set([settings.embeddingModel,...embeddingCandidates])].map(item => <option key={item}>{item}</option>)}</select></label>
+      <SettingToggle title="Згортати у системний трей" value={settings.tray} change={tray => modify({tray})}/>
+      <SettingToggle title="Відкривати панель під час роботи агента в браузері" value={settings.browserAutoOpen} change={browserAutoOpen => modify({browserAutoOpen})}/>
+      {Boolean(api.desktop) && <SettingToggle title="Автозапуск при вході у Windows" value={settings.autoStart} change={autoStart => modify({autoStart})}/>}
+    </section>
+
+    <section className="card card--grid settings-section" aria-label="Система та продуктивність">
+      <div className="settings-section__header">
+        <h2 className="settings-section__title">Система та продуктивність</h2>
+        {onRefreshHardware && <button type="button" className="button" onClick={onRefreshHardware}>Оновити обладнання</button>}
+      </div>
+      <div className="hardware-summary" aria-label="Виявлене обладнання">
+        {hw ? <>
+          <div className="hardware-summary__row"><span>Процесор</span><strong>{hw.cpuModel} ({hw.cpuCoresLogical} лог.{hw.cpuCoresPhysical ? ` / ${hw.cpuCoresPhysical} фіз.` : ''})</strong></div>
+          <div className="hardware-summary__row"><span>Оперативна пам’ять</span><strong>{bytes(hw.totalRamBytes)}</strong></div>
+          <div className="hardware-summary__row">
+            <span>Відеоадаптери (GPU)</span>
+            <strong>
+              {hw.gpus.length > 0
+                ? hw.gpus.map(g => `${g.name}${g.vramDedicatedBytes !== null ? ' (' + bytes(g.vramDedicatedBytes) + ')' : ' (VRAM невідомо)'}`).join('; ')
+                : 'Не виявлено (режим CPU)'}
+            </strong>
+          </div>
+          {hw.ollamaVersion && <div className="hardware-summary__row"><span>Версія Ollama</span><strong>{hw.ollamaVersion}</strong></div>}
+          {hw.notes.length > 0 && <p className="hardware-summary__note">{hw.notes.join(' ')}</p>}
+        </> : <p className="muted">Інформація про обладнання оновлюється…</p>}
+      </div>
+      <label className="field">Режим управління ресурсами<select value={settings.adaptiveMode} onChange={event => modify({adaptiveMode:event.target.value as Settings['adaptiveMode'], developerMode: event.target.value === 'manual'})}><option value="economy">Економний</option><option value="auto">Збалансований</option><option value="performance">Максимальна продуктивність</option><option value="manual">Ручний</option></select></label>
+      <SettingToggle title="Дозволити CPU offload" value={settings.allowCpuOffload} change={allowCpuOffload => modify({allowCpuOffload})}/>
+      <SettingToggle title="Утримувати модель у пам’яті" value={settings.keepModelWarm} change={keepModelWarm => modify({keepModelWarm})}/>
+      <div className="preferences__notice" role="note">
+        <strong>Орієнтир VRAM:</strong> зазначений ліміт VRAM є програмним орієнтиром для вибору контексту та зупинки надлишкової ескалації в Continuum, а не апаратним блокуванням пам’яті драйвера GPU.
+        {health?.vramAdvisory && <span> {health.vramAdvisory}</span>}
+      </div>
+    </section>
+
+    <section className="card card--grid settings-section" aria-label="Обмеження завдань">
+      <h2 className="settings-section__title">Обмеження завдань</h2>
+      <NumberField title="Ліміт часу, год" value={totalHours} min={0} max={24} commit={h => commitDuration(h, remainingMinutes)}/>
+      <NumberField title="Ліміт часу, хв" value={remainingMinutes} min={0} max={59} commit={m => commitDuration(totalHours, m)}/>
+      <label className="field">Режим бюджету завдання<select value={settings.taskBudgetMode} onChange={event => modify({taskBudgetMode:event.target.value as Settings['taskBudgetMode']})}><option value="adaptive">Адаптивний</option><option value="fixed">Фіксований</option><option value="unlimited">Без загального ліміту токенів</option></select></label>
+      {settings.taskBudgetMode !== 'unlimited' && <NumberField title="Жорсткий ліміт токенів завдання" value={settings.maxTaskTokens} min={512} max={taskBudgetLimits.tokens} commit={maxTaskTokens => modify({maxTaskTokens})}/>}
+      {settings.taskBudgetMode === 'adaptive' && <NumberField title="Початковий бюджет токенів" value={Math.min(settings.taskInitialTokens, settings.maxTaskTokens)} min={512} max={settings.maxTaskTokens} commit={taskInitialTokens => modify({taskInitialTokens})}/>}
+      <NumberField title="Фонових викликів за цикл" value={settings.backgroundMaxCallsPerCycle} min={1} max={20} commit={backgroundMaxCallsPerCycle => modify({backgroundMaxCallsPerCycle})}/>
+    </section>
+
+    <section className="card settings-section settings-section--full" aria-label="Локальні моделі">
+      <div className="settings-section__header">
+        <h2 className="settings-section__title">Локальні моделі</h2>
+        <div className="toolbar">
+          {onRefreshModels && <button type="button" className="button" onClick={onRefreshModels}>Оновити список</button>}
+          {health?.calibrationActive && onCancelCalibration && <button type="button" className="button" onClick={onCancelCalibration}>Скасувати калібрування</button>}
+        </div>
+      </div>
+      {health?.calibrationActive && <div className="preferences__notice" role="status">
+        Калібрується <strong>{health.calibrationActive.modelName}</strong>: {health.calibrationActive.step} ({health.calibrationActive.progress}%)
+      </div>}
+      <div className="model-list">
+        {inventory.length > 0 ? inventory.map(item => {
+          const compat = health?.compatibilities?.[item.name];
+          const prof = health?.profiles?.[item.name];
+          const isRunningCal = health?.calibrationActive?.modelName === item.name;
+          return <article className="model-card" key={item.name}>
+            <div className="model-card__head">
+              <div>
+                <strong>{item.name}</strong>
+                <small className="model-card__meta">
+                  {[
+                    item.parameterSize,
+                    item.quantization,
+                    item.architecture,
+                    item.isMoE ? 'MoE' : null,
+                    item.sizeBytes ? bytes(item.sizeBytes) : null,
+                    item.maxContextLength ? `макс. ${item.maxContextLength} ток.` : null,
+                  ].filter(Boolean).join(' · ')}
+                </small>
+              </div>
+              {compat && <span className={'model-picker__badge model-picker__badge--' + compat.status}>{compat.statusLabel}</span>}
+            </div>
+            <div className="model-card__caps">
+              {item.capabilities.chat && <span className="chip">Чат</span>}
+              {item.capabilities.tools && <span className="chip">Інструменти</span>}
+              {item.capabilities.vision && <span className="chip">Vision</span>}
+              {item.capabilities.thinking && <span className="chip">Thinking</span>}
+              {item.capabilities.embedding && <span className="chip">Embeddings</span>}
+              {item.capabilities.source === 'unknown' && <span className="chip">Можливості не підтверджені</span>}
+            </div>
+            {prof && <div className="model-card__perf">
+              <span>Статус: <b>{calibrationStateNames[prof.state]}</b></span>
+              {prof.coldLoadMs !== null && <span>Завантаження: <b>{(prof.coldLoadMs / 1000).toFixed(1)} с</b></span>}
+              {prof.warmTokensPerSec !== null && <span>Швидкість: <b>{prof.warmTokensPerSec} ток/с</b></span>}
+              {prof.maxVerifiedContext !== null && <span>Перевірений контекст: <b>{prof.maxVerifiedContext}</b></span>}
+            </div>}
+            {compat && compat.reasons.length > 0 && <small className="muted">{compat.reasons[0]}</small>}
+            <div className="model-card__actions">
+              {item.chatEligible && onCalibrateModel && <button
+                type="button"
+                className="button"
+                disabled={Boolean(health?.calibrationActive)}
+                onClick={() => onCalibrateModel(item.name, 'quick')}
+              >
+                {isRunningCal ? 'Калібрується…' : prof?.state === 'calibrated' ? 'Перекалібрувати' : 'Калібрувати'}
+              </button>}
+            </div>
+          </article>;
+        }) : <p className="muted">{health?.online ? 'Завантаження інвентарю моделей…' : 'Ollama офлайн: перелік моделей недоступний.'}</p>}
+      </div>
+    </section>
+
+    <details className="card preferences__advanced settings-section settings-section--full">
+      <summary className="preferences__summary">
+        <span>Налаштування для розробників</span>
+        <span className="preferences__summary-sub">Розширені параметри</span>
+      </summary>
+      <div className="preferences__dev-actions">
+        <SettingToggle title="Увімкнути ручний режим розробника" value={settings.adaptiveMode === 'manual'} change={checked => modify({ developerMode: checked, adaptiveMode: checked ? 'manual' : 'auto' })}/>
+        {onResetDeveloper && <button type="button" className="button" onClick={onResetDeveloper}>Скинути до автоматичного режиму</button>}
+      </div>
       <div className="card--grid preferences__fields">
+        <NumberField title="Ліміт часу завдання, с" value={settings.maxTaskSeconds} min={30} max={taskBudgetLimits.seconds} commit={maxTaskSeconds => modify({maxTaskSeconds})}/>
+        <NumberField title="Програмний орієнтир VRAM, МБ" value={settings.vramBudgetMb} min={1024} max={65536} commit={vramBudgetMb => modify({vramBudgetMb})}/>
         <NumberField title="Контекст одного виклику, токенів" value={settings.context} min={2048} max={65536} commit={context => modify({context})}/>
         <NumberField title="Максимум генерації за виклик" value={settings.tokens} min={16} max={8192} commit={tokens => modify({tokens})}/>
         <NumberField title="Температура" value={settings.temperature} min={0} max={2} decimal commit={temperature => modify({temperature})}/>
@@ -138,13 +295,6 @@ export function Preferences({settings,health,modify}:{settings:Settings;health?:
         <SettingToggle title="Thinking для сумісних моделей" value={settings.thinking} change={thinking => modify({thinking})}/>
       </div>
     </details>
-    <SettingToggle title="Згортати у системний трей" value={settings.tray} change={tray => modify({tray})}/>
-    <div className="preferences__notice" role="note">
-      <strong>Орієнтир VRAM:</strong> зазначений ліміт VRAM є програмним орієнтиром для вибору контексту та зупинки надлишкової ескалації в Continuum, а не апаратним блокуванням пам’яті драйвера GPU.
-      {health?.vramAdvisory && <span> {health.vramAdvisory}</span>}
-    </div>
-    <SettingToggle title="Відкривати панель під час роботи агента в браузері" value={settings.browserAutoOpen} change={browserAutoOpen => modify({browserAutoOpen})}/>
-    {Boolean(api.desktop) && <SettingToggle title="Автозапуск при вході у Windows" value={settings.autoStart} change={autoStart => modify({autoStart})}/>}
   </div>;
 }
 

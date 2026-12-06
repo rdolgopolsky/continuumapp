@@ -1,6 +1,6 @@
 {
-  "name": "Agent Model Comparison",
-  "description": "Порівняння сумісних локальних моделей на п’яти невдалих live-сценаріях (Git A, Git C, Long-Horizon, Browser actions, Browser CSS) та Production Build.",
+  "name": "Agent Model Comparison — Automatic Resources",
+  "description": "Порівняння локальних моделей в автоматичному режимі керування ресурсами Continuum на п’яти live-сценаріях (Git A, Git C, Long-Horizon, Browser actions, Browser CSS) та Production Build.",
   "include": [
     {
       "file": "package.json"

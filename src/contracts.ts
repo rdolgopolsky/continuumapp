@@ -37,6 +37,32 @@ export type SubtaskAdaptiveProposal = z.output<typeof subtaskAdaptiveProposalSch
 export const planTokenLimitSchema = z.number().int().min(512).max(taskBudgetLimits.tokens);
 export const taskBudgetModeSchema = z.enum(['fixed', 'adaptive', 'unlimited']);
 
+export const metricSourceSchema = z.enum(['measured', 'estimated', 'unknown', 'unavailable']);
+export type MetricSource = z.infer<typeof metricSourceSchema>;
+export const compatibilityStatusSchema = z.enum([
+  'recommended',
+  'compatible',
+  'tight',
+  'cpu_offload',
+  'not_recommended',
+  'incompatible',
+  'unknown',
+]);
+export type CompatibilityStatus = z.infer<typeof compatibilityStatusSchema>;
+export const calibrationPresetNameSchema = z.enum(['compact', 'balanced', 'extended', 'performance']);
+export type CalibrationPresetName = z.infer<typeof calibrationPresetNameSchema>;
+export const calibrationStateSchema = z.enum([
+  'uncalibrated',
+  'estimated',
+  'calibrating',
+  'calibrated',
+  'stale',
+  'failed',
+  'cancelled',
+  'incompatible',
+]);
+export type CalibrationState = z.infer<typeof calibrationStateSchema>;
+
 export const settingsSchema = z.object({
   model: modelName.default('qwen3.5:9b'),
   embeddingModel: modelName.default('embeddinggemma'),
@@ -73,6 +99,10 @@ export const settingsSchema = z.object({
   thinkingMode: thinkingModeSchema.default('auto'),
   vramBudgetMb: z.number().int().min(1024).max(65536).default(14336),
   allowCpuOffload: z.boolean().default(false),
+  keepModelWarm: z.boolean().default(true),
+  autoCalibrateNewModels: z.boolean().default(false),
+  developerMode: z.boolean().default(false),
+  settingsSchemaVersion: z.number().int().min(1).optional(),
   backgroundMaxContext: z.number().int().min(2048).max(32768).default(8192),
   backgroundMaxCallsPerCycle: z.number().int().min(1).max(20).default(4),
   left: z.number().int().min(0).max(380).default(235),
@@ -340,7 +370,174 @@ export interface ChatMemoryEntry {
 }
 export type ChatUpdate = { chat: string; title?: string; pinned?: boolean; archived?: boolean; memoryPolicy?: ChatMemoryPolicy; retention?: ChatRetention };
 export type ChatDelete = { chat: string; mode: ChatDeleteMode; keepIds?: string[]; cancelActive?: boolean; consolidate?: boolean; preview?: string };
-export interface Chat { id: string; title: string; customTitle?: boolean; created: number; autonomous: number; unread: number; workspace: string; autonomousAt?: number; preview?: string; pinnedSkillIds?: string[]; browserOrigins?: string[]; pinned?: boolean; archived?: boolean; temporary?: boolean; retention?: ChatRetention; memoryPolicy?: ChatMemoryPolicy; retentionSince?: number; deleting?: boolean; privateHistory?: boolean; dependencies?: MemorySource }
+export interface GPUDevice {
+  id: string;
+  name: string;
+  vendor: 'amd' | 'nvidia' | 'intel' | 'apple' | 'other' | 'unknown';
+  kind: 'discrete' | 'integrated' | 'unknown';
+  vramDedicatedBytes: number | null;
+  vramSharedBytes: number | null;
+  vramSource: MetricSource;
+  driverVersion: string | null;
+  backendHint: 'cuda' | 'rocm' | 'vulkan' | 'directml' | 'metal' | 'cpu' | 'unknown';
+}
+
+export interface HardwareProfile {
+  fingerprint: string;
+  osPlatform: string;
+  osRelease: string;
+  arch: string;
+  cpuModel: string;
+  cpuCoresLogical: number;
+  cpuCoresPhysical: number | null;
+  totalRamBytes: number;
+  gpus: GPUDevice[];
+  primaryGpuId: string | null;
+  totalDedicatedVramBytes: number | null;
+  totalSharedVramBytes: number | null;
+  gpuDetectionStatus: MetricSource;
+  ollamaVersion: string | null;
+  detectedAt: number;
+  notes: string[];
+}
+
+export interface HardwareTelemetry {
+  timestamp: number;
+  cpuLoadPercent: number | null;
+  cpuSource: MetricSource;
+  ramTotalBytes: number;
+  ramUsedBytes: number;
+  ramFreeBytes: number;
+  ramAvailableBytes: number | null;
+  vramUsedBytes: number | null;
+  vramTotalBytes: number | null;
+  vramSource: 'ollama_ps' | 'gpu_sensor' | 'estimated' | 'unavailable';
+  vramAdvisory: string | null;
+  cpuOffloadBytes: number | null;
+  processRssBytes: number;
+  processHeapUsedBytes: number;
+  activeModels: Array<{
+    name: string;
+    digest: string;
+    sizeBytes: number;
+    sizeVramBytes: number;
+    contextLength: number | null;
+    expiresAt?: string;
+  }>;
+  ollamaOnline: boolean;
+}
+
+export interface ModelCapabilitySnapshot {
+  chat: boolean;
+  tools: boolean;
+  vision: boolean;
+  thinking: boolean;
+  embedding: boolean;
+  raw: string[];
+  source: 'ollama_show' | 'unknown';
+}
+
+export interface ModelInventoryItem {
+  name: string;
+  digest: string;
+  sizeBytes: number | null;
+  parameterSize: string | null;
+  quantization: string | null;
+  family: string | null;
+  architecture: string | null;
+  isMoE: boolean;
+  maxContextLength: number | null;
+  capabilities: ModelCapabilitySnapshot;
+  chatEligible: boolean;
+  loaded: boolean;
+  loadedVramBytes: number | null;
+  loadedContextLength: number | null;
+  modifiedAt?: string;
+  inspectedAt: number;
+}
+
+export interface ModelCompatibility {
+  modelName: string;
+  modelDigest: string;
+  hardwareFingerprint: string;
+  status: CompatibilityStatus;
+  statusLabel: string;
+  estimatedWeightBytes: number | null;
+  estimatedKvBytesByContext: Record<number, number>;
+  recommendedMaxContext: number;
+  fitsInVram: boolean | null;
+  requiresCpuOffload: boolean | null;
+  offloadAllowed: boolean;
+  reasons: string[];
+  warnings: string[];
+}
+
+export interface CalibrationPreset {
+  preset: CalibrationPresetName;
+  numCtx: number;
+  numPredict: number;
+  thinking: boolean;
+  keepAliveSeconds: number;
+  estimatedVramBytes: number | null;
+  measuredTokensPerSec?: number | null;
+}
+
+export interface CalibrationTestResult {
+  step: 'load' | 'short_gen' | 'context_step' | 'tools' | 'vision';
+  numCtx: number;
+  status: 'passed' | 'failed' | 'skipped' | 'cancelled';
+  coldLoadMs?: number | null;
+  warmEvalTokensPerSec?: number | null;
+  promptEvalTokensPerSec?: number | null;
+  observedVramBytes?: number | null;
+  observedOffloadBytes?: number | null;
+  error?: string;
+}
+
+export interface ModelPerformanceProfile {
+  modelName: string;
+  modelDigest: string;
+  hardwareFingerprint: string;
+  state: CalibrationState;
+  updatedAt: number;
+  calibratedAt: number | null;
+  coldLoadMs: number | null;
+  warmTokensPerSec: number | null;
+  maxVerifiedContext: number | null;
+  toolsVerified: boolean | null;
+  visionVerified: boolean | null;
+  testedConfigurations: CalibrationTestResult[];
+  recommendedConfigurations: Partial<Record<CalibrationPresetName, CalibrationPreset>>;
+  error?: string;
+}
+
+export interface ModelExecutionBinding {
+  modelName: string;
+  modelDigest: string | null;
+  chatId: string;
+  runId?: string;
+  planId?: string;
+  selectedAt: number;
+  capabilitySnapshot: ModelCapabilitySnapshot;
+}
+
+export interface ResourceDecision {
+  modelName: string;
+  mode: Settings['adaptiveMode'];
+  profile: TaskProfileKind;
+  numCtx: number;
+  numPredict: number;
+  temperature: number;
+  thinking: boolean;
+  keepAliveSeconds: number;
+  presetUsed: CalibrationPresetName | 'manual' | 'estimated';
+  reasons: string[];
+  clampedFields: string[];
+  hardwareLimited: boolean;
+  timestamp: number;
+}
+
+export interface Chat { id: string; title: string; customTitle?: boolean; created: number; autonomous: number; unread: number; workspace: string; model?: string; modelSelectedAt?: number; autonomousAt?: number; preview?: string; pinnedSkillIds?: string[]; browserOrigins?: string[]; pinned?: boolean; archived?: boolean; temporary?: boolean; retention?: ChatRetention; memoryPolicy?: ChatMemoryPolicy; retentionSince?: number; deleting?: boolean; privateHistory?: boolean; dependencies?: MemorySource }
 export interface Message { id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; attachments?: ImageAttachment[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string; private?: boolean; dependencies?: MemorySource; revokedContext?: boolean }
 export interface Workspace { id: string; root: string; name: string; mode: Mode; directory: number; background: number; permissions?: WorkspacePermissions }
 export interface Entry { path: string; name: string; directory: boolean }
@@ -410,8 +607,42 @@ export interface AdaptiveRunStats {
   truncatedCount: number;
   totalDurationMs: number;
 }
-export interface Model { name: string; digest: string; capabilities?: string[]; parameterSize?: string; quantization?: string; contextLength?: number; thinkingSupported?: boolean }
-export interface Metrics { cpu: number | null; ram: number; ramTotal: number; vram: number | null; vramTotal?: number | null; vramSource?: 'ollama_ps' | 'unavailable'; vramAdvisory?: string | null; running: string[]; models: Model[]; online: boolean }
+export interface Model {
+  name: string;
+  digest: string;
+  sizeBytes?: number;
+  modifiedAt?: string;
+  family?: string;
+  families?: string[];
+  capabilities?: string[];
+  parameterSize?: string;
+  quantization?: string;
+  contextLength?: number;
+  thinkingSupported?: boolean;
+  toolsSupported?: boolean;
+  visionSupported?: boolean;
+  embeddingSupported?: boolean;
+  chatEligible?: boolean;
+}
+export interface Metrics {
+  cpu: number | null;
+  ram: number;
+  ramTotal: number;
+  vram: number | null;
+  vramTotal?: number | null;
+  vramSource?: 'ollama_ps' | 'gpu_sensor' | 'estimated' | 'unavailable';
+  vramAdvisory?: string | null;
+  running: string[];
+  models: Model[];
+  online: boolean;
+  hardware?: HardwareProfile;
+  telemetry?: HardwareTelemetry;
+  inventory?: ModelInventoryItem[];
+  compatibilities?: Record<string, ModelCompatibility>;
+  profiles?: Record<string, ModelPerformanceProfile>;
+  calibrationActive?: { modelName: string; step: string; progress: number } | null;
+  scheduler?: { activeKind: string | null; queuedCount: number };
+}
 export type OperationStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'awaiting_approval';
 export type FileChangeKind = 'create' | 'edit' | 'delete' | 'rename';
 export interface FileChange { path: string; kind: FileChangeKind; added: number; removed: number; revisionId?: string; previousPath?: string }
@@ -477,6 +708,8 @@ export interface AgentRun {
   changes: FileChange[];
   activatedSkills?: ActivatedSkill[];
   adaptive?: AdaptiveRunStats;
+  modelBinding?: ModelExecutionBinding;
+  resourceDecision?: ResourceDecision;
   iterations: number;
   modelCalls?: number;
   tokens: number;
@@ -579,6 +812,8 @@ export interface ExecutionPlan {
   finalVerification?: PlanFinalVerification;
   adaptiveChanges?: ParameterChangeEvent[];
   adaptiveSummary?: AdaptiveRunStats;
+  modelBinding?: ModelExecutionBinding;
+  resourceDecision?: ResourceDecision;
   metrics: {
     startedAt: number;
     finishedAt?: number;
@@ -666,6 +901,17 @@ export interface Continuum {
   convertChat(input: { chat: string; mode: ChatConversion }): Promise<State>;
   exportChat(input: { chat: string; format: 'md' | 'json' }): Promise<boolean>;
   chatWorkspace(input: {chat: string; workspace: string}): Promise<State>;
+  chatModel?(input: { chat: string; model: string }): Promise<State>;
+  hardware?(): Promise<HardwareProfile>;
+  refreshHardware?(): Promise<HardwareProfile>;
+  modelInventory?(refresh?: boolean): Promise<{
+    items: ModelInventoryItem[];
+    compatibilities: Record<string, ModelCompatibility>;
+    profiles: Record<string, ModelPerformanceProfile>;
+  }>;
+  calibrateModel?(input: { model: string; mode?: 'quick' | 'standard' }): Promise<ModelPerformanceProfile>;
+  cancelCalibration?(): Promise<boolean>;
+  resetDeveloperSettings?(): Promise<State>;
   messages(chat: string): Promise<Message[]>;
   runs(chat: string): Promise<AgentRun[]>;
   plans(chat: string): Promise<ExecutionPlan[]>;

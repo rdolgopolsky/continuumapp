@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { settingsSchema } from '../contracts';
-import type { AgentRun, Audit, Chat, ExecutionPlan, Memory, Message, Profile, Revision, Settings, SkillProposal, SkillRecord, SkillRevision, Task, Workspace } from '../contracts';
+import type { AgentRun, Audit, Chat, ExecutionPlan, HardwareProfile, Memory, Message, ModelPerformanceProfile, Profile, Revision, Settings, SkillProposal, SkillRecord, SkillRevision, Task, Workspace } from '../contracts';
 import type { ImageAttachment } from '../contracts';
 import { memorySources, usableMemory } from './chat-privacy';
 
@@ -27,6 +27,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS image_attachments (profile TEXT NOT NULL, chat TEXT NOT NULL, id TEXT NOT NULL, artifact TEXT NOT NULL, PRIMARY KEY(profile,id), FOREIGN KEY(profile,artifact) REFERENCES image_artifacts(profile,id));
       CREATE INDEX IF NOT EXISTS image_attachments_chat ON image_attachments(profile,chat);
       CREATE TABLE IF NOT EXISTS chat_cleanup (profile TEXT NOT NULL, chat TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(profile,chat));
+      CREATE TABLE IF NOT EXISTS hardware_profiles (fingerprint TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS model_profiles (profile_key TEXT PRIMARY KEY, model_name TEXT NOT NULL, model_digest TEXT NOT NULL, hardware_fingerprint TEXT NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE VIRTUAL TABLE IF NOT EXISTS memory_index USING fts5(id UNINDEXED, profile UNINDEXED, body, tokenize='unicode61');
     `);
     if (!this.db.prepare("SELECT 1 FROM pragma_table_info('journal') WHERE name='chat'").get()) {
@@ -46,6 +48,72 @@ export class Store {
     const available = this.list('profiles');
     this.profile = available.find(profile => profile.id === activeProfile)?.id ?? available[0].id;
     if (activeProfile !== this.profile) this.set('activeProfile', this.profile);
+    this.migrateSettings();
+  }
+
+  migrateSettings() {
+    for (const profile of this.list('profiles')) {
+      const key = 'settings:' + profile.id;
+      const raw = this.get<Record<string, unknown>>(key);
+      if (!raw) {
+        this.set(key, settingsSchema.parse({ taskBudgetMode: 'adaptive', settingsSchemaVersion: 2 }));
+        continue;
+      }
+      if (typeof raw.settingsSchemaVersion === 'number' && raw.settingsSchemaVersion >= 2) {
+        continue;
+      }
+      const parsed = settingsSchema.parse(raw);
+      const developerMode = raw.developerMode !== undefined
+        ? parsed.developerMode
+        : parsed.adaptiveMode === 'manual';
+      this.set(key, {
+        ...parsed,
+        developerMode,
+        settingsSchemaVersion: 2,
+      });
+    }
+  }
+
+  saveHardwareProfile(profile: HardwareProfile) {
+    this.db.prepare(
+      'INSERT INTO hardware_profiles VALUES (?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at',
+    ).run(profile.fingerprint, JSON.stringify(profile), Date.now());
+  }
+
+  latestHardwareProfile(): HardwareProfile | undefined {
+    const row = this.db.prepare('SELECT data FROM hardware_profiles ORDER BY updated_at DESC LIMIT 1').get() as Row | undefined;
+    return row ? JSON.parse(row.data) as HardwareProfile : undefined;
+  }
+
+  saveModelProfile(profile: ModelPerformanceProfile) {
+    const key = `${profile.modelName}::${profile.modelDigest}::${profile.hardwareFingerprint}`;
+    this.db.prepare(
+      'INSERT INTO model_profiles VALUES (?,?,?,?,?,?) ON CONFLICT(profile_key) DO UPDATE SET model_name=excluded.model_name, model_digest=excluded.model_digest, hardware_fingerprint=excluded.hardware_fingerprint, data=excluded.data, updated_at=excluded.updated_at',
+    ).run(key, profile.modelName, profile.modelDigest, profile.hardwareFingerprint, JSON.stringify(profile), profile.updatedAt);
+  }
+
+  modelProfile(modelName: string, modelDigest: string, hardwareFingerprint: string): ModelPerformanceProfile | undefined {
+    const key = `${modelName}::${modelDigest}::${hardwareFingerprint}`;
+    const exact = this.db.prepare('SELECT data FROM model_profiles WHERE profile_key=?').get(key) as Row | undefined;
+    if (exact) return JSON.parse(exact.data) as ModelPerformanceProfile;
+    const fallback = this.db.prepare(
+      'SELECT data FROM model_profiles WHERE model_name=? ORDER BY updated_at DESC LIMIT 1',
+    ).get(modelName) as Row | undefined;
+    return fallback ? JSON.parse(fallback.data) as ModelPerformanceProfile : undefined;
+  }
+
+  listModelProfiles(hardwareFingerprint?: string): ModelPerformanceProfile[] {
+    const rows = (this.db.prepare('SELECT data FROM model_profiles ORDER BY updated_at DESC').all() as Row[])
+      .map(row => JSON.parse(row.data) as ModelPerformanceProfile);
+    if (!hardwareFingerprint) return rows;
+    const latestByModel = new Map<string, ModelPerformanceProfile>();
+    for (const row of rows) {
+      const existing = latestByModel.get(row.modelName);
+      if (!existing || (row.hardwareFingerprint === hardwareFingerprint && existing.hardwareFingerprint !== hardwareFingerprint)) {
+        latestByModel.set(row.modelName, row);
+      }
+    }
+    return [...latestByModel.values()];
   }
 
   assertChatOpen(id: string) {
@@ -78,7 +146,7 @@ export class Store {
 
   settings(value?: Settings) {
     const key = 'settings:' + this.profile;
-    if (value) this.set(key, value);
+    if (value) this.set(key, { ...value, settingsSchemaVersion: 2 });
     return settingsSchema.parse(this.get<unknown>(key) ?? {});
   }
 

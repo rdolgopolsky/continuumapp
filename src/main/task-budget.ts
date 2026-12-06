@@ -12,6 +12,24 @@ export function plannedModelCallLimit(stageCount: number, maxIterations: number)
   return 2 + Math.max(1, stageCount) * maxIterations;
 }
 
+export function computeInitialTaskBudget(input: {
+  mode: Settings['taskBudgetMode'];
+  hardLimit: number;
+  configuredInitial: number;
+  stageCount: number;
+  mandatoryCriteriaCount: number;
+  estimatedCallCost: number;
+  performanceMode: Settings['adaptiveMode'];
+}): number {
+  if (input.mode === 'unlimited') return Number.MAX_SAFE_INTEGER;
+  if (input.mode === 'fixed') return input.hardLimit;
+  const factor = input.performanceMode === 'economy' ? 0.85 : input.performanceMode === 'performance' ? 1.3 : 1;
+  const estimatedCalls = Math.max(3, input.stageCount * 3 + Math.min(6, input.mandatoryCriteriaCount) + 2);
+  const projected = Math.round(estimatedCalls * Math.max(2048, input.estimatedCallCost) * factor);
+  const floor = Math.min(input.hardLimit, Math.max(4096, input.configuredInitial));
+  return Math.min(input.hardLimit, Math.max(floor, projected));
+}
+
 export function computeCompletionReserve(input: {
   mode: Settings['taskBudgetMode'];
   maxTaskTokens: number;
@@ -38,7 +56,7 @@ export function allocateTaskBudget(
   plan: ExecutionPlan,
   initialTokens: number,
   estimatedCallTokens: number,
-  options: { needsLlmVerification?: boolean; remainingMandatoryCount?: number } = {},
+  options: { needsLlmVerification?: boolean; remainingMandatoryCount?: number; noProgress?: boolean } = {},
 ) {
   const { budgets, metrics } = plan;
   if (budgets.mode === 'unlimited') {
@@ -73,6 +91,10 @@ export function allocateTaskBudget(
   ]));
 
   if (budgets.mode !== 'adaptive') return;
+  if (options.noProgress) {
+    budgets.reason = 'Ріст адаптивного бюджету зупинено через відсутність прогресу.';
+    return;
+  }
   const forecast = Math.max(initialTokens, metrics.totalTokens + calls * cost);
   const allocation = Math.min(budgets.maxTaskTokens, Math.max(budgets.allocatedTokens ?? 0, forecast));
   if (allocation !== budgets.allocatedTokens) {
@@ -89,7 +111,7 @@ export function planCallAllowance(
   params: { context: number; tokens: number; thinking: boolean },
   settings: Settings,
   phase: 'planning' | 'stage' | 'verification',
-  options: { needsLlmVerification?: boolean; remainingMandatoryCount?: number; compactFallback?: () => ChatInput[] } = {},
+  options: { needsLlmVerification?: boolean; remainingMandatoryCount?: number; noProgress?: boolean; compactFallback?: () => ChatInput[] } = {},
 ) {
   const modelCallLimit = plan.budgets.maxModelCalls - Number(phase === 'stage');
   if (plan.metrics.modelCalls >= modelCallLimit) {
@@ -104,7 +126,7 @@ export function planCallAllowance(
     Math.min(params.context, Math.ceil(estimate * 1.12) + 96) + params.tokens,
     options,
   );
-  if (budgets.mode === 'adaptive') {
+  if (budgets.mode === 'adaptive' && !options.noProgress) {
     const reserve = phase === 'stage' ? budgets.finalReserve ?? 0 : 0;
     const requested = Math.min(hardLimit, metrics.totalTokens + params.context + reserve);
     if (requested > (budgets.allocatedTokens ?? 0)) {

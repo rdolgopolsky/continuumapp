@@ -1,12 +1,18 @@
 {
-  "name": "Deterministic Agent Execution",
-  "description": "Детермінований набір приймання Runtime, критеріїв виконання, бюджету, залежностей, безпеки, пам’яті, TypeScript та Production Build без реальної Ollama.",
+  "name": "Intelligent Resource Management — Deterministic",
+  "description": "Детермінований набір перевірки апаратного виявлення, сумісності моделей, калібрування з імітацією Ollama, контролера ресурсів, вибору й блокування моделі, UI E2E та всіх попередніх детермінованих критеріїв без реальної Ollama.",
   "include": [
     {
       "file": "tsconfig.json"
     },
     {
       "file": "package.json"
+    },
+    {
+      "file": "tests/unit/resource-management.test.ts"
+    },
+    {
+      "file": "tests/e2e/resource-management.spec.ts"
     },
     {
       "file": "tests/unit/deterministic-agent-execution.test.ts"
@@ -51,7 +57,24 @@
       "file": "tests/unit/chat-lifecycle.test.ts"
     },
     {
-      "file": "tests/unit/autonomous-behavior.test.ts"
+      "file": "tests/unit/autonomous-behavior.test.ts",
+      "scenario": "Визначає семантично схожі українські причини WAIT та шаблонні вітання"
+    },
+    {
+      "file": "tests/unit/autonomous-behavior.test.ts",
+      "scenario": "Передає в автономний цикл історію розмов, спогади різних просторів і завершені завдання"
+    },
+    {
+      "file": "tests/unit/autonomous-behavior.test.ts",
+      "scenario": "Дотримується семантики WAIT, REFLECT, REVIEW_MEMORY та CREATE_PROPOSAL і не перетворює WAIT на SEND_MESSAGE"
+    },
+    {
+      "file": "tests/unit/autonomous-behavior.test.ts",
+      "scenario": "Доставляє SEND_MESSAGE у наявний і новий чати, логує причини блокування та керує сповіщеннями"
+    },
+    {
+      "file": "tests/unit/autonomous-behavior.test.ts",
+      "scenario": "Збільшує інтервал при серії схожих WAIT, пропускає зайві виклики моделі та скидає інтервал при новій події"
     },
     {
       "file": "tests/unit/storage.test.ts"

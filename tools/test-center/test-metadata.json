@@ -282,6 +282,18 @@
       }
     }
   },
+  "tests/e2e/resource-management.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "resource-management",
+      "model-selection",
+      "web-e2e"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "requiredRegression": true
+  },
   "tests/e2e/skills.spec.ts": {
     "testType": "web-e2e",
     "categories": [
@@ -398,6 +410,30 @@
     "categories": [
       "browser"
     ]
+  },
+  "tests/unit/calibration-live.test.ts": {
+    "testType": "integration",
+    "categories": [
+      "hardware-calibration",
+      "live-ollama"
+    ],
+    "dependencies": [
+      "ollama"
+    ],
+    "envFlags": [
+      "CONTINUUM_LIVE_TESTS"
+    ],
+    "timeoutMs": 150000
+  },
+  "tests/unit/resource-management.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "resource-management",
+      "hardware-calibration",
+      "model-selection",
+      "storage-persistence"
+    ],
+    "requiredRegression": true
   },
   "tests/unit/chat-lifecycle.test.ts": {
     "testType": "integration",

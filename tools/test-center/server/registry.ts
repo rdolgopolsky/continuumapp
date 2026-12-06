@@ -89,6 +89,24 @@ const CATEGORIES: CategoryMeta[] = [
     emptyReason: 'У цій категорії ще немає тестів бюджету завдання.',
   },
   {
+    id: 'resource-management',
+    name: 'Resource Management',
+    description: 'Інтелектуальний контролер ресурсів, телеметрія та планувальник пріоритетів.',
+    emptyReason: 'У цій категорії ще немає тестів керування ресурсами.',
+  },
+  {
+    id: 'hardware-calibration',
+    name: 'Hardware & Calibration',
+    description: 'Визначення обладнання, сумісність локальних моделей і кероване калібрування.',
+    emptyReason: 'У цій категорії ще немає тестів обладнання та калібрування.',
+  },
+  {
+    id: 'model-selection',
+    name: 'Model Selection & Locking',
+    description: 'Вибір моделі в чаті, блокування під час виконання та неперервність digest.',
+    emptyReason: 'У цій категорії ще немає тестів вибору й блокування моделі.',
+  },
+  {
     id: 'skills-engine',
     name: 'Skills Engine',
     description: 'Специфікація SKILL.md, ZIP-безпека, Progressive Disclosure і вибір навичок.',

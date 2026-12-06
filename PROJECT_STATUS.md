@@ -1,5 +1,82 @@
 # Стан Continuum
 
+## 6 грудня 2026 — Підтверджено детерміноване приймання Intelligent Resource Management (`107/107 passed`)
+
+Звірено звіт фінального детермінованого прогону з актуальним станом коду (`main` @ `f9f689e`, початковий, кінцевий і поточний відбиток `npm run test-center:fingerprint` — `sha256:af2d60500eaa81c1e951eeec7f3a32dbf7bf13fbdba13984eeff8771dfc88804`):
+
+- **Intelligent Resource Management — Deterministic (`run-2026-12-06T19-15-19-027Z-5261e6`):** **`107/107 passed`** (`0 failed`, `0 skipped`, `0 blocked`, `0 timeout`, `0 cancelled`, тривалість `210,68 с`). TypeScript strict, Production Build, усі unit/integration-перевірки апаратного виявлення, телеметрії, інвентарю, сумісності, синтетичного калібрування, контролера ресурсів, планувальника пріоритетів, вибору й блокування моделі, SQLite-міграції, UI E2E з моком Ollama та попередні детерміновані регресії пройшли повністю.
+- **Hardware & Model Calibration — Live (`run-2026-12-06T18-55-08-474Z-c9904a`):** **`1/1 passed`** (реальне виявлення обладнання, інвентар Ollama і швидке калібрування моделі зі збереженням профілю в SQLite).
+- **Agent Model Comparison — Automatic Resources (`run-2026-12-06T18-55-54-348Z-57be99`):** **`2/6 passed`**, **`4 failed`** (`Production Build` і `Сценарій C (Git C)` пройшли; 4 live-сценарії — `Git A`, `Long-Horizon Live`, `Browser actions`, `Browser CSS` — залишаються відкритими та задокументованими).
+
+## 6 грудня 2026 — Повторна перевірка детермінованого набору та фінальне виправлення тесту
+
+Проаналізовано звіт `run-2026-12-06T19-09-10-948Z-42bc0f` набору **Intelligent Resource Management — Deterministic** (`main` @ `f9f689e`, початковий і фінальний відбиток звіту збігаються з `sha256:139073d123fe8f9c42deb299ffa8308dca42d03934e48cfb0b932dd2b5ec362e`):
+
+- **Результат:** **`106/107 passed`**, `1 failed`, `0 skipped`, `0 blocked`, `0 timeout`, `0 cancelled` (тривалість `252,01 с`). Усі попередні 4 падіння (`chat-lifecycle.test.ts`, `resource-management.spec.ts`, обидва оновлені твердження `resource-management.test.ts`) та 2 блокування успішно усунено.
+- **Підтверджене єдине падіння:** `tests/unit/resource-management.test.ts:423` (`TypeError: releaseFirst is not a function`) — через асинхронний старт задачі у `ResourceScheduler.drain()` (`Promise.resolve().then(...)`) функція `releaseFirst` ініціалізувалася в мікрозадачі вже після синхронного виклику `releaseFirst()`.
+- **Виправлення:** у [tests/unit/resource-management.test.ts](tests/unit/resource-management.test.ts#L399-L430) проміси `startedGate` і `firstGate` ініціалізуються синхронно до виклику `scheduler.schedule(...)`, а `releaseFirst()` викликається після `await startedGate`.
+- **Фактичні статичні перевірки:** `npx.cmd tsc --noEmit` — **exit 0**; `git diff --check` — **exit 0**.
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:af2d60500eaa81c1e951eeec7f3a32dbf7bf13fbdba13984eeff8771dfc88804`.
+- **Поточний статус:** очікується повторний локальний прогін **Intelligent Resource Management — Deterministic** користувачем.
+
+## 6 грудня 2026 — Аналіз прогонів Test Center і виправлення детермінованого набору
+
+Проаналізовано три збережені прогони Test Center після впровадження **Intelligent Resource Management, Model Selection & Settings Simplification** (`main` @ `f9f689e`):
+
+1. **Hardware & Model Calibration — Live** (`run-2026-12-06T18-55-08-474Z-c9904a`): **`1/1 passed`** (`0 failed`, `0 blocked`). Реальне визначення обладнання, інвентар моделей Ollama та швидке калібрування зі збереженням профілю в SQLite підтверджено.
+2. **Intelligent Resource Management — Deterministic** (`run-2026-12-06T18-50-33-179Z-e328df`): **`103/109 passed`**, **`4 failed`**, **`2 blocked`**:
+   - `[failed] tests/unit/chat-lifecycle.test.ts` (активне видалення під час генерації): `expect.poll(() => completion.mock.calls.length).toBeGreaterThan(0)` перевищило стандартний тайм-аут `1000 мс`, оскільки `Runtime.evaluateManagedResources()` виконував холодний `await hardware.detect()` (запуск `powershell.exe` > 1,5 с) на гарячому шляху `send()`. **Виправлено:** у `src/main/runtime.ts` використовується синхронний кеш `hardware.current()` та неблокуючий фоновий прогрів у `core.start()` і при відсутньому кеші, а телеметрія береться з `telemetry.latest()`.
+   - `[failed] tests/unit/resource-management.test.ts:370`: тест очікував `numCtx <= 8192` при низькому залишку RAM, але `stepContextDown(16384, 4096)` знизив на один крок до `12288`. **Виправлено:** у `src/main/resource-controller.ts` при дефіциті RAM (`freeRamMb < 2048`) стелю контексту додатково обмежено `Math.min(8192, stepContextDown(numCtx, 4096))`.
+   - `[failed] tests/unit/resource-management.test.ts:530`: тест очікував відхилення промісу `resumePlan('locked-plan')` при зміні `digest` або відсутності моделі, але `Runtime.runLongHorizonResume()` перехоплює не-abort помилки, переводить план у `paused` зі `stopReason: 'dependency_unavailable'` та записує `plan.error`. **Виправлено:** у тесті перевіряються `status === 'paused'`, `stopReason === 'dependency_unavailable'` та текст `plan.error`.
+   - `[failed] tests/e2e/resource-management.spec.ts:117`: `getByRole('button', { name: 'Перший чат' })` спрацював на дві кнопки (кнопка вибору чату та кнопка меню «Дії чату Перший чат»). **Виправлено:** додано `exact: true`.
+   - `[blocked x2] tests/unit/autonomous-behavior.test.ts`: два live-сценарії `Реальна автономна робота Qwen3.5...` залежать від `CONTINUUM_LIVE_TESTS=1` і були включені через посилання на весь файл. **Виправлено:** у `tools/test-center/recommended-tests.json` зазначено лише 5 детермінованих сценаріїв цього файлу (разом у детермінованому наборі — **107 перевірок** із **0** live-залежностей).
+3. **Agent Model Comparison — Automatic Resources** (`run-2026-12-06T18-55-54-348Z-57be99`): **`2/6 passed`**, **`4 failed`** (`Production Build` і `Сценарій C (Git C)` — `passed`; `Git A`, `Long-Horizon Live`, `Browser actions`, `Browser CSS` — відкриті).
+
+### Фактичні статичні перевірки після виправлень
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 39`, `totalTests: 168`, `issues: []`, `uncategorized: 0`, `recommended: 107`, `calibration-live: 1`, `continuum-focused: 6`).
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:139073d123fe8f9c42deb299ffa8308dca42d03934e48cfb0b932dd2b5ec362e`.
+- **Поточний статус:** детермінований набір виправлено; очікується повторний локальний прогін **Intelligent Resource Management — Deterministic** користувачем.
+
+## 6 грудня 2026 — Intelligent Resource Management, Model Selection & Settings Simplification
+
+**Implementation completed — awaiting user validation.**
+
+Реалізовано 18-етапне оновлення інтелектуального керування ресурсами, апаратного виявлення, оцінки сумісності й керованого калібрування локальних моделей, вибору моделі безпосередньо в чаті з жорстким блокуванням під час виконання та спрощення налаштувань. Автоматизовані тести після реалізації агентом не запускалися відповідно до регламенту Test Center; очікується локальна перевірка користувачем.
+
+### Ключові архітектурні зміни
+
+- **Апаратний профіль і телеметрія:** `HardwareService` (`src/main/hardware.ts`) з безпечним читанням 64-бітного `qwMemorySize` із реєстру Windows та WMI fallback (без 32-бітного переповнення `AdapterRAM`, розрізнення AMD/NVIDIA/Intel, дискретні/інтегровані/CPU-only, чесний статус `unknown`/`null` замість вигаданих значень), а також централізований `HardwareTelemetryService` (`src/main/resources.ts`, кешування 15 с / 3 с, кільцевий буфер на 60 точок, `/api/ps`).
+- **Інвентар, сумісність і калібрування моделей:** розширено `src/main/ollama.ts` (`model` override у `complete()`, `/api/version`, MoE `expert_count`), додано `ModelInventoryService` (`src/main/model-inventory.ts`, виключення embedding-only із чату), `assessModelCompatibility` (`src/main/model-compatibility.ts`) та скасовуване безпечне калібрування `ModelCalibrationService` (`src/main/model-calibration.ts`, синтетичні промпти без доступу до історії чатів/пам’яті, збереження `ModelPerformanceProfile` та `stale`-виявлення при зміні digest або обладнання).
+- **Контролер ресурсів, бюджет і планувальник пріоритетів:** `IntelligentResourceController` (`src/main/resource-controller.ts`), `computeInitialTaskBudget` і запобіжник росту бюджету при `no_progress` (`src/main/task-budget.ts`), `ResourceScheduler` (`src/main/resource-scheduler.ts`: `interactive_chat` > `plan_resume` > `service_op` > `background_autonomy` > `memory_consolidation` > `calibration`).
+- **Вибір і блокування моделі в чаті:** `Chat.model`, API `chat-model` (`src/main/core.ts`, `src/preload.ts`, `src/ui/web-api.ts`), атомарний `ModelExecutionBinding` на `AgentRun` та `ExecutionPlan`, жорстка перевірка блокування в main process та перевірка назви/digest при відновленні планів.
+- **UI та SQLite:** селектор моделі в `src/ui/Conversation.tsx` із передвідправним попередженням Vision, перегруповані налаштування в `src/ui/Pages.tsx` (Основні, Система та продуктивність, Обмеження завдань у год/хв, Локальні моделі, згорнутий блок «Налаштування для розробників» зі скиданням), ідемпотентні таблиці `hardware_profiles`/`model_profiles` та `migrateSettings()` у `src/main/database.ts`.
+
+### Підготовлені тести та рекомендовані набори Test Center
+
+- **Нові тестові файли:**
+  - `tests/unit/resource-management.test.ts` — детермінований unit/integration набір (категорії: `resource-management`, `hardware-calibration`, `model-selection`, `storage-persistence`).
+  - `tests/e2e/resource-management.spec.ts` — Playwright Web SSE UI E2E з імітацією Ollama без реальної LLM (категорії: `resource-management`, `model-selection`, `web-e2e`; залежність: `chromium`).
+  - `tests/unit/calibration-live.test.ts` — live-перевірка обладнання, інвентарю та калібрування Ollama (категорії: `hardware-calibration`, `live-ollama`; залежність: `ollama`, `CONTINUUM_LIVE_TESTS`).
+- **3 машинно-читані рекомендовані набори Test Center:**
+  1. `recommended` — **Intelligent Resource Management — Deterministic** (`tools/test-center/recommended-tests.json`): **109 перевірок**, **0 залежностей Ollama/Embeddings** (TypeScript, Production Build, нові детерміновані тести, UI E2E з моком Ollama та всі підтверджені детерміновані регресії).
+  2. `calibration-live` — **Hardware & Model Calibration — Live** (`tools/test-center/calibration-live-tests.json`): **1 перевірка** живого калібрування й збереження профілю.
+  3. `continuum-focused` — **Agent Model Comparison — Automatic Resources** (`tools/test-center/focused-tests.json`): **6 перевірок** порівняння моделей із автоматичним керуванням ресурсами (`CONTINUUM_RESOURCE_MODE`).
+
+### Фактичні статичні перевірки
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 39`, `totalTests: 168`, `issues: []`, `uncategorized: 0`, `recommended: 109`, `calibration-live: 1`, `continuum-focused: 6`).
+- Перевірка нульових залежностей Ollama/Embeddings у `tools/test-center/recommended-tests.json` — пройдено (`26` записів, `ollama_or_embed_deps: []`).
+- Перевірка коментарів та `any` у 29 змінених/створених кодових файлах — **0 порушень**.
+- `git diff --check` — **exit 0**.
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:1f25c369f7958c40d00640f98defc851baba102feee5cf4249c91e6aef2ea543`.
+
 ## 6 грудня 2026 — Development Checkpoint
 
 Контрольна точка охоплює взаємозалежні зміни попередніх етапів (`Adaptive Task Budget`, `Test Center Integration`, `Chat Lifecycle & Memory Retention Management`, `Full Regression Stabilization` та `Deterministic Agent Execution Stabilization`). Версія **не є повністю стабільною або готовою до релізу**.
