@@ -48,22 +48,51 @@ function inside(root: string, path: string) {
   return rest !== '..' && !rest.startsWith('..' + sep) && !isAbsolute(rest);
 }
 
-function normalizeRelative(name: string) {
+export class WorkspacePathError extends Error {
+  constructor(readonly code: 'outside_workspace' | 'invalid_path' | 'redirected_path' | 'path_missing', message: string) {
+    super(message);
+  }
+
+  readonly suggestedAction = 'Використай шлях від кореня активного простору. Передай "." у workspace_list, щоб побачити доступні файли. Продовжуй роботу в цьому просторі.';
+}
+
+export function workspaceRelativePath(space: Workspace, name: string) {
   let clean = name.replaceAll('\\', '/').trim();
-  while (clean.startsWith('./')) clean = clean.slice(2);
-  if (clean === '.') return '';
+  if (clean.split('/').includes('..') || clean.startsWith('//') || /^[a-z]:(?!\/)/iu.test(clean)) {
+    throw new WorkspacePathError('invalid_path', 'Шлях заборонено.');
+  }
+  if (isAbsolute(clean)) {
+    const root = space.root.replaceAll('\\', '/').replace(/\/$/u, '');
+    const drive = /^[a-z]:\//iu.test(clean);
+    if (drive !== /^[a-z]:\//iu.test(root) || (process.platform === 'win32' && !drive)) {
+      throw new WorkspacePathError('outside_workspace', 'Шлях за межами дозволеного простору.');
+    }
+    const rawParts = clean.slice(drive ? 3 : 1).split('/').filter(Boolean);
+    if (rawParts.some(part => part === '.' || /[<>:"|?*\u0000-\u001F]|[ .]$/u.test(part))) {
+      throw new WorkspacePathError('invalid_path', 'Шлях заборонено.');
+    }
+    if (!inside(space.root, clean)) throw new WorkspacePathError('outside_workspace', 'Шлях за межами дозволеного простору.');
+    clean = relative(space.root, clean).replaceAll('\\', '/');
+  } else {
+    clean = clean.split('/').filter(part => part && part !== '.').join('/');
+  }
+  validateRelative(clean);
   return clean;
 }
 
 function validateRelative(name: string) {
   if (name && (isAbsolute(name) || name.split(/[\\/]/u).some(part => !part || part === '.' || part === '..' || /[<>:"|?*\u0000-\u001F]|[ .]$/u.test(part) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(part) || isBlockedSegment(part)))) {
-    throw new Error('Шлях заборонено.');
+    throw new WorkspacePathError('invalid_path', 'Шлях заборонено.');
   }
 }
 
 function assertRoot(space: Workspace) {
-  if (realpathSync.native(space.root).toLowerCase() !== normalize(space.root).toLowerCase()) {
-    throw new Error('Шлях за межами дозволеного простору.');
+  let canonical: string;
+  try { canonical = realpathSync.native(space.root); } catch {
+    throw new WorkspacePathError('path_missing', 'Корінь робочого простору недоступний.');
+  }
+  if (relative(normalize(space.root), canonical)) {
+    throw new WorkspacePathError('redirected_path', 'Корінь робочого простору перенаправлено.');
   }
 }
 
@@ -76,11 +105,11 @@ export function pickWorkspace(path: string): Workspace {
 }
 
 function resolveInside(space: Workspace, name: string, allowMissing = false) {
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   validateRelative(normalized);
   if (!space.directory && normalized) throw new Error('Дозволено доступ лише до вибраного файлу.');
   const target = resolve(space.root, normalized);
-  if (!inside(space.root, target)) throw new Error('Шлях за межами дозволеного простору.');
+  if (!inside(space.root, target)) throw new WorkspacePathError('outside_workspace', 'Шлях за межами дозволеного простору.');
   assertRoot(space);
   let cursor = space.root;
   const parts = relative(space.root, target).split(sep).filter(Boolean);
@@ -88,9 +117,11 @@ function resolveInside(space: Workspace, name: string, allowMissing = false) {
     cursor = join(cursor, part);
     const stat = lstatSync(cursor, { throwIfNoEntry: false });
     if (!stat && allowMissing && index === parts.length - 1) break;
-    if (!stat || stat.isSymbolicLink() || !inside(space.root, realpathSync.native(cursor))) {
-      throw new Error('Недоступний шлях або перенаправлення.');
-    }
+    if (!stat) throw new WorkspacePathError('path_missing', 'Шлях не існує в активному просторі.');
+    if (stat.isSymbolicLink()) throw new WorkspacePathError('redirected_path', 'Перенаправлення шляху заборонено.');
+    const canonical = realpathSync.native(cursor);
+    if (!inside(space.root, canonical)) throw new WorkspacePathError('outside_workspace', 'Шлях за межами дозволеного простору.');
+    validateRelative(relative(space.root, canonical));
   }
   return target;
 }
@@ -108,11 +139,11 @@ export function projectPathFor(space: Workspace, name: string, perm: WorkspacePe
 function ensureDirectoryWithPermission(space: Workspace, name: string) {
   if (!hasPermission(space, 'mkdir')) throw new Error('Робочий простір не має дозволу на створення папок.');
   if (!space.directory) throw new Error('Для створення папок потрібен робочий простір папки.');
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   validateRelative(normalized);
   assertRoot(space);
   const target = resolve(space.root, normalized);
-  if (!inside(space.root, target)) throw new Error('Шлях за межами дозволеного простору.');
+  if (!inside(space.root, target)) throw new WorkspacePathError('outside_workspace', 'Шлях за межами дозволеного простору.');
   let cursor = space.root;
   const parts = relative(space.root, target).split(sep).filter(Boolean);
   for (const part of parts) {
@@ -122,9 +153,12 @@ function ensureDirectoryWithPermission(space: Workspace, name: string) {
       mkdirSync(cursor);
       stat = lstatSync(cursor, { throwIfNoEntry: false });
     }
-    if (!stat || stat.isSymbolicLink() || !stat.isDirectory() || !inside(space.root, realpathSync.native(cursor))) {
-      throw new Error('Недоступний шлях або перенаправлення.');
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new WorkspacePathError(!stat ? 'path_missing' : 'redirected_path', 'Недоступний шлях або перенаправлення.');
     }
+    const canonical = realpathSync.native(cursor);
+    if (!inside(space.root, canonical)) throw new WorkspacePathError('outside_workspace', 'Шлях за межами дозволеного простору.');
+    validateRelative(relative(space.root, canonical));
   }
   return target;
 }
@@ -209,7 +243,7 @@ function entries(space: Workspace, name: string) {
   if (!space.directory) return [{ path: '', name: space.name, directory: false }];
   const directory = projectPath(space, name, 'read');
   const candidates = readdirSync(directory, { withFileTypes: true }).filter(entry => !isBlockedSegment(entry.name) && (entry.isDirectory() || entry.isFile())).slice(0, 500);
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   const results = candidates.map(entry => ({ name: entry.name, path: normalized ? normalized + '/' + entry.name : entry.name, directory: entry.isDirectory() }));
   if (existsSync(join(space.root, '.git'))) {
     try {
@@ -221,7 +255,7 @@ function entries(space: Workspace, name: string) {
 }
 
 export function tree(space: Workspace, name: string) {
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   projectPath(space, normalized, 'read');
   return entries(space, normalized).sort((first, second) => Number(second.directory) - Number(first.directory) || first.name.localeCompare(second.name));
 }
@@ -281,7 +315,7 @@ function parentRelative(normalized: string) {
 }
 
 export function createFile(store: Store, space: Workspace, name: string, text: string): { revision: Revision; added: number; removed: number; hash: string } {
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   if (!normalized && space.directory) throw new Error('Вкажіть ім’я файлу.');
   validateRelative(normalized);
   if (!hasPermission(space, 'create')) throw new Error('Робочий простір не має дозволу на створення файлів.');
@@ -301,7 +335,7 @@ export function createFile(store: Store, space: Workspace, name: string, text: s
 }
 
 export function save(store: Store, space: Workspace, name: string, text: string, expectedHash?: string): Revision {
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   if (!normalized && space.directory) throw new Error('Вкажіть ім’я файлу.');
   validateRelative(normalized);
   const parent = parentRelative(normalized);
@@ -330,7 +364,7 @@ export function applyPatch(
   edits: Array<{ target: string; replacement: string }>,
   expectedHash?: string,
 ): { revision: Revision; added: number; removed: number; hash: string; diff: string } {
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   if (!normalized && space.directory) throw new Error('Вкажіть ім’я файлу.');
   if (!edits.length) throw new Error('Передайте принаймні одну зміну для patch.');
   const path = projectPathFor(space, normalized, 'edit');
@@ -357,7 +391,7 @@ export function applyPatch(
 }
 
 export function fileDiff(store: Store, space: Workspace, name: string): { path: string; added: number; removed: number; diff: string; hasRevision: boolean } {
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   const path = projectPathFor(space, normalized, 'read');
   const current = readText(path);
   const key = space.id + ':' + normalized;
@@ -402,7 +436,7 @@ function readOptionalText(path: string) {
 }
 
 export function countDeleteTargets(space: Workspace, name: string): number {
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   if (!space.directory || !normalized) return 0;
   const target = projectPathFor(space, normalized, 'delete');
   const stat = lstatSync(target);
@@ -412,7 +446,7 @@ export function countDeleteTargets(space: Workspace, name: string): number {
 }
 
 export function remove(store: Store, space: Workspace, name: string): string[] {
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   if (!space.directory) throw new Error('Видалення доступне лише всередині робочої папки.');
   if (!normalized) throw new Error('Не можна видалити кореневу папку простору.');
   const target = projectPathFor(space, normalized, 'delete');
@@ -451,8 +485,8 @@ export function remove(store: Store, space: Workspace, name: string): string[] {
 }
 
 export function move(store: Store, space: Workspace, from: string, to: string) {
-  const normalizedFrom = normalizeRelative(from);
-  const normalizedTo = normalizeRelative(to);
+  const normalizedFrom = workspaceRelativePath(space, from);
+  const normalizedTo = workspaceRelativePath(space, to);
   if (!space.directory) throw new Error('Переміщення доступне лише всередині робочої папки.');
   if (!normalizedFrom || !normalizedTo) throw new Error('Вкажіть вихідний і цільовий шляхи.');
   if (normalizedFrom.toLowerCase() === normalizedTo.toLowerCase()) throw new Error('Вихідний і цільовий шляхи збігаються.');
@@ -511,7 +545,7 @@ export function deletedRevisions(store: Store, space: Workspace): Revision[] {
 export function restore(store: Store, space: Workspace, id: string) {
   const revision = store.item('revisions', id);
   if (!revision.path.startsWith(space.id + ':')) throw new Error('Версія належить іншому простору.');
-  const name = normalizeRelative(revision.path.slice(space.id.length + 1));
+  const name = workspaceRelativePath(space, revision.path.slice(space.id.length + 1));
   if (revision.after === null) {
     if (revision.before === null) throw new Error('Немає збереженого вмісту для відновлення.');
     const parent = parentRelative(name);
@@ -535,7 +569,7 @@ export function restore(store: Store, space: Workspace, id: string) {
 }
 
 export function makeDirectory(space: Workspace, name: string) {
-  const normalized = normalizeRelative(name);
+  const normalized = workspaceRelativePath(space, name);
   if (!normalized) throw new Error('Вкажіть назву папки.');
   ensureDirectoryWithPermission(space, normalized);
 }

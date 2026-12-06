@@ -103,18 +103,17 @@ export function verifyBrowserCompletion(input: BrowserVerificationInput): Browse
   const browserInspectOps = completed.filter(op => op.tool === 'browser_inspect');
   const allBrowserOps = [...browserTabOps, ...browserInspectOps];
   const completedActions = allBrowserOps.map(op => `${op.tool}:${op.target ?? ''}`);
+  const measurements = allBrowserOps.flatMap(op => {
+    const match = / · (\d+)x\d+ · (no-overflow|overflow)$/u.exec(op.result ?? '');
+    if (!match) return [];
+    return [{ at: opTimestamp(op), width: Number(match[1]), overflow: match[2] === 'overflow' }];
+  }).sort((a, b) => a.at - b.at);
 
-  let latestOverflow: boolean | null = null;
-  const sortedBrowserOps = [...allBrowserOps].sort((a, b) => opTimestamp(a) - opTimestamp(b));
-  for (const op of sortedBrowserOps) {
-    const info = op.result ?? '';
-    if (info.includes('· no-overflow')) latestOverflow = false;
-    else if (info.includes('· overflow')) latestOverflow = true;
-  }
+  const latestOverflow = measurements.at(-1)?.overflow ?? null;
 
   const screenshotOps = completed.filter(op => Boolean(op.imageAttachment));
   const screenshotsCount = screenshotOps.length;
-  const writeOps = completed.filter(op => writeToolNames.has(op.tool));
+  const writeOps = completed.filter(op => writeToolNames.has(op.tool) && Boolean(op.change));
   const lastEditAt = writeOps.length ? Math.max(...writeOps.map(opTimestamp)) : 0;
 
   let postEditRechecked = false;
@@ -127,9 +126,10 @@ export function verifyBrowserCompletion(input: BrowserVerificationInput): Browse
     );
   }
 
+  const actionRequest = req.expectsBrowserTab || /(?:відкри|оглянь|дослід|натисн|прокрут|зроби|змін|перевір|виправ|\b(?:open|inspect|click|scroll|resize|capture)\b)/iu.test(input.text);
   const required =
     !input.isStage
-      ? req.needsOpen && (input.hasBrowserTab || input.hasBrowserInspect)
+      ? req.needsOpen && actionRequest && (input.hasBrowserTab || input.hasBrowserInspect)
       : req.needsOpen && (req.expectsBrowserTab ? input.hasBrowserTab : input.hasBrowserInspect || input.hasBrowserTab);
 
   if (!required) {
@@ -148,7 +148,8 @@ export function verifyBrowserCompletion(input: BrowserVerificationInput): Browse
   const missing: string[] = [];
 
   if (req.expectsBrowserTab && input.hasBrowserTab) {
-    if (!browserTabOps.some(op => op.target === 'go' || op.target === 'new-tab')) {
+    const explicitGo = /(?:\bgo\b|відкри[йт][^.!?\n]*https?:)/iu.test(input.text);
+    if (!browserTabOps.some(op => op.target === 'go' || (!explicitGo && op.target === 'new-tab'))) {
       missing.push('Відкрити сторінку через browser_tab (action="go")');
     }
   } else if (req.needsOpen && !allBrowserOps.length) {
@@ -189,10 +190,16 @@ export function verifyBrowserCompletion(input: BrowserVerificationInput): Browse
     missing.push('Прокрутити сторінку через browser_tab (action="scroll")');
   }
 
-  if (req.needsScreenshot && input.supportsVision) {
+  if (req.needsScreenshot && !input.supportsVision && req.expectsBrowserTab) {
+    missing.push('Для підтвердження скриншота потрібна модель із підтримкою Vision.');
+  } else if (req.needsScreenshot && input.supportsVision) {
     const hasTabShot = browserTabOps.some(op => op.target === 'screenshot' && Boolean(op.imageAttachment));
     if (req.expectsTwoScreenshots && !input.isStage) {
-      if (screenshotsCount < 2) {
+      const beforeAndAfter = lastEditAt > 0 && screenshotOps.some(op => opTimestamp(op) <= lastEditAt) &&
+        screenshotOps.some(op => opTimestamp(op) >= lastEditAt) &&
+        screenshotOps.filter(op => opTimestamp(op) >= lastEditAt).some(after =>
+          screenshotOps.some(before => before !== after && opTimestamp(before) <= lastEditAt));
+      if (screenshotsCount < 2 || (req.needsFileEdit && !beforeAndAfter)) {
         missing.push(
           input.hasBrowserTab
             ? 'Зробити скриншоти до та після редагування через browser_tab (action="screenshot")'
@@ -222,23 +229,37 @@ export function verifyBrowserCompletion(input: BrowserVerificationInput): Browse
   }
 
   if (req.needsPostEditRecheck && lastEditAt > 0) {
-    const refreshedAfterEdit = allBrowserOps.some(
+    const refreshAt = Math.min(...allBrowserOps.filter(
       op =>
         opTimestamp(op) >= lastEditAt &&
-        (op.tool === 'browser_inspect' ||
+        ((op.tool === 'browser_inspect' && op.target !== 'currentTab') ||
           (op.tool === 'browser_tab' && ['reload', 'go', 'new-tab'].includes(op.target ?? ''))),
-    );
+    ).map(opTimestamp));
     const inspectedAfterEdit = allBrowserOps.some(
       op =>
-        opTimestamp(op) >= lastEditAt &&
+        opTimestamp(op) >= refreshAt &&
         (op.tool === 'browser_inspect' ||
           (op.tool === 'browser_tab' && ['inspect', 'screenshot', 'viewport'].includes(op.target ?? ''))),
     );
-    if (!refreshedAfterEdit || !inspectedAfterEdit) {
+    if (!inspectedAfterEdit) {
       missing.push('Після редагування файлу оновити сторінку та повторно перевірити верстку/скриншот');
     }
-    if (req.expectsNoOverflow && latestOverflow === true) {
-      missing.push('Горизонтальне переповнення (overflow) досі присутнє після останніх змін');
+    if (req.expectsNoOverflow) {
+      const priorWidths = new Set(measurements.filter(item => item.overflow && item.at <= lastEditAt).map(item => item.width));
+      if (!input.isStage) {
+        for (const match of input.text.matchAll(/(?:на ширин[іах]+|at widths?)\s+(\d{3,4})(?:\s*(?:,|та|і|and)\s*(\d{3,4}))?/giu)) {
+          priorWidths.add(Number(match[1]));
+          if (match[2]) priorWidths.add(Number(match[2]));
+        }
+      }
+      const after = measurements.filter(item => item.at >= refreshAt);
+      const unchecked = [...priorWidths].filter(width => after.findLast(item => item.width === width)?.overflow !== false);
+      if (after.at(-1)?.overflow || unchecked.length ||
+          (!input.isStage && !after.length)) {
+        missing.push(unchecked.length
+          ? 'Після правок підтвердити відсутність горизонтального переповнення (overflow) на ширині ' + unchecked.join(', ') + ' px.'
+          : 'Після правок підтвердити відсутність горизонтального переповнення (overflow).');
+      }
     }
   }
 

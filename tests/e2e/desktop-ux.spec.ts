@@ -1,3 +1,4 @@
+import { recordTestEvidence } from '../test-evidence';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -100,6 +101,7 @@ test('Desktop UX: буфер обміну, копіювання коду, окр
     await page.getByRole('button', { name: 'Надіслати', exact: true }).click();
     await expect(page.locator('.message--user').filter({ hasText: 'Що на цьому зображенні?' }).locator('.message__images img')).toHaveCount(1);
     await expect(page.getByRole('button', { name: 'Повторити відповідь' })).toBeVisible({ timeout: 90_000 });
+    recordTestEvidence({ label: 'Desktop UX — сповіщення після зображення', alerts: (await page.getByRole('alert').allTextContents()).slice(0, 5).map(text => text.slice(0, 240)) });
     await expect(page.getByRole('alert')).toHaveCount(0);
 
     await page.getByRole('navigation').getByRole('button', { name: 'Налаштування', exact: true }).click();

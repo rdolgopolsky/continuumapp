@@ -25,6 +25,7 @@ function op(partial: Partial<AgentOperation> & { tool: string }): AgentOperation
     startedAt: partial.startedAt ?? 100,
     finishedAt: partial.finishedAt ?? 150,
     result: partial.result,
+    change: partial.change,
     imageAttachment: partial.imageAttachment,
   };
 }
@@ -101,7 +102,7 @@ describe('Browser Tool Execution & Vision Grounding Verification', () => {
         op({ tool: 'browser_tab', target: 'go', finishedAt: 100 }),
         op({ tool: 'browser_tab', target: 'inspect', finishedAt: 120, imageAttachment: undefined, result: 'Site · 390x844 · overflow' }),
         op({ tool: 'browser_tab', target: 'screenshot', finishedAt: 130, imageAttachment: { attachmentId: 'a1', artifactId: 'r1' } }),
-        op({ tool: 'workspace_apply_patch', target: 'style.css', finishedAt: 200 }),
+        op({ tool: 'workspace_apply_patch', target: 'style.css', change: { path: 'style.css', kind: 'edit', added: 1, removed: 1 }, finishedAt: 200 }),
         op({ tool: 'browser_tab', target: 'reload', finishedAt: 250, result: 'Site · 390x844 · overflow' }),
         op({ tool: 'browser_tab', target: 'screenshot', finishedAt: 260, imageAttachment: { attachmentId: 'a2', artifactId: 'r2' }, result: 'Site · 390x844 · overflow' }),
       ],
@@ -119,7 +120,7 @@ describe('Browser Tool Execution & Vision Grounding Verification', () => {
         op({ tool: 'browser_tab', target: 'go', finishedAt: 100 }),
         op({ tool: 'browser_tab', target: 'inspect', finishedAt: 120, result: 'Site · 390x844 · overflow' }),
         op({ tool: 'browser_tab', target: 'screenshot', finishedAt: 130, imageAttachment: { attachmentId: 'a1', artifactId: 'r1' } }),
-        op({ tool: 'workspace_apply_patch', target: 'style.css', finishedAt: 200 }),
+        op({ tool: 'workspace_apply_patch', target: 'style.css', change: { path: 'style.css', kind: 'edit', added: 1, removed: 1 }, finishedAt: 200 }),
         op({ tool: 'browser_tab', target: 'reload', finishedAt: 250, result: 'Site · 390x844 · no-overflow' }),
         op({ tool: 'browser_tab', target: 'screenshot', finishedAt: 260, imageAttachment: { attachmentId: 'a2', artifactId: 'r2' }, result: 'Site · 390x844 · no-overflow' }),
       ],
@@ -129,6 +130,23 @@ describe('Browser Tool Execution & Vision Grounding Verification', () => {
       supportsVision: true,
     });
     expect(fixedAll.passed).toBe(true);
+
+    const wrongWidth = verifyBrowserCompletion({
+      text: fixPrompt,
+      operations: [
+        op({ tool: 'browser_tab', target: 'go', finishedAt: 100 }),
+        op({ tool: 'browser_tab', target: 'inspect', finishedAt: 120, result: 'Site · 390x844 · overflow' }),
+        op({ tool: 'browser_tab', target: 'screenshot', finishedAt: 130, imageAttachment: { attachmentId: 'a1', artifactId: 'r1' } }),
+        op({ tool: 'workspace_apply_patch', target: 'style.css', change: { path: 'style.css', kind: 'edit', added: 1, removed: 1 }, finishedAt: 200 }),
+        op({ tool: 'browser_tab', target: 'reload', finishedAt: 250, result: 'Site · 1280x844 · no-overflow' }),
+        op({ tool: 'browser_tab', target: 'screenshot', finishedAt: 260, imageAttachment: { attachmentId: 'a2', artifactId: 'r2' }, result: 'Site · 1280x844 · no-overflow' }),
+      ],
+      hasBrowserTab: true,
+      hasBrowserInspect: true,
+      supportsVision: true,
+    });
+    expect(wrongWidth.passed).toBe(false);
+    expect(wrongWidth.missing.join(' ')).toContain('на ширині 390 px');
   });
 
   it('підтримує іменовані аргументи browser_tab і повертає структуровані дані елемента та батьківського контейнера', async () => {
@@ -287,6 +305,16 @@ describe('Browser Tool Execution & Vision Grounding Verification', () => {
       originalPrompt,
     });
     expect(startRes.passed).toBe(true);
+    const writeStage = {
+      ...startStage,
+      id: 'write_css',
+      title: 'Аналіз стилів',
+      objective: 'Аналіз style.css та запис змін після діагностики',
+      acceptanceCriteria: ['Зміни внесені у style.css'],
+    };
+    const readOnly = verifyStageEvidence(space, writeStage, [op({ tool: 'workspace_read', target: 'style.css' })], new Map());
+    expect(readOnly.passed).toBe(false);
+    expect(readOnly.summary).toContain('зміну або створення файлів');
 
     const openTabStage = {
       id: 'open_tab',
@@ -424,7 +452,7 @@ describe('Browser Tool Execution & Vision Grounding Verification', () => {
       operations: [
         op({ tool: 'browser_tab', target: 'go', finishedAt: 100 }),
         op({ tool: 'browser_tab', target: 'screenshot', finishedAt: 120, imageAttachment: { attachmentId: 'a1', artifactId: 'r1' } }),
-        op({ tool: 'workspace_apply_patch', target: 'style.css', finishedAt: 200 }),
+        op({ tool: 'workspace_apply_patch', target: 'style.css', change: { path: 'style.css', kind: 'edit', added: 1, removed: 1 }, finishedAt: 200 }),
         op({ tool: 'browser_tab', target: 'reload', finishedAt: 250, result: 'Site · 390x844 · no-overflow' }),
       ],
       hasBrowserTab: true,

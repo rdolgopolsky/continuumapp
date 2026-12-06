@@ -1,8 +1,7 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync } from 'node:fs';
 import type { ActivatedSkill, Chat, PlanStage, SkillRecord, Workspace } from '../../contracts';
 import { estimateTokens } from '../context-budget';
-import { hasPermission } from '../workspaces';
+import { hasPermission, projectPathFor, readText } from '../workspaces';
 import type { SkillEngine } from './skill-engine';
 
 export interface WorkspaceTechProfile {
@@ -35,13 +34,13 @@ export function detectWorkspaceTechProfile(space?: Workspace): WorkspaceTechProf
     hasJs: false,
     signals: [],
   };
-  if (!space || !space.directory || !existsSync(space.root)) return empty;
+  if (!space || !space.directory || !hasPermission(space, 'read')) return empty;
 
   const signals = new Set<string>();
   const profile = { ...empty };
 
   try {
-    const entries = readdirSync(space.root, { withFileTypes: true }).slice(0, 120);
+    const entries = readdirSync(projectPathFor(space, '.', 'read'), { withFileTypes: true }).slice(0, 120);
     const names = new Set(entries.map(e => e.name.toLowerCase()));
 
     if (names.has('.git')) {
@@ -82,7 +81,7 @@ export function detectWorkspaceTechProfile(space?: Workspace): WorkspaceTechProf
     }
     if (names.has('src')) {
       try {
-        const srcEntries = readdirSync(join(space.root, 'src')).slice(0, 80).map(n => n.toLowerCase());
+        const srcEntries = readdirSync(projectPathFor(space, 'src', 'read')).slice(0, 80).map(n => n.toLowerCase());
         if (srcEntries.some(n => n.endsWith('.scss') || n === 'scss' || n === 'styles')) {
           profile.hasScss = true;
           signals.add('scss');
@@ -101,7 +100,7 @@ export function detectWorkspaceTechProfile(space?: Workspace): WorkspaceTechProf
     if (names.has('package.json')) {
       profile.hasPackageJson = true;
       try {
-        const pkg = JSON.parse(readFileSync(join(space.root, 'package.json'), 'utf8')) as {
+        const pkg = JSON.parse(readText(projectPathFor(space, 'package.json', 'read'), 128 * 1024)) as {
           dependencies?: Record<string, string>;
           devDependencies?: Record<string, string>;
           scripts?: Record<string, string>;
@@ -127,6 +126,8 @@ export function detectWorkspaceTechProfile(space?: Workspace): WorkspaceTechProf
           profile.hasPlaywright = true;
           signals.add('playwright');
         }
+        if (allDeps.has('vite') || scriptStr.includes('vite')) signals.add('vite');
+        if (allDeps.has('typescript') || names.has('tsconfig.json')) signals.add('typescript');
         if (allDeps.has('gsap')) {
           profile.hasGsap = true;
           signals.add('gsap');

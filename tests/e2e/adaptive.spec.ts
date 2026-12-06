@@ -35,7 +35,8 @@ test.describe('Adaptive Model Parameter Management E2E (Electron + Web)', () => 
       unread: 0,
       created: Date.now(),
     });
-    seeded.settings({ ...seeded.settings(), model: 'qwen3.5:9b' });
+    const testModel = process.env.CONTINUUM_MODEL?.trim() || 'qwen3.5:9b';
+    seeded.settings({ ...seeded.settings(), model: testModel });
     seeded.db.close();
 
     let session = await launchDesktop(dataDir);
@@ -44,7 +45,7 @@ test.describe('Adaptive Model Parameter Management E2E (Electron + Web)', () => 
       await page.getByRole('button', { name: 'Налаштування', exact: true }).click();
       await expect(page.getByText(/програмним орієнтиром/u)).toBeVisible();
 
-      const modeSelect = page.getByLabel('Адаптивний підбір параметрів');
+      const modeSelect = page.getByLabel('Режим управління ресурсами');
       await expect(modeSelect).toHaveValue('auto');
       await modeSelect.selectOption('manual');
 
@@ -60,13 +61,13 @@ test.describe('Adaptive Model Parameter Management E2E (Electron + Web)', () => 
     try {
       const { page } = session;
       await page.getByRole('button', { name: 'Налаштування', exact: true }).click();
-      await expect(page.getByLabel('Адаптивний підбір параметрів')).toHaveValue('manual');
+      await expect(page.getByLabel('Режим управління ресурсами')).toHaveValue('manual');
       await expect(page.getByLabel('Програмний орієнтир VRAM, МБ')).toHaveValue('12288');
 
-      await page.getByLabel('Адаптивний підбір параметрів').selectOption('auto');
+      await page.getByLabel('Режим управління ресурсами').selectOption('auto');
       await page.waitForTimeout(300);
 
-      await page.getByRole('button', { name: 'Адаптивний чат' }).click();
+      await page.getByRole('button', { name: 'Адаптивний чат', exact: true }).click();
       await page.getByRole('textbox', { name: 'Повідомлення', exact: true }).fill('Прочитай info.txt і назви ADAPTIVE_E2E_CODE.');
       await page.getByRole('button', { name: 'Надіслати', exact: true }).click();
 
@@ -90,12 +91,13 @@ test.describe('Adaptive Model Parameter Management E2E (Electron + Web)', () => 
       await expect(page.getByRole('navigation')).toBeVisible();
 
       await page.getByRole('button', { name: 'Налаштування', exact: true }).click();
-      await expect(page.getByLabel('Адаптивний підбір параметрів')).toHaveValue('auto');
+      await expect(page.getByLabel('Режим управління ресурсами')).toHaveValue('auto');
+      await page.getByText('Розширені параметри', { exact: true }).click();
       await page.getByLabel('Режим Thinking').selectOption('off');
       await expect(page.getByLabel('Режим Thinking')).toHaveValue('off');
       await expect(page.getByText(/програмним орієнтиром/u)).toBeVisible();
 
-      await page.getByRole('button', { name: 'Новий чат' }).click();
+      await page.getByRole('button', { name: 'Новий чат', exact: true }).click();
       await page.getByRole('textbox', { name: 'Повідомлення', exact: true }).fill('Відповідай одним словом: УКРАЇНА');
       await page.getByRole('button', { name: 'Надіслати', exact: true }).click();
 

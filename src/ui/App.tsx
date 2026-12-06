@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, PointerEvent } from 'react';
-import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, CodeXml, Folder, Globe2, History, LayoutGrid, MessageSquare, PanelLeft, PanelRight, Plus, Settings2, Shield, Sparkles, X } from 'lucide-react';
+import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, CodeXml, Folder, Globe2, History, LayoutGrid, PanelLeft, PanelRight, Plus, Settings2, Shield, Sparkles, X } from 'lucide-react';
 import type { ActivityEvent, AgentRun, Chat, Entry, ExecutionPlan, Message, Metrics, PlanEvent, Settings, State, StreamEvent, WorkspacePermissions } from '../contracts';
 import { access, api, bytes, date, eventName, IconButton, Timeline } from './controls';
+import { ChatLifecycle, ChatPrivacy } from './ChatLifecycle';
 import { Conversation } from './Conversation';
 import type { Capture, PastedImage } from './Conversation';
 import { WorkspaceView, Tree } from './WorkspaceView';
@@ -66,7 +67,7 @@ export function App() {
   const effectiveSpaceId = view === 'chat' && currentChat?.workspace ? currentChat.workspace : spaceId;
   const space = state?.workspaces.find(item => item.id === effectiveSpaceId);
   const settings = state?.settings;
-  const unread = state?.chats.reduce((sum, item) => sum + item.unread, 0) ?? 0;
+  const unread = state?.chats.filter(item => !item.archived && !item.deleting).reduce((sum, item) => sum + item.unread, 0) ?? 0;
 
   function updateDraft(key: string, updater: (draft: ComposerDraft) => ComposerDraft) {
     setDrafts(previous => ({ ...previous, [key]: updater(previous[key] ?? emptyDraft) }));
@@ -83,7 +84,11 @@ export function App() {
 
   useEffect(() => {
     void run(async () => setState(await api.state()));
-    const unsub = api.onState(setState);
+    const unsub = api.onState(latest => {
+      const id = active.current;
+      if (id && !latest.chats.some(item => item.id === id)) clearDeletedChat(id);
+      setState(latest);
+    });
     const track = async () => {
       try { setHealth(await api.metrics()); } catch { setHealth(undefined); }
     };
@@ -163,6 +168,14 @@ export function App() {
     if (clearNewDraft) setDrafts(previous => ({ ...previous, __new__: emptyDraft }));
     setBrowserActivity(undefined);
     setView('chat');
+  }
+
+  function clearDeletedChat(id: string) {
+    setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== id)));
+    if (active.current === id) {
+      setBrowserOpen(false);
+      fresh();
+    }
   }
 
   async function openChat(item: Chat) {
@@ -292,18 +305,26 @@ export function App() {
 
   const title = view === 'chat' ? currentChat?.title ?? 'Новий чат' : view === 'inbox' ? 'Вхідні' : sections.find(section => section[0] === view)?.[1];
 
-  const showBrowser = view === 'chat' && browserOpen && currentChat;
+  const showBrowser = view === 'chat' && browserOpen && currentChat && !currentChat.archived && !currentChat.deleting;
   const rightWidth = showBrowser && browserExpanded ? 'min(65vw, 950px)' : `${showBrowser ? Math.max(330, rightPreview ?? (settings?.right || 400)) : rightPreview ?? settings?.right ?? 290}px`;
 
   return <div className="shell" data-theme={settings?.theme ?? 'dark'} style={{ gridTemplateColumns: `${leftPreview ?? settings?.left ?? 235}px minmax(0,1fr) ${rightWidth}` }}>
     <aside className="sidebar">
       <div className="brand"><div className="brand__mark"><Atom size={22} /></div><div><strong>Continuum</strong><small>Локальний агент</small></div></div>
       <button className="button button--primary sidebar__new" onClick={() => fresh(true)}><Plus size={17} />Новий чат</button>
+      <button className="button sidebar__temporary" onClick={() => void run(async () => {
+        const created = await api.newTemporaryChat(space?.id);
+        setState(await api.state());
+        await openChat(created);
+      })}>Тимчасовий чат</button>
       <nav className="navigation" aria-label="Навігація">
         <button className={view === 'inbox' ? 'navigation__item navigation__item--active' : 'navigation__item'} onClick={() => go('inbox')}><Bell size={16} />Вхідні{unread > 0 && <b className="navigation__count">{unread}</b>}</button>
         {sections.map(([key, label, Icon]) => <button key={key} className={view === key ? 'navigation__item navigation__item--active' : 'navigation__item'} onClick={() => go(key)}><Icon size={16} />{label}</button>)}
       </nav>
-      <div className="sidebar__history"><h2>Історія чатів</h2>{state?.chats.filter(item => !item.autonomous).map(item => <button key={item.id} className="navigation__item" onClick={() => void openChat(item)}><MessageSquare size={14} /><span>{item.title}</span>{item.unread > 0 && <b className="navigation__count">{item.unread}</b>}</button>)}</div>
+      <ChatLifecycle key={state?.profile} state={state} current={currentChat} open={item => void openChat(item)} update={(latest, deletedId) => {
+        if (deletedId) clearDeletedChat(deletedId);
+        setState(latest);
+      }} />
       <div className="sidebar__status"><i data-online={health?.online ?? false} />{health?.online ? 'Ollama підключено' : 'Ollama недоступна'}</div>
       {Boolean(settings?.left) && <div className="sidebar__resize" onPointerDown={event => drag('left', event)} />}
     </aside>
@@ -311,7 +332,7 @@ export function App() {
       <header className="topbar"><div className="topbar__title"><span>Continuum</span><ChevronRight size={14} /><strong>{title}</strong></div>{settings && <div className="topbar__actions">
         <IconButton label="Ліва панель" onClick={() => void modify({ left: settings.left ? 0 : 235 })}><PanelLeft size={17} /></IconButton>
         <IconButton label="Права панель" onClick={() => void modify({ right: settings.right ? 0 : 290 })}><PanelRight size={17} /></IconButton>
-        {view === 'chat' && <IconButton label={showBrowser ? 'Приховати браузер чату' : 'Відкрити браузер чату'} onClick={() => {
+        {view === 'chat' && !currentChat?.archived && !currentChat?.deleting && <IconButton label={showBrowser ? 'Приховати браузер чату' : 'Відкрити браузер чату'} onClick={() => {
           if (currentChat) {
             setBrowserOpen(!showBrowser);
           } else {
@@ -326,8 +347,9 @@ export function App() {
         <IconButton label="Аварійна зупинка" onClick={() => void run(() => api.emergency())}><CircleStop size={17} /></IconButton>
       </div>}</header>
       {error && <div className="alert" role="alert"><span>{error}</span><IconButton label="Закрити повідомлення" onClick={() => setError('')}><X size={16} /></IconButton></div>}
+      {view === 'chat' && currentChat && <ChatPrivacy key={'privacy:' + currentChat.id} chat={currentChat} update={setState} />}
       {view === 'chat' ? <Conversation
-        key={draftKey}
+        key={'conversation:' + draftKey}
         chat={currentChat}
         space={space}
         workspaces={state?.workspaces ?? []}
@@ -396,6 +418,7 @@ export function App() {
             setPending(false);
           });
         }}
+        onUpdatePlanBudget={(planId, maxTaskTokens) => void run(() => api.updatePlanBudget(planId, maxTaskTokens))}
         onResumePlan={planId => {
           setPending(true);
           setStream('');
@@ -409,7 +432,7 @@ export function App() {
           });
         }}
       /> : <div className="page"><h1>{title}</h1>
-        {view === 'inbox' && <Inbox chats={state?.chats ?? []} open={item => void openChat(item)} />}
+        {view === 'inbox' && <Inbox chats={state?.chats.filter(item => !item.archived && !item.deleting) ?? []} open={item => void openChat(item)} />}
         {view === 'spaces' && <WorkspaceView
           key={space?.id ?? ''}
           items={state?.workspaces ?? []}

@@ -1,8 +1,29 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Clock, FileCode2, GitCompare, Loader2, ShieldAlert, XCircle } from 'lucide-react';
-import type { AgentOperation, AgentRun, FileChange, OperationStatus, TaskProfileKind } from '../contracts';
+import type { AgentOperation, AgentRun, ExecutionStopReason, FileChange, OperationStatus, PlanStatus, TaskProfileKind } from '../contracts';
 import { api, date, imageSource } from './controls';
 import type { ImageAttachment } from '../contracts';
+
+const stopReasonLabels: Record<ExecutionStopReason, string> = {
+  completed: 'Завершено',
+  partial: 'Часткове виконання',
+  budget_exhausted: 'Призупинено через бюджет',
+  no_progress: 'Призупинено через відсутність прогресу',
+  permission_denied: 'Немає дозволу',
+  dependency_unavailable: 'Недоступна залежність',
+  execution_error: 'Помилка виконання',
+  user_cancelled: 'Скасовано користувачем',
+};
+
+const planStatusNames: Record<PlanStatus, string> = {
+  planning: 'Планування',
+  running: 'Виконується',
+  paused: 'Призупинено',
+  verifying: 'Перевірка',
+  completed: 'Завершено',
+  failed: 'Не завершено',
+  cancelled: 'Скасовано',
+};
 
 const profileLabels: Record<TaskProfileKind, string> = {
   chat: 'Звичайний чат',
@@ -99,9 +120,12 @@ export function ActivityBlock({
       : 'Виконується завдання · ' + formatSeconds(elapsedMs);
   } else if (run.status === 'cancelled') {
     summaryText = 'Виконання скасовано' + (totalOps ? ' (' + totalOps + ' ' + plural(totalOps, 'операція', 'операції', 'операцій') + ')' : '');
+  } else if (run.planStatus && run.planStatus !== 'completed' && run.planStatus !== run.status) {
+    summaryText = (run.stopReason ? stopReasonLabels[run.stopReason] : 'Не завершено') + ' · План: ' + planStatusNames[run.planStatus];
   } else if (failedOps > 0 || run.status === 'failed') {
     const errCount = Math.max(1, failedOps);
-    summaryText = 'Виконано ' + totalOps + ' ' + plural(totalOps, 'операцію', 'операції', 'операцій') + ', ' + errCount + ' ' + plural(errCount, 'помилка', 'помилки', 'помилок');
+    summaryText = (run.stopReason && run.stopReason !== 'execution_error' ? stopReasonLabels[run.stopReason] + ' · ' : '') +
+      'Виконано ' + totalOps + ' ' + plural(totalOps, 'операцію', 'операції', 'операцій') + ', ' + errCount + ' ' + plural(errCount, 'помилка', 'помилки', 'помилок');
   } else {
     summaryText = 'Виконано ' + totalOps + ' ' + plural(totalOps, 'операцію', 'операції', 'операцій') + ' за ' + formatSeconds(elapsedMs);
   }
@@ -116,6 +140,9 @@ export function ActivityBlock({
       <span className="activity__chevron">{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>
       {run.status === 'running' && <span className="activity__pulse" aria-hidden="true" />}
       <span className="activity__summary">{summaryText}</span>
+      {run.stopReason && run.stopReason !== 'completed' && (
+        <span className="activity__adaptive-badge">{stopReasonLabels[run.stopReason]}</span>
+      )}
       <span className="activity__meta">{run.changes.length > 0 ? run.changes.length + ' ' + plural(run.changes.length, 'зміна', 'зміни', 'змін') : ''}</span>
     </button>
 

@@ -16,9 +16,9 @@ import type {
   TestKind,
   TestStatus,
 } from '../shared/types';
-import { inspectEnvironment } from './environment';
+import { findPlaywrightChromium, fingerprintSources, hasOllamaModel, inspectEnvironment, readModelInfo, readOllamaTags, testCenterBuildId } from './environment';
 import { buildIsolatedEnv, cleanupRunTemp, createRunPaths, terminateChildTree, type RunPaths } from './isolation';
-import { buildTestRegistry, flattenRegistryTests } from './registry';
+import { buildTestRegistry, flattenRegistryTests, resolveRegistryItem } from './registry';
 import { generateRunReports, redactSecrets } from './reports';
 import { computeSummary, type TestCenterStore } from './storage';
 import {
@@ -44,7 +44,7 @@ function kindOrder(item: TestCaseItem): number {
 }
 
 function parseLocationFromText(text: string): { file: string | null; line: number | null; column: number | null } {
-  const match = /([A-Za-z0-9_./\\-]+\.(?:ts|tsx|js|mjs|cjs)):(\d+)(?::(\d+))?/u.exec(text);
+  const match = /((?:[A-Za-z]:)?[A-Za-z0-9_./\\-]+\.(?:ts|tsx|js|mjs|cjs)):(\d+)(?::(\d+))?/u.exec(text);
   if (!match) return { file: null, line: null, column: null };
   return {
     file: match[1].replace(/\\/g, '/'),
@@ -56,9 +56,10 @@ function parseLocationFromText(text: string): { file: string | null; line: numbe
 function extractExpectedActual(text: string): { expected: string | null; actual: string | null } {
   const expectedMatch = /Expected:\s*(.+)/u.exec(text);
   const receivedMatch = /(?:Received|Actual):\s*(.+)/u.exec(text);
+  const terse = /expected (.+?) to be (.+?)(?: \/\/|\r?$)/imu.exec(text);
   return {
-    expected: expectedMatch ? expectedMatch[1].trim() : null,
-    actual: receivedMatch ? receivedMatch[1].trim() : null,
+    expected: expectedMatch?.[1].trim() ?? terse?.[2].trim() ?? null,
+    actual: receivedMatch?.[1].trim() ?? terse?.[1].trim() ?? null,
   };
 }
 
@@ -176,8 +177,7 @@ export class TestRunner {
     return this.activeRunId;
   }
 
-  private resolveItemMap(): Map<string, TestCaseItem> {
-    const registry = buildTestRegistry(this.rootDir);
+  private resolveItemMap(registry: ReturnType<typeof buildTestRegistry>): Map<string, TestCaseItem> {
     const map = flattenRegistryTests(registry);
     for (const [id, item] of this.extraItems.entries()) {
       map.set(id, item);
@@ -185,33 +185,57 @@ export class TestRunner {
     return map;
   }
 
-  private checkBlockedReason(
+  private async checkBlockedReason(
     item: TestCaseItem,
     env: EnvironmentSnapshot,
     settings: TestCenterSettings,
     buildFailedInRun: boolean
-  ): string | null {
+  ): Promise<string | null> {
     if (!env.nodeModulesPresent) {
       return 'Відсутній каталог node_modules.';
     }
-    if (item.dependencies.includes('ollama')) {
-      if (!settings.enableLiveTests) {
-        return 'Live-тести Ollama вимкнено в налаштуваннях Test Center.';
+    const needsOllama = item.dependencies.includes('ollama');
+    const needsEmbedding = item.dependencies.includes('embeddings');
+    const embeddingPort = settings.enableEmbedServer ? 11735 : 11434;
+    if ((needsOllama || needsEmbedding) && !settings.enableLiveTests) {
+      return 'Live-тести Ollama вимкнено в налаштуваннях Test Center.';
+    }
+    if (needsEmbedding) {
+      const tags = await readOllamaTags(embeddingPort);
+      if (!tags) return 'Сервер embeddings (127.0.0.1:' + embeddingPort + ') недоступний.';
+      if (!hasOllamaModel(tags.map(model => model.name ?? ''), 'embeddinggemma')) {
+        return 'EmbeddingGemma відсутня на сервері 127.0.0.1:' + embeddingPort + '.';
       }
-      if (!env.ollamaOnline) {
-        return 'Локальна Ollama (127.0.0.1:11434) недоступна.';
+    } else if (needsOllama) {
+      const tags = await readOllamaTags(11434);
+      if (!tags) return 'Локальна Ollama (127.0.0.1:11434) недоступна.';
+      const model = item.model ?? settings.selectedModel;
+      if (!hasOllamaModel(tags.map(entry => entry.name ?? ''), model)) return 'Модель ' + model + ' не знайдена в локальній Ollama.';
+    }
+    if (item.modelCapabilities?.length || item.minContext) {
+      const model = item.model ?? settings.selectedModel;
+      const info = await readModelInfo(model);
+      if (item.modelCapabilities?.length) {
+        const missing = item.modelCapabilities.filter(value => !info?.capabilities.includes(value));
+        if (missing.length) return 'Ollama не підтвердила можливості моделі ' + model + ' — ' + missing.join(', ') + '.';
       }
-      if (settings.selectedModel && !env.ollamaModels.includes(settings.selectedModel)) {
-        return `Модель ${settings.selectedModel} не знайдена в локальній Ollama.`;
+      if (item.minContext && info?.contextLength !== null && info?.contextLength !== undefined && info.contextLength < item.minContext) {
+        return 'Контекст моделі ' + model + ' (' + info.contextLength + ') менший за потрібний мінімум (' + item.minContext + ').';
       }
     }
-    if (item.dependencies.includes('chromium') && !env.chromiumAvailable) {
+    if (item.dependencies.includes('windows-session') && process.platform !== 'win32') {
+      return 'Сценарій потребує сеансу Windows.';
+    }
+    if (item.envFlags.includes('CONTINUUM_WINDOWS_BROWSER_TESTS') && !settings.enableWindowsBrowserTests) {
+      return 'Сценарії з Chromium sandbox у сеансі Windows вимкнено.';
+    }
+    if (item.dependencies.includes('chromium') && !findPlaywrightChromium(this.rootDir).available) {
       return 'Локальний браузер Playwright Chromium (.cache/playwright) не знайдено.';
     }
-    if (item.dependencies.includes('electron') && !env.electronAvailable) {
+    if (item.dependencies.includes('electron') && !existsSync(resolve(this.rootDir, 'node_modules/electron/dist/electron.exe'))) {
       return 'Бінарник Electron відсутній у node_modules.';
     }
-    if (item.kind === 'benchmark') {
+    if (item.kind === 'benchmark' || item.kind === 'playwright') {
       if (buildFailedInRun) {
         return 'Збірка Continuum не пройшла в цьому запуску.';
       }
@@ -220,6 +244,49 @@ export class TestRunner {
       }
     }
     return null;
+  }
+
+  async preflight(itemIds: string[], settingsOverride?: Partial<TestCenterSettings>) {
+    const settings = { ...this.store.getSettings(), ...settingsOverride };
+    const registry = buildTestRegistry(this.rootDir);
+    const itemMap = this.resolveItemMap(registry);
+    const items = [...new Map([...new Set(itemIds)].map(id => {
+      const item = resolveRegistryItem(itemMap, id);
+      if (!item) throw new Error('Тест відсутній у реєстрі: ' + id);
+      return [item.id, item] as const;
+    })).values()];
+    const env = await inspectEnvironment(this.rootDir, settings.selectedModel);
+    const buildSelected = items.some(item => item.kind === 'build');
+    const checks = new Map<string, Promise<string | null>>();
+    const blocked = new Map<string, number>();
+    const models = new Map<string, Set<string>>();
+    for (const item of items) {
+      const embedding = item.dependencies.includes('embeddings');
+      if (item.dependencies.includes('ollama') && !embedding) {
+        const model = item.model ?? settings.selectedModel;
+        const capabilities = models.get(model) ?? new Set<string>();
+        for (const ability of item.modelCapabilities ?? []) capabilities.add(ability);
+        models.set(model, capabilities);
+      }
+      const key = JSON.stringify([item.dependencies, item.model, item.modelCapabilities, item.envFlags, item.kind === 'benchmark']);
+      let check = checks.get(key);
+      if (!check) {
+        check = this.checkBlockedReason(item, { ...env, distBuilt: env.distBuilt || buildSelected }, settings, false);
+        checks.set(key, check);
+      }
+      const reason = await check;
+      if (reason) blocked.set(reason, (blocked.get(reason) ?? 0) + 1);
+    }
+    const embedPort = settings.enableEmbedServer ? 11735 : 11434;
+    const installedEmbeddings = await readOllamaTags(embedPort);
+    return {
+      environment: env,
+      embeddingAvailable: Boolean(installedEmbeddings && hasOllamaModel(installedEmbeddings.map(model => model.name ?? ''), 'embeddinggemma')),
+      embeddingPort: embedPort,
+      models: [...models].map(([model, capabilities]) => ({ model, capabilities: [...capabilities] })),
+      available: items.length - [...blocked.values()].reduce((sum, count) => sum + count, 0),
+      blocked: [...blocked].map(([reason, count]) => ({ reason, count })),
+    };
   }
 
   async startRun(input: {
@@ -239,20 +306,23 @@ export class TestRunner {
       ...(input.settingsOverride ?? {}),
     };
     const repeatCount = input.repeatCount ?? settings.repeatCount;
-    const itemMap = this.resolveItemMap();
-    const selected: TestCaseItem[] = [];
-    for (const id of input.itemIds) {
-      const found = itemMap.get(id);
-      if (found) selected.push(found);
+    const registry = buildTestRegistry(this.rootDir);
+    const itemMap = this.resolveItemMap(registry);
+    const unique = new Map<string, TestCaseItem>();
+    for (const id of new Set(input.itemIds)) {
+      const found = resolveRegistryItem(itemMap, id);
+      if (!found) throw new Error('Тест відсутній у реєстрі: ' + id);
+      unique.set(found.id, found);
     }
+    const selected = [...unique.values()];
     if (selected.length === 0) {
       throw new Error('Жодного дійсного тесту не вибрано.');
     }
 
     selected.sort((a, b) => kindOrder(a) - kindOrder(b));
 
-    const registry = buildTestRegistry(this.rootDir);
     const envSnapshot = await inspectEnvironment(this.rootDir, settings.selectedModel, registry);
+    if (this.activeRunId) throw new Error('Інший запуск тестування вже виконується.');
     const runId = `run-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 6)}`;
     const paths = createRunPaths(this.dataDir, runId);
 
@@ -279,6 +349,7 @@ export class TestRunner {
           telemetry: emptyTelemetry(null),
           artifacts: [],
           benchmarkChecks: [],
+          requiredRegression: testItem.requiredRegression,
         });
       }
     }
@@ -293,6 +364,7 @@ export class TestRunner {
       finishedAt: null,
       repeatCount,
       environment: {
+        testCenterBuildId,
         gitBranch: envSnapshot.gitBranch,
         gitHead: envSnapshot.gitHead,
         gitDirty: envSnapshot.gitDirty,
@@ -300,6 +372,8 @@ export class TestRunner {
         ollamaOnline: envSnapshot.ollamaOnline,
         ollamaVersion: envSnapshot.ollamaVersion,
         selectedModel: settings.selectedModel,
+        selectedModelDigest: envSnapshot.selectedModelInfo?.digest ?? null,
+        selectedModelInfo: envSnapshot.selectedModelInfo ?? null,
         nodeVersion: envSnapshot.nodeVersion,
       },
       settings,
@@ -350,9 +424,14 @@ export class TestRunner {
     if (failedIds.length === 0) {
       throw new Error('У вибраному запуску немає невдалих тестів.');
     }
+    if (previous.items.some(item => failedIds.includes(item.registryItemId) && (item.kind === 'playwright' || item.kind === 'benchmark'))) {
+      const registry = this.resolveItemMap(buildTestRegistry(this.rootDir));
+      const build = [...registry.values()].find(item => item.kind === 'build');
+      if (build && !failedIds.includes(build.id)) failedIds.unshift(build.id);
+    }
     return this.startRun({
       itemIds: failedIds,
-      profileId: previous.profileId,
+      profileId: 'retry-failed',
       profileName: `Повтор невдалих (${previous.profileName})`,
       repeatCount: repeatCount ?? 1,
       settingsOverride: previous.settings,
@@ -402,6 +481,7 @@ export class TestRunner {
         const sourceItem = sourceById.get(item.registryItemId);
         if (!sourceItem) continue;
 
+        const blockedReason = this.cancelRequested ? null : await this.checkBlockedReason(sourceItem, envSnapshot, run.settings, buildFailedInRun);
         if (this.cancelRequested) {
           item.status = 'cancelled';
           item.reason = 'Скасовано користувачем.';
@@ -412,12 +492,6 @@ export class TestRunner {
           continue;
         }
 
-        const blockedReason = this.checkBlockedReason(
-          sourceItem,
-          envSnapshot,
-          run.settings,
-          buildFailedInRun
-        );
         if (blockedReason) {
           item.status = 'blocked';
           item.reason = blockedReason;
@@ -446,6 +520,11 @@ export class TestRunner {
           explicitTimeout
         );
 
+        if ((itemStatus === 'failed' || itemStatus === 'timeout') && sourceItem.dependencies.some(dep => dep === 'ollama' || dep === 'embeddings')) {
+          const lost = await this.checkBlockedReason(sourceItem, envSnapshot, run.settings, buildFailedInRun);
+          if (lost) item.dependencyNote = 'Після помилки сценарію — ' + lost;
+        }
+
         if (item.kind === 'build' && itemStatus !== 'passed') {
           buildFailedInRun = true;
         }
@@ -458,12 +537,21 @@ export class TestRunner {
         this.emit({ type: 'item-updated', runId: run.id, item });
       }
 
+      run.environment.completedCodeFingerprint = await fingerprintSources(this.rootDir);
+      const sourceChanged = run.environment.codeFingerprint !== run.environment.completedCodeFingerprint;
+      if (sourceChanged) this.pushLog(run, paths, null, 'system', 'Вихідні файли змінилися під час запуску.');
+      const requireAll = ['full-regression', 'recommended', 'continuum-focused', 'retry-failed'].includes(run.profileId ?? '');
+      const requiredIncomplete = run.items.some(item => (item.requiredRegression || requireAll) && item.status !== 'passed');
       if (this.cancelRequested) {
         run.status = 'cancelled';
       } else if (run.summary.failed > 0) {
         run.status = 'failed';
       } else if (run.summary.timeout > 0) {
         run.status = 'timeout';
+      } else if (sourceChanged) {
+        run.status = 'failed';
+      } else if (requiredIncomplete) {
+        run.status = 'blocked';
       } else if (run.summary.blocked === run.summary.total && run.summary.total > 0) {
         run.status = 'blocked';
       } else if (run.summary.skipped === run.summary.total && run.summary.total > 0) {
@@ -515,9 +603,11 @@ export class TestRunner {
       enableLiveTests: run.settings.enableLiveTests,
       enableEmbedServer: run.settings.enableEmbedServer,
       enableWindowsBrowserTests: run.settings.enableWindowsBrowserTests,
-      selectedModel: run.settings.selectedModel,
+      selectedModel: sourceItem.model ?? run.settings.selectedModel,
     });
 
+    const evidencePath = join(paths.tmpDir, itemKey + '-evidence.jsonl');
+    isolatedEnv.CONTINUUM_TEST_EVIDENCE = evidencePath;
     let command = process.execPath;
     let args: string[] = [];
 
@@ -530,26 +620,32 @@ export class TestRunner {
       args = [
         resolve(this.rootDir, 'node_modules/vitest/vitest.mjs'),
         'run',
-        sourceItem.filePath,
+        resolve(this.rootDir, sourceItem.filePath).replace(/\\/gu, '/'),
         '--reporter=json',
         `--outputFile=${jsonOutPath}`,
         '--no-file-parallelism',
       ];
-      if (!sourceItem.id.endsWith(`::0::${sourceItem.filePath}`) && sourceItem.testName !== basename(sourceItem.filePath)) {
-        args.push('-t', escapeRegex(sourceItem.testName));
+      const selector = sourceItem.selection;
+      if (selector?.vitestName) {
+        args.push('-t', '^' + escapeRegex(selector.vitestName) + '$');
+      } else if (selector?.excludedVitestNames?.length) {
+        args.push('-t', '^(?!(?:' + selector.excludedVitestNames.map(escapeRegex).join('|') + ')$)');
+      } else if (!selector?.group && sourceItem.testName !== basename(sourceItem.filePath)) {
+        args.push('-t', escapeRegex(sourceItem.testName) + '$');
       }
     } else if (sourceItem.kind === 'playwright') {
       isolatedEnv.PLAYWRIGHT_JSON_OUTPUT_NAME = jsonOutPath;
       args = [
         resolve(this.rootDir, 'node_modules/@playwright/test/cli.js'),
         'test',
-        sourceItem.filePath,
+        escapeRegex(resolve(this.rootDir, sourceItem.filePath).replace(/\\/gu, '/')).replace(/\//gu, '[/\\\\]') + '$' +
+          (sourceItem.selection?.line ? ':' + sourceItem.selection.line : ''),
         '--reporter=json',
         `--output=${itemArtifactsDir}`,
         '--trace=retain-on-failure',
       ];
-      if (sourceItem.testName !== basename(sourceItem.filePath)) {
-        args.push('-g', escapeRegex(sourceItem.testName));
+      if (!sourceItem.selection?.group) {
+        args.push('-g', '(?:^| )' + escapeRegex(sourceItem.selection?.fullName ?? sourceItem.testName) + '(?: @[\\S]+)*$');
       }
     } else if (sourceItem.kind === 'benchmark') {
       const scenarioPath = resolve(this.rootDir, sourceItem.filePath);
@@ -577,10 +673,20 @@ export class TestRunner {
     telemetry = parseTelemetryFromOutput(childResult.combinedOutput, telemetry);
     telemetry = extractTelemetryFromSqlite(paths.dataDir, telemetry);
     if (ollamaOnline && sourceItem.dependencies.includes('ollama')) {
-      telemetry.vramMb = await sampleOllamaVramMb(run.settings.selectedModel);
+      telemetry.vramMb = await sampleOllamaVramMb(sourceItem.model ?? run.settings.selectedModel);
     }
     telemetry.ramMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
     item.telemetry = telemetry;
+    if (existsSync(evidencePath) && statSync(evidencePath).size <= 64 * 1024) {
+      item.diagnostics = readFileSync(evidencePath, 'utf8').trim().split(/\r?\n/u).slice(-5).flatMap(line => {
+        try {
+          const parsed: unknown = JSON.parse(redactSecrets(line));
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? [parsed as Record<string, unknown>] : [];
+        } catch {
+          return [];
+        }
+      });
+    }
     item.artifacts = collectArtifactsFromDir(itemArtifactsDir, paths.artifactsDir, itemKey);
 
     if (childResult.cancelled) {
@@ -650,10 +756,9 @@ export class TestRunner {
         const assertions = (parsed.testResults ?? []).flatMap((tr) =>
           (tr.assertionResults ?? []).map((ar) => ({ ...ar, fileName: tr.name ?? sourceItem.filePath }))
         );
-        const matched = assertions.filter(
-          (a) => a.title === sourceItem.testName || a.fullName?.includes(sourceItem.testName)
-        );
-        const targetList = matched.length > 0 ? matched : assertions;
+        const fullName = sourceItem.selection?.fullName;
+        const targetList = sourceItem.selection?.group ? assertions : assertions.filter((assertion) =>
+          assertion.title === sourceItem.testName && (!fullName || assertion.fullName === fullName || assertion.fullName?.endsWith(' ' + fullName)));
 
         if (targetList.length === 0) {
           if (childResult.exitCode !== 0) {
@@ -679,14 +784,14 @@ export class TestRunner {
         const failedAssertion = targetList.find((a) => a.status === 'failed');
         if (failedAssertion) {
           item.status = 'failed';
-          const rawMsg = (failedAssertion.failureMessages ?? []).join('\n') || 'Тест завершився помилкою.';
+          const rawMsg = redactSecrets((failedAssertion.failureMessages ?? []).join('\n') || 'Тест завершився помилкою.');
           const loc = parseLocationFromText(rawMsg);
           const diff = extractExpectedActual(rawMsg);
           item.error = {
             message: rawMsg.split(/\r?\n/u)[0] ?? rawMsg,
             file: loc.file ?? sourceItem.filePath,
-            line: failedAssertion.location?.line ?? loc.line,
-            column: failedAssertion.location?.column ?? loc.column,
+            line: loc.line ?? failedAssertion.location?.line ?? null,
+            column: loc.column ?? failedAssertion.location?.column ?? null,
             stack: rawMsg.slice(-3000),
             expected: diff.expected,
             actual: diff.actual,
@@ -744,7 +849,7 @@ export class TestRunner {
         };
         const specs = collectPlaywrightSpecs(parsed.suites);
         const matchedSpecs = specs.filter((spec) => spec.title === sourceItem.testName);
-        const targetSpecs = matchedSpecs.length > 0 ? matchedSpecs : specs;
+        const targetSpecs = sourceItem.selection?.group ? specs : matchedSpecs;
         const results = targetSpecs.flatMap((spec) =>
           (spec.tests ?? []).flatMap((t) => (t.results ?? []).map((r) => ({ ...r, spec })))
         );

@@ -1,0 +1,811 @@
+{
+  "tests/e2e/adaptive.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "adaptive-parameters"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "cases": {
+      "Electron: налаштування адаптивного режиму, орієнтир VRAM, збереження після перезапуску і жива телеметрія в ActivityBlock": {
+        "testType": "desktop-e2e",
+        "dependencies": [
+          "electron",
+          "windows-session",
+          "ollama"
+        ],
+        "modelCapabilities": [
+          "tools"
+        ]
+      },
+      "Web: налаштування адаптивного режиму і відображення профілю виконання через браузер": {
+        "dependencies": [
+          "chromium",
+          "ollama"
+        ]
+      }
+    }
+  },
+  "tests/e2e/agent-ux.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "agent-execution"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "cases": {
+      "Сценарій D (Desktop): миттєве відображення повідомлення, Live Activity, згортання, збереження після перезапуску і перегляд у Monaco": {
+        "testType": "desktop-e2e",
+        "dependencies": [
+          "electron",
+          "windows-session",
+          "ollama"
+        ],
+        "modelCapabilities": [
+          "tools"
+        ]
+      },
+      "Сценарій D+E (Web SSE): миттєве повідомлення, Live Activity без перезавантаження, відкликання дозволів та скасування процесу": {
+        "dependencies": [
+          "chromium",
+          "ollama"
+        ],
+        "modelCapabilities": [
+          "tools"
+        ]
+      }
+    }
+  },
+  "tests/e2e/autonomy.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "autonomy"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "cases": {
+      "Доставка SEND_MESSAGE в іншому розділі та згорнутому вікні, лічильник непрочитаних, сповіщення, журнал і перезапуск": {
+        "testType": "desktop-e2e",
+        "dependencies": [
+          "electron",
+          "windows-session"
+        ]
+      },
+      "Вебрежим: SSE оновлює лічильник Вхідних, журнал автономності та відкриває повідомлення без перезавантаження сторінки": {
+        "dependencies": [
+          "chromium",
+          "ollama"
+        ]
+      }
+    }
+  },
+  "tests/e2e/block-puzzle-live.spec.ts": {
+    "testType": "benchmark",
+    "categories": [
+      "practical-benchmarks"
+    ],
+    "dependencies": [
+      "ollama",
+      "chromium"
+    ],
+    "envFlags": [
+      "CONTINUUM_LIVE_TESTS"
+    ],
+    "modelCapabilities": [
+      "tools"
+    ],
+    "minContext": 12288,
+    "timeoutMs": 1275000
+  },
+  "tests/e2e/browser-agent-live.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "browser-vision"
+    ],
+    "dependencies": [
+      "ollama",
+      "chromium",
+      "windows-session"
+    ],
+    "envFlags": [
+      "CONTINUUM_WINDOWS_BROWSER_TESTS"
+    ],
+    "modelCapabilities": [
+      "tools",
+      "vision"
+    ],
+    "minContext": 8192,
+    "timeoutMs": 375000,
+    "cases": {
+      "qwen3.5:9b запускає і виправляє локальну сторінку, використовуючи DOM і скриншоти": {}
+    }
+  },
+  "tests/e2e/browser.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "browser"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "cases": {
+      "детерміновано перевіряє контексти, вкладки, панель керування та збереження через DPAPI": {
+        "categories": [
+          "security"
+        ],
+        "dependencies": [
+          "chromium",
+          "windows-session"
+        ]
+      },
+      "qwen3.5:9b самостійно виконує всі браузерні дії (go, new-tab, switch, viewport, inspect, click, scroll, screenshot)": {
+        "dependencies": [
+          "chromium",
+          "ollama",
+          "windows-session"
+        ],
+        "modelCapabilities": [
+          "tools",
+          "vision"
+        ],
+        "minContext": 8192,
+        "timeoutMs": 255000
+      }
+    }
+  },
+  "tests/e2e/chat-lifecycle.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "chat-lifecycle",
+      "memory-privacy"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "timeoutMs": 140000,
+    "requiredRegression": true,
+    "cases": {
+      "Web SSE: меню, закріплення, архів, два формати експорту та вибіркове видалення": {
+        "categories": [
+          "web-e2e",
+          "memory-retention"
+        ]
+      },
+      "Electron: тимчасовий чат, політика читання, перезапуск, перетворення та ручне завершення": {
+        "testType": "desktop-e2e",
+        "dependencies": [
+          "electron",
+          "windows-session"
+        ],
+        "categories": [
+          "desktop-e2e",
+          "temporary-chats",
+          "storage-persistence"
+        ]
+      }
+    }
+  },
+  "tests/e2e/desktop-ux.spec.ts": {
+    "testType": "desktop-e2e",
+    "dependencies": [
+      "electron",
+      "windows-session"
+    ],
+    "cases": {
+      "Desktop UX: буфер обміну, копіювання коду, окремі чернетки чатів, налаштування та перехід зі сповіщення": {
+        "dependencies": [
+          "electron",
+          "windows-session",
+          "ollama"
+        ],
+        "modelCapabilities": [
+          "vision"
+        ],
+        "categories": [
+          "browser-vision"
+        ]
+      }
+    }
+  },
+  "tests/e2e/desktop.spec.ts": {
+    "testType": "desktop-e2e",
+    "dependencies": [
+      "electron",
+      "windows-session"
+    ],
+    "cases": {
+      "Desktop, модель Ollama, пам’ять і перезапуск": {
+        "categories": [
+          "memory"
+        ],
+        "dependencies": [
+          "electron",
+          "windows-session",
+          "ollama"
+        ]
+      },
+      "Дозволи простору, редактор Monaco, diff, відновлення та термінал": {
+        "categories": [
+          "workspace-terminal",
+          "security"
+        ]
+      },
+      "Playwright Chromium, DOM, стилі й аналіз скриншота моделлю": {
+        "categories": [
+          "browser-vision"
+        ],
+        "dependencies": [
+          "electron",
+          "windows-session",
+          "chromium",
+          "ollama"
+        ],
+        "modelCapabilities": [
+          "vision"
+        ]
+      },
+      "Модель у фоновому циклі створює контрольоване повідомлення": {
+        "categories": [
+          "autonomy"
+        ],
+        "dependencies": [
+          "electron",
+          "windows-session",
+          "ollama"
+        ]
+      }
+    }
+  },
+  "tests/e2e/long-horizon.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "long-horizon",
+      "execution-continuity"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "cases": {
+      "Desktop E2E: відновлення плану після перезапуску, згортання/розгортання, Продовжити і живе виконання": {
+        "testType": "desktop-e2e",
+        "dependencies": [
+          "electron",
+          "windows-session",
+          "ollama"
+        ],
+        "modelCapabilities": [
+          "tools"
+        ]
+      }
+    }
+  },
+  "tests/e2e/skills.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "skills-engine"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "cases": {
+      "Electron: навички, пошук, створення, редагування, версії, імпорт папки, активація в чаті й збереження після перезапуску": {
+        "testType": "desktop-e2e",
+        "dependencies": [
+          "electron",
+          "windows-session",
+          "ollama"
+        ],
+        "modelCapabilities": [
+          "tools"
+        ]
+      }
+    }
+  },
+  "tests/unit/adaptive-live.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "adaptive-parameters"
+    ],
+    "dependencies": [
+      "ollama"
+    ],
+    "modelCapabilities": [
+      "tools"
+    ],
+    "minContext": 8192
+  },
+  "tests/unit/adaptive-params.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "adaptive-parameters"
+    ]
+  },
+  "tests/unit/agent-execution.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "agent-execution"
+    ],
+    "cases": {
+      "Дозволяє безпечні dotfiles (.gitignore), але блокує .env, traversal, секрети та junction": {
+        "categories": [
+          "security"
+        ]
+      },
+      "Розділяє класифікацію команд, вимагає підтвердження для небезпечних дій і блокує оболонки ОС": {
+        "categories": [
+          "security"
+        ]
+      },
+      "відновлює мету погодженої пропозиції і залишає завдання відкритим без коміту": {
+        "categories": [
+          "agent-execution",
+          "autonomy"
+        ],
+        "dependencies": [],
+        "requiredRegression": true
+      }
+    }
+  },
+  "tests/unit/agent-live.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "agent-execution"
+    ],
+    "dependencies": [
+      "ollama"
+    ],
+    "minContext": 8192,
+    "cases": {
+      "Сценарій A (Git): ініціалізує git, створює .gitignore без .env і робить перший коміт": {
+        "categories": [
+          "git"
+        ],
+        "modelCapabilities": [
+          "tools"
+        ]
+      }
+    },
+    "modelCapabilities": [
+      "tools"
+    ]
+  },
+  "tests/unit/autonomous-behavior.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "autonomy"
+    ]
+  },
+  "tests/unit/browser-session.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "browser"
+    ],
+    "cases": {
+      "відкриває один браузер із контекстом на чат і відхиляє чужі tabId": {
+        "categories": [
+          "chat-lifecycle",
+          "security"
+        ],
+        "requiredRegression": true
+      }
+    }
+  },
+  "tests/unit/browser-verification.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "browser"
+    ]
+  },
+  "tests/unit/chat-lifecycle.test.ts": {
+    "testType": "integration",
+    "categories": [
+      "chat-lifecycle"
+    ],
+    "dependencies": [],
+    "timeoutMs": 12000,
+    "requiredRegression": true,
+    "cases": {
+      "зберігає перейменування, закріплення, архів та політику після перезапуску й експортує дозволені поля": {
+        "categories": [
+          "storage-persistence",
+          "memory-privacy"
+        ]
+      },
+      "зберігає лише наявну пам’ять і відновлює перерване очищення ідемпотентно": {
+        "categories": [
+          "memory-retention",
+          "storage-persistence"
+        ]
+      },
+      "видаляє виключні джерела та похідні, зберігає незалежні й ізолює змішані спогади": {
+        "categories": [
+          "memory-retention",
+          "memory-privacy",
+          "storage-persistence"
+        ]
+      },
+      "перевіряє знімок вибіркового видалення й застосовує лише підтверджені вибори": {
+        "categories": [
+          "memory-retention",
+          "security"
+        ]
+      },
+      "відхиляє асинхронний результат embeddings після видалення джерела": {
+        "categories": [
+          "memory-retention",
+          "security",
+          "storage-persistence"
+        ]
+      },
+      "залишає спільні артефакти, робочий простір, файл і незалежне завдання": {
+        "categories": [
+          "storage-persistence",
+          "security"
+        ]
+      },
+      "мігрує попередню схему SQLite й залишає невідоме походження доступним для перегляду": {
+        "categories": [
+          "storage-persistence",
+          "memory-retention"
+        ]
+      },
+      "застосовує чотири політики у Runtime і зберігає історію самого чату": {
+        "categories": [
+          "memory-privacy",
+          "agent-execution"
+        ]
+      },
+      "тимчасовий чат після перезапуску зберігає вкладення й дозволяє майбутній запис без перенесення минулого": {
+        "categories": [
+          "temporary-chats",
+          "storage-persistence",
+          "memory-privacy"
+        ]
+      },
+      "не передає приватну історію і завдання в Autonomous Scheduler після перетворення": {
+        "categories": [
+          "temporary-chats",
+          "memory-privacy",
+          "autonomy"
+        ]
+      },
+      "тимчасовий Runtime читає файл, запускає Node і завантажує Skill без запису досвіду": {
+        "categories": [
+          "temporary-chats",
+          "agent-execution",
+          "skills-engine",
+          "workspace-terminal"
+        ],
+        "timeoutMs": 20000
+      },
+      "виконує консолідацію лише за згодою й зберігає чат після помилки моделі": {
+        "categories": [
+          "memory-retention",
+          "memory-privacy"
+        ]
+      },
+      "вимагає підтвердження активного видалення, скасовує генерацію і не відтворює чат": {
+        "categories": [
+          "temporary-chats",
+          "agent-execution",
+          "security"
+        ]
+      },
+      "відхиляє підміну чатів, пам’яті та вкладень з іншого профілю": {
+        "categories": [
+          "security",
+          "memory-privacy"
+        ]
+      },
+      "очищає прострочений тимчасовий чат через службу запуску, зберігаючи ручні та звичайні чати": {
+        "categories": [
+          "temporary-chats",
+          "storage-persistence"
+        ]
+      },
+      "зупиняє ексклюзивний процес після видалення останнього власника і лишає спільний процес": {
+        "categories": [
+          "security",
+          "workspace-terminal"
+        ],
+        "timeoutMs": 20000
+      },
+      "повертає семантичний збіг дозволеної пам’яті та ізолює вектори профілів": {
+        "categories": [
+          "memory",
+          "memory-privacy"
+        ],
+        "dependencies": [],
+        "requiredRegression": true
+      }
+    }
+  },
+  "tests/unit/desktop-ux.test.ts": {
+    "testType": "unit"
+  },
+  "tests/unit/deterministic-agent-execution.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "agent-execution",
+      "long-horizon",
+      "execution-continuity",
+      "context-budget",
+      "adaptive-task-budget",
+      "git",
+      "browser",
+      "security",
+      "memory-privacy"
+    ],
+    "dependencies": [],
+    "requiredRegression": true
+  },
+  "tests/unit/long-horizon-live.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "long-horizon"
+    ],
+    "dependencies": [
+      "ollama"
+    ],
+    "minContext": 4096,
+    "cases": {
+      "Виконує багатокрокове завдання з автоматичним розбиттям, контролем токенів понад context=4096 і фінальною перевіркою": {
+        "categories": [
+          "context-budget"
+        ]
+      },
+      "Відновлює перерваний план після перезапуску та завершує його без дублювання незворотної дії": {
+        "categories": [
+          "execution-continuity"
+        ]
+      }
+    },
+    "modelCapabilities": [
+      "tools"
+    ]
+  },
+  "tests/unit/long-horizon.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "long-horizon"
+    ],
+    "cases": {
+      "ContextBudgetManager точно оцінює кирилицю/код, калібрується за Ollama та зберігає originalPrompt при стисканні": {
+        "categories": [
+          "context-budget"
+        ]
+      },
+      "PlanEngine перевіряє реальні результати етапу, контрольні точки та стан файлів при відновленні": {
+        "categories": [
+          "execution-continuity"
+        ]
+      },
+      "Runtime виконує план із стисканням контексту, відновлює після перезапуску та ізолює автономність": {
+        "categories": [
+          "execution-continuity",
+          "context-budget"
+        ]
+      },
+      "перевіряє окремо фактичний коміт і кожен явно перелічений файл": {
+        "categories": [
+          "long-horizon",
+          "agent-execution"
+        ],
+        "dependencies": [],
+        "requiredRegression": true
+      }
+    }
+  },
+  "tests/unit/runtime.integration.test.ts": {
+    "testType": "integration",
+    "dependencies": [
+      "ollama"
+    ],
+    "cases": {
+      "Пам’ять переживає перезапуск і використовується в потоковій відповіді": {
+        "categories": [
+          "memory"
+        ]
+      },
+      "Знаходить пам’ять за змістом через EmbeddingGemma": {
+        "categories": [
+          "memory"
+        ],
+        "dependencies": [
+          "ollama",
+          "embeddings"
+        ],
+        "envFlags": [
+          "CONTINUUM_EMBED_SERVER"
+        ]
+      },
+      "Модель викликає дозволений інструмент читання": {
+        "categories": [
+          "agent-execution"
+        ],
+        "modelCapabilities": [
+          "tools"
+        ]
+      },
+      "Scheduler викликає модель без повідомлення і доставляє контрольоване SEND_MESSAGE": {
+        "categories": [
+          "autonomy"
+        ]
+      }
+    }
+  },
+  "tests/unit/skills-live.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "skills-engine"
+    ],
+    "dependencies": [
+      "ollama",
+      "chromium"
+    ],
+    "envFlags": [
+      "CONTINUUM_LIVE_TESTS"
+    ],
+    "minContext": 4096,
+    "timeoutMs": 600000,
+    "modelCapabilities": [
+      "tools"
+    ],
+    "cases": {
+      "контрольований A/B тест: однакові задачі на qwen3.5:9b без навичок проти з активованими навичками": {
+        "dependencies": [
+          "ollama"
+        ]
+      }
+    }
+  },
+  "tests/unit/skills.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "skills-engine"
+    ],
+    "cases": {
+      "безпечно обробляє ZIP: roundtrip, Zip-Slip, zip-бомби та symlink-записи": {
+        "categories": [
+          "security"
+        ]
+      },
+      "блокує скрипти недовірених та небезпечних скілів, і не дозволяє allowed-tools підвищити права": {
+        "categories": [
+          "security"
+        ]
+      }
+    }
+  },
+  "tests/unit/storage.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "workspace-terminal"
+    ],
+    "cases": {
+      "Знаходить український текст через FTS5 та ізолює профілі": {
+        "categories": [
+          "memory"
+        ]
+      },
+      "Блокує обхід каталогу, секрети та відновлює запис": {
+        "categories": [
+          "security"
+        ]
+      },
+      "Виконує дозволену перевірку синтаксису через Node": {
+        "categories": [
+          "security"
+        ]
+      },
+      "Блокує Windows junction при доступі до файлу": {
+        "categories": [
+          "security"
+        ],
+        "dependencies": [
+          "windows-session"
+        ]
+      }
+    }
+  },
+  "tests/unit/task-autonomy.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "autonomy"
+    ]
+  },
+  "tests/unit/task-budget.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "adaptive-task-budget",
+      "execution-continuity",
+      "context-budget"
+    ],
+    "cases": {
+      "qwen3.5:9b відновлює програмування з оригінальним вкладенням": {
+        "dependencies": [
+          "ollama"
+        ],
+        "modelCapabilities": [
+          "vision"
+        ]
+      },
+      "розраховує ліміт викликів для всіх етапів і резервує виклик фінальної перевірки": {
+        "categories": [
+          "adaptive-task-budget",
+          "long-horizon"
+        ],
+        "dependencies": [],
+        "requiredRegression": true
+      }
+    }
+  },
+  "tests/unit/vision.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "vision"
+    ],
+    "cases": {
+      "відновлює зображення з SQLite і передає їх обом етапам відновленого плану": {
+        "categories": [
+          "execution-continuity"
+        ]
+      },
+      "qwen3.5:9b отримує справжній PNG із графічного сховища після перезапуску": {
+        "dependencies": [
+          "ollama"
+        ],
+        "modelCapabilities": [
+          "vision"
+        ]
+      },
+      "відновлює контрольну точку і Vision в обох етапах тимчасового чату без запису пам’яті": {
+        "categories": [
+          "execution-continuity",
+          "temporary-chats",
+          "storage-persistence"
+        ],
+        "requiredRegression": true
+      }
+    }
+  },
+  "tests/unit/web.test.ts": {
+    "testType": "unit",
+    "cases": {
+      "Блокує неавторизоване API, чужий Origin і повторне використання ключа": {
+        "categories": [
+          "security"
+        ]
+      },
+      "Доставляє автономне SEND_MESSAGE через SSE-події state-event і stream-event у вебрежимі": {
+        "categories": [
+          "autonomy"
+        ]
+      }
+    }
+  },
+  "tools/test-center/tests/registry.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "test-center"
+    ],
+    "requiredRegression": true
+  },
+  "tools/test-center/tests/test-center.test.ts": {
+    "testType": "integration",
+    "categories": [
+      "test-center"
+    ],
+    "requiredRegression": true,
+    "cases": {
+      "ярлик обходить порт зі старим runner і відкриває актуальну збірку в окремому профілі": {
+        "dependencies": [
+          "windows-session"
+        ]
+      }
+    }
+  }
+}

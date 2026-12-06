@@ -50,12 +50,12 @@ export function App() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [repeatCount, setRepeatCount] = useState<number>(1);
   const [loadingEnv, setLoadingEnv] = useState<boolean>(false);
+  const [loadingRegistry, setLoadingRegistry] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [reg, env, profs, bench, cfg, runList] = await Promise.all([
-      testCenterApi.getRegistry(),
+    const [{ registry: reg, profiles: profs }, env, bench, cfg, runList] = await Promise.all([
+      testCenterApi.refreshRegistry(),
       testCenterApi.getEnvironment(),
-      testCenterApi.getProfiles(),
       testCenterApi.getBenchmarks(),
       testCenterApi.getSettings(),
       testCenterApi.listRuns(50),
@@ -130,16 +130,32 @@ export function App() {
   const refreshEnvironment = async () => {
     setLoadingEnv(true);
     try {
-      const [reg, env] = await Promise.all([
-        testCenterApi.getRegistry(),
-        testCenterApi.getEnvironment(),
-      ]);
-      setRegistry(reg);
-      setEnvironment(env);
+      setEnvironment(await testCenterApi.getEnvironment());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoadingEnv(false);
+    }
+  };
+
+  const refreshRegistry = async () => {
+    setLoadingRegistry(true);
+    try {
+      const result = await testCenterApi.refreshRegistry();
+      setRegistry(result.registry);
+      setProfiles(result.profiles);
+      const profile = result.profiles.find((entry) => entry.id === activeProfileId && entry.id !== 'custom-selection');
+      if (profile) {
+        setSelectedIds(new Set(profile.itemIds));
+      } else {
+        const available = new Set(result.registry.categories.flatMap(({ files }) => files.flatMap(({ tests }) => tests.map(({ id }) => id))));
+        setSelectedIds((previous) => new Set([...previous].filter((id) => available.has(id))));
+        setActiveProfileId('custom-selection');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingRegistry(false);
     }
   };
 
@@ -162,15 +178,36 @@ export function App() {
     }
   };
 
-  const handleRun = async (itemIds: string[], label: string, profileId?: string | null) => {
+  const handleRun = async (itemIds: string[], label: string, profileId?: string | null, repeats = repeatCount) => {
     setError(null);
     setNotice(null);
     try {
+      const { environment: checked, embeddingAvailable, embeddingPort, models, available, blocked } = await testCenterApi.preflight(itemIds);
+      setEnvironment(checked);
+      const modelInfo = models.map(({ model, capabilities }) =>
+        model + (capabilities.length ? ' (' + capabilities.join(', ') + ')' : '')).join(', ');
+      const blockedCount = blocked.reduce((sum, item) => sum + item.count, 0);
+      const summary = [
+        'Ollama ' + (checked.ollamaVersion ?? 'недоступна'),
+        'Обрана модель ' + checked.selectedModel + ' ' + (checked.selectedModelInfo ? 'доступна' : 'недоступна'),
+        'Вимоги сценаріїв ' + (modelInfo || 'без генеративної моделі'),
+        'EmbeddingGemma на порту ' + embeddingPort + ' ' + (embeddingAvailable ? 'доступна' : 'недоступна'),
+        'Electron ' + (checked.electronAvailable ? 'доступний' : 'недоступний'),
+        'Chromium ' + (checked.chromiumAvailable ? 'доступний' : 'недоступний'),
+        'Доступно ' + available + ', потенційно заблоковано ' + blockedCount,
+      ].join(' · ');
+      setNotice(summary);
+      if (blockedCount && (!available || !window.confirm(summary + '\n\n' +
+        blocked.map(item => item.reason + ' (' + item.count + ')').join('\n') +
+        '\n\nВиконати доступні сценарії?'))) {
+        setNotice(summary + '. ' + blocked.map(item => item.reason + ' (' + item.count + ')').join(' '));
+        return;
+      }
       const run = await testCenterApi.startRun({
         itemIds,
         profileId: profileId ?? activeProfileId,
         profileName: label,
-        repeatCount,
+        repeatCount: repeats,
       });
       setActiveRun(run);
       setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
@@ -335,8 +372,8 @@ export function App() {
             <button
               type="button"
               className="tc-btn"
-              onClick={() => void refreshEnvironment()}
-              disabled={loadingEnv}
+              onClick={() => void refreshRegistry()}
+              disabled={!ready || loadingRegistry}
             >
               <RefreshCw size={14} />
               <span>Оновити реєстр</span>
@@ -397,7 +434,9 @@ export function App() {
                 profiles={profiles}
                 activeProfileId={activeProfileId}
                 selectedCount={selectedIds.size}
+                busy={busy || loadingRegistry}
                 onSelectProfile={handleSelectProfile}
+                onRunRecommended={(profile) => void handleRun(profile.itemIds, profile.name, profile.id, 1)}
                 onSaveProfile={async (name, description) => {
                   const saved = await testCenterApi.saveProfile({
                     name,
@@ -434,7 +473,7 @@ export function App() {
                     void testCenterApi.retryFailed(runId, repeatCount).then((run) => {
                       setActiveRun(run);
                       setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
-                    })
+                    }).catch(err => setError(err instanceof Error ? err.message : String(err)))
                   }
                   onCopyReport={(runId) => void handleCopyReport(runId)}
                   onExportReport={(runId, format) => void handleExportReport(runId, format)}
@@ -458,22 +497,20 @@ export function App() {
               busy={busy}
               onSaveBenchmark={async (scenario) => {
                 await testCenterApi.saveBenchmark(scenario);
-                const [nextBench, nextReg] = await Promise.all([
+                const [nextBench] = await Promise.all([
                   testCenterApi.getBenchmarks(),
-                  testCenterApi.getRegistry(),
+                  refreshRegistry(),
                 ]);
                 setBenchmarks(nextBench);
-                setRegistry(nextReg);
                 setNotice('Сценарій бенчмарку збережено у репозиторії.');
               }}
               onDeleteBenchmark={async (id) => {
                 await testCenterApi.deleteBenchmark(id);
-                const [nextBench, nextReg] = await Promise.all([
+                const [nextBench] = await Promise.all([
                   testCenterApi.getBenchmarks(),
-                  testCenterApi.getRegistry(),
+                  refreshRegistry(),
                 ]);
                 setBenchmarks(nextBench);
-                setRegistry(nextReg);
               }}
               onRunBenchmark={(id, name) =>
                 void handleRun([`benchmark:${id}::run`], `Бенчмарк: ${name}`, 'practical-benchmarks')

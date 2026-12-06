@@ -6,6 +6,7 @@ import { fullWorkspacePermissions } from '../../src/contracts';
 import { Store } from '../../src/main/database';
 import { startWeb } from '../../src/main/web-server';
 import { pickWorkspace } from '../../src/main/workspaces';
+import { recordAgentEvidence } from '../test-evidence';
 
 function dataDirectory(prefix: string) {
   const root = resolve('continuum-test-data');
@@ -39,7 +40,7 @@ test('Сценарій D (Desktop): миттєве відображення по
     active = first.application;
     const { page } = first;
 
-    await page.getByRole('button', { name: 'Робота над проєктом' }).click();
+    await page.getByRole('button', { name: 'Робота над проєктом', exact: true }).click();
     await expect(page.getByLabel('Активний робочий простір чату')).toHaveValue(space.id);
 
     const promptText = 'Прочитай файл app.js і заміни "broken" на "fixed" через workspace_apply_patch, потім перевір node --check app.js.';
@@ -66,7 +67,8 @@ test('Сценарій D (Desktop): миттєве відображення по
 
     await page.locator('.activity__header').click();
     await expect(page.locator('.activity__list')).toBeVisible();
-    await page.getByRole('button', { name: 'Відкрити', exact: true }).first().click();
+    await page.locator('.activity__file').filter({ has: page.getByText('app.js', { exact: true }) })
+      .getByRole('button', { name: 'Відкрити', exact: true }).click();
     await expect(page.locator('.monaco-editor')).toBeVisible({ timeout: 15000 });
 
     await active.close();
@@ -74,7 +76,7 @@ test('Сценарій D (Desktop): миттєве відображення по
 
     const second = await launchDesktop(directory);
     active = second.application;
-    await second.page.getByRole('button', { name: 'Робота над проєктом' }).click();
+    await second.page.getByRole('button', { name: 'Робота над проєктом', exact: true }).click();
     await expect(second.page.locator('.message--user')).toHaveCount(1);
     await expect(second.page.locator('.activity__header')).toContainText(/Виконано \d+/);
   } finally {
@@ -100,7 +102,7 @@ test('Сценарій D+E (Web SSE): миттєве повідомлення, L
   try {
     const page = await browser.newPage();
     await page.goto(server.url);
-    await page.getByRole('button', { name: 'Web Agent Chat' }).click();
+    await page.getByRole('button', { name: 'Web Agent Chat', exact: true }).click();
     await expect(page.getByLabel('Активний робочий простір чату')).toHaveValue(space.id);
 
     const promptText = 'Ініціалізуй Git у цьому проєкті, створи .gitignore з рядком .env та зроби перший коміт.';
@@ -110,7 +112,11 @@ test('Сценарій D+E (Web SSE): миттєве повідомлення, L
     await expect(page.locator('.message--user')).toHaveCount(1);
     await expect(page.locator('.message--user').first()).toContainText(promptText);
     await expect(page.locator('.activity')).toBeVisible({ timeout: 30000 });
-    await expect(page.locator('.activity')).toHaveClass(/activity--completed/, { timeout: 95000 });
+    await expect(page.locator('.activity')).toHaveClass(/activity--completed/, { timeout: 95000 }).catch(async error => {
+      const runs = await page.evaluate(chat => window.continuum.runs(chat), chatId).catch(() => []);
+      recordAgentEvidence('Web SSE — Git', runs);
+      throw error;
+    });
     await expect(page.locator('.activity__header')).toContainText(/Виконано \d+/);
     expect(existsSync(join(project, '.git'))).toBe(true);
     expect(existsSync(join(project, '.gitignore'))).toBe(true);
@@ -119,7 +125,7 @@ test('Сценарій D+E (Web SSE): миттєве повідомлення, L
     await page.getByRole('button', { name: 'Відкликати дозволи', exact: true }).click();
     await expect(page.getByLabel('Режим доступу')).toHaveValue('chat');
 
-    await page.getByRole('button', { name: 'Web Agent Chat' }).click();
+    await page.getByRole('button', { name: 'Web Agent Chat', exact: true }).click();
     await page.getByRole('textbox', { name: 'Повідомлення', exact: true }).fill('Створи файл blocked.txt у корені.');
     await page.getByRole('button', { name: 'Надіслати', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Повторити відповідь' })).toBeVisible({ timeout: 60000 });

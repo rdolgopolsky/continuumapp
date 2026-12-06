@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import { BookmarkPlus, Trash2 } from 'lucide-react';
+import { BookmarkPlus, Play, Trash2 } from 'lucide-react';
 import type { ProfileDefinition } from '../../shared/types';
 
 interface ProfilesBarProps {
   profiles: ProfileDefinition[];
   activeProfileId: string;
   selectedCount: number;
+  busy: boolean;
   onSelectProfile: (profile: ProfileDefinition) => void;
+  onRunRecommended: (profile: ProfileDefinition) => void;
   onSaveProfile: (name: string, description: string) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
 }
@@ -53,6 +55,13 @@ export function ProfilesBar(props: ProfilesBarProps) {
                 <span>{profile.name}</span>
                 <span className="tc-tag">{profile.id === 'custom-selection' ? props.selectedCount : profile.itemIds.length}</span>
               </button>
+              {profile.recommended && (
+                <button type="button" className="tc-btn tc-btn--sm" disabled={props.busy || !profile.itemIds.length}
+                  onClick={() => props.onRunRecommended(profile)}>
+                  <Play size={12} />
+                  <span>Запустити рекомендоване</span>
+                </button>
+              )}
               {!profile.builtIn && (
                 <button
                   type="button"

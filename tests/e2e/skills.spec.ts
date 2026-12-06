@@ -86,7 +86,7 @@ test.describe('Agent Skills Engine E2E (Electron + Web)', () => {
       await page.getByRole('button', { name: 'Підтвердити довіру' }).click();
       await expect(page.getByRole('button', { name: 'Підтвердити довіру' })).toHaveCount(0);
 
-      await page.getByRole('button', { name: 'Чат із навичками' }).click();
+      await page.getByRole('button', { name: 'Чат із навичками', exact: true }).click();
       await page.getByRole('button', { name: /Навички \(0\)/u }).click();
       await page.getByRole('button', { name: 'Вставити $bem-methodology' }).click();
       await expect(page.getByLabel('Повідомлення')).toHaveValue(/\$bem-methodology/u);

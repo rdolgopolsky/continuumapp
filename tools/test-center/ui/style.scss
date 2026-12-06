@@ -450,6 +450,16 @@ input[type="checkbox"] {
   background: var(--surface-hover);
 }
 
+.tc-registry-health {
+  margin-block: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.tc-test__metadata {
+  min-width: max-content;
+  font-size: 0.75rem;
+}
+
 .tc-test__left {
   display: flex;
   align-items: center;

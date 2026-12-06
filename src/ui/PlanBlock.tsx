@@ -1,3 +1,4 @@
+import { taskBudgetLimits } from '../contracts';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -12,7 +13,18 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import type { ExecutionPlan, PlanStage, PlanStageStatus, PlanStatus, TaskProfileKind } from '../contracts';
+import type { ExecutionPlan, ExecutionStopReason, PlanStage, PlanStageStatus, PlanStatus, TaskProfileKind } from '../contracts';
+
+const stopReasonLabels: Record<ExecutionStopReason, string> = {
+  completed: 'Завершено',
+  partial: 'Часткове виконання',
+  budget_exhausted: 'Бюджет вичерпано',
+  no_progress: 'Без прогресу',
+  permission_denied: 'Немає дозволу',
+  dependency_unavailable: 'Недоступна залежність',
+  execution_error: 'Помилка виконання',
+  user_cancelled: 'Скасовано користувачем',
+};
 
 const adaptiveProfileNames: Record<TaskProfileKind, string> = {
   chat: 'Звичайний чат',
@@ -67,17 +79,20 @@ export function PlanBlock({
   plan,
   onPause,
   onResume,
+  onUpdateBudget,
   onCancel,
   onOpenFile,
 }: {
   plan: ExecutionPlan;
   onPause?: (planId: string) => void;
+  onUpdateBudget?: (planId: string, maxTaskTokens: number) => void;
   onResume?: (planId: string) => void;
   onCancel?: (planId: string) => void;
   onOpenFile?: (workspaceId: string, path: string) => void;
 }) {
   const isActive = plan.status === 'planning' || plan.status === 'running' || plan.status === 'verifying';
   const [manualOpen, setManualOpen] = useState<boolean>();
+  const [budgetInput, setBudgetInput] = useState('');
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -91,11 +106,12 @@ export function PlanBlock({
   }, [plan.id, plan.status]);
 
   const expanded = manualOpen !== undefined ? manualOpen : isActive || plan.status === 'paused' || plan.status === 'failed';
-  const totalStages = plan.stages.length;
+  const totalStages = plan.stages.filter(stage => stage.status !== 'skipped').length;
   const completedStages = plan.stages.filter(s => s.status === 'completed').length;
   const activeStage = plan.stages.find(s => s.id === plan.currentStageId) ?? plan.stages.find(s => s.status === 'running' || s.status === 'verifying');
   const progressPercent = totalStages ? Math.round((completedStages / totalStages) * 100) : 0;
-  const elapsedMs = isActive ? Math.max(0, now - plan.metrics.startedAt) : plan.metrics.elapsedMs;
+  const elapsedMs = plan.metrics.elapsedMs + (isActive ? Math.max(0, now - plan.updatedAt) : 0);
+  const nextBudget = Number(budgetInput);
 
   return (
     <section className={'plan plan--' + plan.status} aria-label="План виконання завдання">
@@ -109,6 +125,9 @@ export function PlanBlock({
           <span className="plan__chevron">{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>
           {isActive && <span className="activity__pulse" aria-hidden="true" />}
           <span className="plan__status">{planStatusLabels[plan.status]}</span>
+          {plan.stopReason && plan.stopReason !== 'completed' && (
+            <span className="plan__status">{stopReasonLabels[plan.stopReason]}</span>
+          )}
           <span className="plan__title">
             {totalStages > 0
               ? `Етап ${Math.min(totalStages, completedStages + (activeStage ? 1 : 0))} з ${totalStages} (${progressPercent}%)` +
@@ -150,13 +169,21 @@ export function PlanBlock({
         <div className="plan__body">
           <div className="plan__metrics">
             <div className="plan__metric">
-              <small>Токени завдання</small>
-              <strong>{plan.metrics.totalTokens} / {plan.budgets.maxTaskTokens}</strong>
+              <small>{plan.metrics.unreportedTokens ? 'Враховані токени' : 'Фактично використані токени'}</small>
+              <strong>{plan.metrics.totalTokens} / {plan.budgets.mode === 'unlimited' ? 'без ліміту' : plan.budgets.maxTaskTokens}</strong>
             </div>
+            {plan.budgets.mode === 'adaptive' && <div className="plan__metric">
+              <small>Адаптивний бюджет / резерв перевірки</small>
+              <strong>{plan.budgets.allocatedTokens ?? '…'} / {plan.budgets.finalReserve ?? '…'}</strong>
+            </div>}
             <div className="plan__metric">
               <small>Останній контекст</small>
               <strong>{plan.metrics.lastPromptTokens} / {plan.metrics.lastContextWindow}</strong>
             </div>
+            {plan.metrics.lastMaxOutputTokens !== undefined && <div className="plan__metric">
+              <small>Ліміт генерації останнього виклику</small>
+              <strong>{plan.metrics.lastMaxOutputTokens}</strong>
+            </div>}
             <div className="plan__metric">
               <small>Інструменти</small>
               <strong>{plan.metrics.toolCalls} / {plan.budgets.maxToolCalls}</strong>
@@ -171,11 +198,32 @@ export function PlanBlock({
             </div>
           </div>
 
+          {plan.metrics.lastEstimatedPromptTokens !== undefined && <p className="muted">
+            Останній промпт — оцінка {plan.metrics.lastEstimatedPromptTokens}, враховано {plan.metrics.lastPromptTokens}.
+            {Boolean(plan.metrics.unreportedTokens) && ' Фактично повідомлено Ollama: ' +
+              (plan.metrics.totalTokens - (plan.metrics.unreportedTokens ?? 0)) + ', оцінено або зарезервовано: ' + plan.metrics.unreportedTokens + '.'}
+          </p>}
+          {plan.budgets.reason && <p className="muted">{plan.budgets.reason}</p>}
+          {onUpdateBudget && (isActive || plan.status === 'paused') && plan.budgets.mode !== 'unlimited' &&
+            plan.budgets.maxTaskTokens < taskBudgetLimits.tokens && (
+              <form className="plan__budget" onSubmit={event => {
+                event.preventDefault();
+                onUpdateBudget(plan.id, nextBudget);
+                setBudgetInput('');
+              }}>
+                <label className="field">Новий жорсткий ліміт токенів
+                  <input type="number" required min={plan.budgets.maxTaskTokens + 1} max={taskBudgetLimits.tokens}
+                    value={budgetInput} onChange={event => setBudgetInput(event.target.value)} />
+                </label>
+                <button className="button" disabled={!Number.isInteger(nextBudget) || nextBudget <= plan.budgets.maxTaskTokens || nextBudget > taskBudgetLimits.tokens}>Збільшити бюджет</button>
+              </form>
+            )}
+
           {plan.adaptiveSummary && (
             <div className="plan__adaptive">
               <div className="plan__adaptive-head">
                 <strong>Адаптивний профіль: {adaptiveProfileNames[plan.adaptiveSummary.currentProfile]}</strong>
-                <span>{plan.adaptiveSummary.mode === 'auto' ? 'Автопідбір' : 'Ручний режим'}</span>
+                <span>{{ auto: 'Автоматичний', manual: 'Ручний', economy: 'Економний', performance: 'Продуктивний' }[plan.adaptiveSummary.mode]}</span>
                 <span>ctx {plan.adaptiveSummary.currentParams.contextWindow}</span>
                 <span>gen {plan.adaptiveSummary.currentParams.maxOutputTokens}</span>
                 <span>t={plan.adaptiveSummary.currentParams.temperature}</span>

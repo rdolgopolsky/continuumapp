@@ -1,14 +1,12 @@
+
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
-import type {
-  CategoryId,
-  TestCaseItem,
-  TestCategory,
-  TestDependency,
-  TestFileItem,
-  TestKind,
-  TestRegistrySnapshot,
-} from '../shared/types';
+import { basename, join } from 'node:path';
+import { saveBenchmarkSchema } from '../shared/schemas';
+import { playwrightTestDir } from '../shared/test-layout';
+import type { CategoryId, RegistryIssue, TestCaseItem, TestCategory, TestDependency, TestFileItem, TestKind, TestRegistrySnapshot, TestType } from '../shared/types';
+import { discoverDeclarations, repositoryTestFiles, type Declaration, type SourceKind } from './discovery';
+import { fileMetadataSchema, metadataPath, type TestMetadata } from './metadata';
 
 interface CategoryMeta {
   id: CategoryId;
@@ -58,7 +56,7 @@ const CATEGORIES: CategoryMeta[] = [
     id: 'git',
     name: 'Git',
     description: 'Операції Git, ініціалізація репозиторію та безпечний коміт.',
-    emptyReason: 'Окремий набір тестів Git ще не створений (сценарій Git входить до agent-live.test.ts).',
+    emptyReason: 'Сценарії для цієї категорії відсутні.',
   },
   {
     id: 'long-horizon',
@@ -70,13 +68,13 @@ const CATEGORIES: CategoryMeta[] = [
     id: 'execution-continuity',
     name: 'Execution Continuity',
     description: 'Безперервність виконання, контрольні точки та відновлення після перезапуску.',
-    emptyReason: 'Окремий файл тестів Execution Continuity ще не створений (перевірки входять до task-budget.test.ts та long-horizon.spec.ts).',
+    emptyReason: 'Сценарії для цієї категорії відсутні.',
   },
   {
     id: 'context-budget',
     name: 'Context Budget Management',
     description: 'Оцінка токенів, стискання контексту та збереження початкового завдання.',
-    emptyReason: 'Окремий файл тестів Context Budget Management ще не створений (перевірки входять до long-horizon.test.ts).',
+    emptyReason: 'Сценарії для цієї категорії відсутні.',
   },
   {
     id: 'adaptive-parameters',
@@ -100,8 +98,13 @@ const CATEGORIES: CategoryMeta[] = [
     id: 'memory',
     name: 'Memory',
     description: 'Повнотекстовий індекс FTS5, семантичний пошук і профілі пам’яті.',
-    emptyReason: 'Окремий файл тестів Memory ще не створений (FTS5 і векторний пошук перевіряються у storage.test.ts та runtime.integration.test.ts).',
+    emptyReason: 'Сценарії для цієї категорії відсутні.',
   },
+  { id: 'chat-lifecycle', name: 'Chat Lifecycle', description: 'Історія, закріплення, архів, експорт і видалення чатів.', emptyReason: 'Сценарії керування чатами відсутні.' },
+  { id: 'memory-retention', name: 'Memory Retention', description: 'Вибіркове збереження, походження і похідні спогади.', emptyReason: 'Сценарії збереження пам’яті відсутні.' },
+  { id: 'memory-privacy', name: 'Memory Privacy', description: 'Політики читання, запису й передавання контексту.', emptyReason: 'Сценарії приватності пам’яті відсутні.' },
+  { id: 'temporary-chats', name: 'Temporary Chats', description: 'Тимчасова історія, інструменти, термін і перетворення.', emptyReason: 'Сценарії тимчасових чатів відсутні.' },
+  { id: 'storage-persistence', name: 'Storage & Persistence', description: 'SQLite, пошукові індекси, міграція та відновлення очищення.', emptyReason: 'Сценарії збереження даних відсутні.' },
   {
     id: 'autonomy',
     name: 'Autonomy',
@@ -145,6 +148,24 @@ const CATEGORIES: CategoryMeta[] = [
     emptyReason: 'У цій категорії ще немає Web E2E тестів.',
   },
   {
+    id: 'live-ollama',
+    name: 'Live Ollama',
+    description: 'Сценарії з реальною локальною моделлю.',
+    emptyReason: 'Немає сценаріїв із реальною Ollama.',
+  },
+  {
+    id: 'test-center',
+    name: 'Test Center',
+    description: 'Реєстр, запуск, звіти та профілі Test Center.',
+    emptyReason: 'Сценарії Test Center відсутні.',
+  },
+  {
+    id: 'uncategorized',
+    name: 'Uncategorized',
+    description: 'Тести без визначеної категорії.',
+    emptyReason: 'Усі виявлені тести категоризовано.',
+  },
+  {
     id: 'practical-benchmarks',
     name: 'Practical Agent Benchmarks',
     description: 'Комплексні практичні завдання для агента з незалежною перевіркою результату.',
@@ -152,334 +173,305 @@ const CATEGORIES: CategoryMeta[] = [
   },
 ];
 
-const FILE_CATEGORY_MAP: Record<string, CategoryId> = {
-  'tests/unit/desktop-ux.test.ts': 'unit-tests',
-  'tests/unit/runtime.integration.test.ts': 'integration-tests',
-  'tests/unit/agent-execution.test.ts': 'agent-execution',
-  'tests/unit/agent-live.test.ts': 'agent-execution',
-  'tests/unit/storage.test.ts': 'workspace-terminal',
-  'tests/unit/long-horizon.test.ts': 'long-horizon',
-  'tests/unit/long-horizon-live.test.ts': 'long-horizon',
-  'tests/unit/task-budget.test.ts': 'adaptive-task-budget',
-  'tests/unit/adaptive-params.test.ts': 'adaptive-parameters',
-  'tests/unit/adaptive-live.test.ts': 'adaptive-parameters',
-  'tests/unit/skills.test.ts': 'skills-engine',
-  'tests/unit/skills-live.test.ts': 'skills-engine',
-  'tests/unit/autonomous-behavior.test.ts': 'autonomy',
-  'tests/unit/task-autonomy.test.ts': 'autonomy',
-  'tests/unit/browser-session.test.ts': 'browser',
-  'tests/unit/browser-verification.test.ts': 'browser',
-  'tests/unit/vision.test.ts': 'vision',
-  'tests/unit/web.test.ts': 'security',
-  'tests/e2e/browser.spec.ts': 'browser',
-  'tests/e2e/browser-agent-live.spec.ts': 'browser-vision',
-  'tests/e2e/block-puzzle-live.spec.ts': 'practical-benchmarks',
-  'tests/e2e/desktop.spec.ts': 'desktop-e2e',
-  'tests/e2e/desktop-ux.spec.ts': 'desktop-e2e',
-  'tests/e2e/agent-ux.spec.ts': 'desktop-e2e',
-  'tests/e2e/adaptive.spec.ts': 'desktop-e2e',
-  'tests/e2e/autonomy.spec.ts': 'web-e2e',
-  'tests/e2e/long-horizon.spec.ts': 'web-e2e',
-  'tests/e2e/skills.spec.ts': 'web-e2e',
+
+const CATEGORY_IDS = new Set<string>(CATEGORIES.map(({ id }) => id));
+const TYPE_CATEGORIES: Partial<Record<TestType, CategoryId>> = {
+  unit: 'unit-tests',
+  integration: 'integration-tests',
+  'desktop-e2e': 'desktop-e2e',
+  'web-e2e': 'web-e2e',
+  benchmark: 'practical-benchmarks',
 };
 
-function classifyFile(relPath: string, kind: TestKind): CategoryId {
-  const mapped = FILE_CATEGORY_MAP[relPath];
-  if (mapped) return mapped;
-  const lower = relPath.toLowerCase();
-  if (lower.includes('git')) return 'git';
-  if (lower.includes('continuity')) return 'execution-continuity';
-  if (lower.includes('context-budget')) return 'context-budget';
-  if (lower.includes('task-budget')) return 'adaptive-task-budget';
-  if (lower.includes('adaptive')) return 'adaptive-parameters';
-  if (lower.includes('long-horizon')) return 'long-horizon';
-  if (lower.includes('skill')) return 'skills-engine';
-  if (lower.includes('memory')) return 'memory';
-  if (lower.includes('autonom')) return 'autonomy';
-  if (lower.includes('browser') && lower.includes('vision')) return 'browser-vision';
-  if (lower.includes('vision')) return 'vision';
-  if (lower.includes('browser')) return 'browser';
-  if (lower.includes('security') || lower.includes('web.test')) return 'security';
-  if (lower.includes('workspace') || lower.includes('terminal')) return 'workspace-terminal';
-  if (lower.includes('agent')) return 'agent-execution';
-  if (lower.includes('integration')) return 'integration-tests';
-  if (lower.includes('benchmark') || lower.includes('puzzle')) return 'practical-benchmarks';
-  if (kind === 'playwright') {
-    return lower.includes('web') ? 'web-e2e' : 'desktop-e2e';
+function readMetadata(rootDir: string, issues: RegistryIssue[]) {
+  const files = new Map<string, ReturnType<typeof fileMetadataSchema.parse>>();
+  const path = join(rootDir, metadataPath);
+  if (!existsSync(path)) return files;
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Очікується об’єкт із шляхами тестових файлів.');
+    for (const [filePath, entry] of Object.entries(value)) {
+      const result = fileMetadataSchema.safeParse(entry);
+      if (result.success) {
+        files.set(filePath, result.data);
+      } else {
+        for (const issue of result.error.issues) {
+          const code = issue.path.some((key) => key === 'dependencies' || key === 'envFlags')
+            ? 'dependency' : issue.message.includes('Повторювані') ? 'duplicate' : 'invalid-reference';
+          issues.push({ code, path: filePath, message: issue.path.join('.') + ' — ' + issue.message });
+        }
+      }
+    }
+  } catch (error) {
+    issues.push({ code: 'invalid-reference', path: metadataPath, message: String(error) });
   }
-  return 'unit-tests';
+  return files;
 }
 
-function detectDependencies(content: string, kind: TestKind, relPath: string): {
-  dependencies: TestDependency[];
-  envFlags: string[];
-  heavyOllama: boolean;
-} {
-  const deps = new Set<TestDependency>();
-  const envMatches = Array.from(new Set(content.match(/CONTINUUM_[A-Z0-9_]+/g) ?? [])).sort();
-  if (
-    envMatches.includes('CONTINUUM_LIVE_TESTS') ||
-    envMatches.includes('CONTINUUM_WINDOWS_BROWSER_TESTS') ||
-    /qwen3\.5|11434|ollama/iu.test(content)
-  ) {
-    if (!relPath.endsWith('adaptive-params.test.ts') && !relPath.endsWith('long-horizon.test.ts') && !relPath.endsWith('vision.test.ts') && !relPath.endsWith('storage.test.ts')) {
-      deps.add('ollama');
-    } else if (envMatches.includes('CONTINUUM_LIVE_TESTS')) {
-      deps.add('ollama');
+function sourceKind(file: string, source: string): SourceKind | undefined {
+  if (file.startsWith(playwrightTestDir + '/') && !/\bfrom\s*['"]vitest['"]/u.test(source)) return 'playwright';
+  if (/\bfrom\s*['"]@playwright\/test['"]/u.test(source)) return;
+  return 'vitest';
+}
+
+function dependenciesFor(flags: string[]): TestDependency[] {
+  const result: TestDependency[] = [];
+  if (flags.includes('CONTINUUM_LIVE_TESTS') || flags.includes('CONTINUUM_WINDOWS_BROWSER_TESTS')) result.push('ollama');
+  if (flags.includes('CONTINUUM_EMBED_SERVER')) result.push('embeddings');
+  if (flags.includes('CONTINUUM_WINDOWS_BROWSER_TESTS')) result.push('windows-session', 'chromium');
+  return result;
+}
+
+function createSourceItems(filePath: string, source: string, kind: SourceKind, metadata: ReturnType<typeof fileMetadataSchema.parse> | undefined, issues: RegistryIssue[]): TestCaseItem[] {
+  let declarations: Declaration[];
+  try {
+    declarations = discoverDeclarations(source, filePath, kind);
+  } catch (error) {
+    issues.push({ code: 'missing-test', path: filePath, message: error instanceof Error ? error.message.split('\n')[0] : String(error) });
+    return [];
+  }
+
+  if (!declarations.length) {
+    const name = basename(filePath);
+    declarations.push({ title: name, fullName: name, line: 0, envFlags: [], group: true });
+    issues.push({ code: 'missing-test', path: filePath, message: 'Окремі декларації не розпізнано. Доступний запуск файлу.' });
+  }
+  const matchedCases = new Set<string>();
+  const duplicates = new Set<string>();
+  const defaults: TestMetadata = metadata ?? {};
+  const importsElectron = /\b_electron\b/u.test(source);
+  const importsChromium = /\bchromium\b/u.test(source);
+  const defaultType: TestType = kind === 'vitest' ? 'unit' : importsElectron ? 'desktop-e2e' : 'web-e2e';
+  const defaultBrowser: TestDependency[] = kind === 'playwright'
+    ? importsElectron ? ['electron', 'windows-session', ...(importsChromium ? ['chromium' as const] : [])] : ['chromium']
+    : [];
+
+  if (kind === 'vitest') {
+    const groups = declarations.filter(({ group }) => group);
+    if (groups.length > 1) {
+      declarations = [...declarations.filter(({ group }) => !group), {
+        title: 'Динамічні сценарії файлу', fullName: 'Динамічні сценарії файлу', line: groups[0].line,
+        group: true, envFlags: [...new Set(groups.flatMap(({ envFlags }) => envFlags))],
+      }];
     }
   }
-  if (/electron\.launch|_electron/iu.test(content)) {
-    deps.add('electron');
-    deps.add('windows-session');
-  }
-  if (kind === 'playwright' || /chromium|playwright/iu.test(content)) {
-    deps.add('chromium');
-  }
-  if (envMatches.includes('CONTINUUM_EMBED_SERVER') || /11735|embeddinggemma/iu.test(content)) {
-    deps.add('embeddings');
-  }
-  const heavyOllama =
-    deps.has('ollama') &&
-    (relPath.includes('-live.') ||
-      relPath.includes('autonomy') ||
-      relPath.includes('autonomous') ||
-      relPath.includes('task-budget') ||
-      relPath.includes('block-puzzle') ||
-      relPath.includes('runtime.integration') ||
-      kind === 'playwright');
-  return {
-    dependencies: Array.from(deps),
-    envFlags: envMatches,
-    heavyOllama,
-  };
-}
+  const items = declarations.flatMap((declaration): TestCaseItem[] => {
+    const { title, fullName, line, group } = declaration;
+    const selector = metadata?.cases?.[fullName] ? fullName : title;
+    const override = metadata?.cases?.[selector];
+    if (override) matchedCases.add(selector);
+    const resolved = { ...defaults, ...override };
+    let testType = resolved.testType ?? defaultType;
+    const validType = kind === 'vitest' ? ['unit', 'integration'].includes(testType)
+      : ['desktop-e2e', 'web-e2e', 'benchmark'].includes(testType);
+    if (!validType) {
+      issues.push({ code: 'profile-mismatch', path: filePath, message: title + ' — тип несумісний із ' + kind + '.' });
+      testType = defaultType;
+    }
 
-function extractTestTitles(content: string): string[] {
-  const titles: string[] = [];
-  const pattern = /^\s*(?:it|test)(?:\.(?:skip|only))?\(\s*(['"`])((?:\\.|(?!\1)[^\r\n])+)\1/gmu;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(content)) !== null) {
-    const raw = match[2].replace(/\\(['"`\\])/g, '$1').trim();
-    if (raw) titles.push(raw);
-  }
-  return titles;
-}
+    const flags = [...new Set([...declaration.envFlags, ...(resolved.envFlags ?? [])])];
+    const capabilities = resolved.modelCapabilities ?? [];
+    const specifiedDependencies = resolved.dependencies ?? defaultBrowser;
+    const dependencies = [...new Set([...specifiedDependencies, ...dependenciesFor(flags), ...(testType === 'desktop-e2e' ? ['electron', 'windows-session'] as const : [])])];
+    if (resolved.dependencies && dependencies.some((dep) => !specifiedDependencies.includes(dep))) {
+      issues.push({ code: 'dependency', path: filePath, message: title + ' — метадані пропускають залежність, потрібну для типу або прапорця сценарію.' });
+    }
+    if ((capabilities.length || resolved.model) && !dependencies.includes('ollama')) {
+      issues.push({ code: 'dependency', path: filePath, message: title + ' — можливості або назву моделі вказано без залежності Ollama.' });
+      dependencies.push('ollama');
+    }
 
-function scanTestFiles(
-  rootDir: string,
-  subdir: string,
-  suffix: string,
-  kind: TestKind
-): TestFileItem[] {
-  const dirPath = resolve(rootDir, subdir);
-  if (!existsSync(dirPath)) return [];
-  const entries = readdirSync(dirPath, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(suffix))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    const categoryIds = [...(defaults.categories ?? []), ...(override?.categories ?? [])];
+    const categories = categoryIds.filter((id): id is CategoryId => CATEGORY_IDS.has(id));
+    for (const id of categoryIds.filter((id) => !CATEGORY_IDS.has(id))) {
+      issues.push({ code: 'invalid-reference', path: filePath, message: title + ' — невідома категорія ' + id + '.' });
+    }
+    const typeCategory = TYPE_CATEGORIES[testType];
+    if (typeCategory) categories.push(typeCategory);
+    const heavyOllama = dependencies.includes('ollama');
+    if (heavyOllama) categories.push('live-ollama');
 
-  const files: TestFileItem[] = [];
-  for (const entry of entries) {
-    const absPath = join(dirPath, entry.name);
-    const relPath = relative(rootDir, absPath).replace(/\\/g, '/');
-    const content = readFileSync(absPath, 'utf8');
-    const categoryId = classifyFile(relPath, kind);
-    const { dependencies, envFlags, heavyOllama } = detectDependencies(content, kind, relPath);
-    const titles = extractTestTitles(content);
-    const effectiveTitles = titles.length > 0 ? titles : [entry.name];
-    const fileId = `${kind}:${relPath}`;
-    const estimatedTimeoutMs = kind === 'playwright'
-      ? (relPath.includes('block-puzzle') ? 1_260_000 : 180_000)
-      : heavyOllama
-        ? 300_000
-        : 60_000;
-
-    const tests: TestCaseItem[] = effectiveTitles.map((title, index) => ({
-      id: `${fileId}::${index}::${title}`,
+    const fileId = kind + ':' + filePath;
+    const discriminator = group ? 'group:' + line + ':' + fullName : fullName;
+    if (duplicates.has(discriminator)) {
+      issues.push({ code: 'duplicate', path: filePath, message: 'Повтор сценарію ' + fullName + '.' });
+      return [];
+    }
+    duplicates.add(discriminator);
+    if (group && line) issues.push({ code: 'dynamic-group', path: filePath, message: title + ' — сценарії доступні групою.' });
+    return [{
+      id: fileId + '::' + createHash('sha256').update(discriminator).digest('hex').slice(0, 24),
       fileId,
-      categoryId,
-      title,
+      categoryId: categories[0] ?? 'uncategorized',
+      categories: [...new Set(categories)],
+      filePath,
+      title: resolved.name ?? title,
       kind,
-      filePath: relPath,
       testName: title,
+      testType,
       dependencies,
-      envFlags,
-      estimatedTimeoutMs,
+      envFlags: flags,
+      estimatedTimeoutMs: resolved.timeoutMs ?? (declaration.timeoutMs ? declaration.timeoutMs + 15_000 : kind === 'playwright' ? 180_000 : heavyOllama ? 300_000 : 60_000),
+      resourceLimits: { workers: 1 },
       heavyOllama,
-    }));
+      modelCapabilities: capabilities,
+      minContext: resolved.minContext,
+      model: resolved.model,
+      requiredRegression: resolved.requiredRegression ?? false,
+      selection: {
+        line: line || undefined, fullName: group ? undefined : fullName, group,
+        vitestName: group ? undefined : declaration.namePath?.join(' > '),
+        excludedVitestNames: group && kind === 'vitest' ? declarations.filter((candidate) => !candidate.group)
+          .flatMap((candidate) => candidate.namePath?.join(' > ') ?? []) : undefined,
+      },
+    }];
+  });
 
-    files.push({
-      id: fileId,
-      categoryId,
-      filePath: relPath,
-      name: entry.name,
-      kind,
-      dependencies,
-      envFlags,
-      tests,
-      heavyOllama,
+  if (!defaults.categories?.some((id) => CATEGORY_IDS.has(id)) && !defaults.testType) {
+    const unclassified = items.filter((item) => {
+      const entry = metadata?.cases?.[item.selection?.fullName ?? item.testName] ?? metadata?.cases?.[item.testName];
+      return !entry?.categories?.some((id) => CATEGORY_IDS.has(id)) && !entry?.testType;
     });
-  }
-  return files;
-}
-
-function scanBenchmarks(rootDir: string): TestFileItem[] {
-  const dirPath = resolve(rootDir, 'tools/test-center/benchmarks');
-  if (!existsSync(dirPath)) return [];
-  const entries = readdirSync(dirPath, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  const files: TestFileItem[] = [];
-  for (const entry of entries) {
-    const absPath = join(dirPath, entry.name);
-    const relPath = relative(rootDir, absPath).replace(/\\/g, '/');
-    try {
-      const parsed = JSON.parse(readFileSync(absPath, 'utf8')) as {
-        id?: string;
-        name?: string;
-        timeoutMs?: number;
-      };
-      const benchId = parsed.id ?? entry.name.replace(/\.json$/u, '');
-      const name = parsed.name ?? benchId;
-      const timeoutMs = typeof parsed.timeoutMs === 'number' ? parsed.timeoutMs : 1_260_000;
-      const fileId = `benchmark:${benchId}`;
-      const deps: TestDependency[] = ['ollama', 'chromium'];
-      files.push({
-        id: fileId,
-        categoryId: 'practical-benchmarks',
-        filePath: relPath,
-        name,
-        kind: 'benchmark',
-        dependencies: deps,
-        envFlags: ['CONTINUUM_LIVE_TESTS'],
-        heavyOllama: true,
-        tests: [
-          {
-            id: `benchmark:${benchId}::run`,
-            fileId,
-            categoryId: 'practical-benchmarks',
-            title: name,
-            kind: 'benchmark',
-            filePath: relPath,
-            testName: name,
-            dependencies: deps,
-            envFlags: ['CONTINUUM_LIVE_TESTS'],
-            estimatedTimeoutMs: timeoutMs,
-            heavyOllama: true,
-          },
-        ],
-      });
-    } catch {
+    if (unclassified.length) {
+      for (const item of unclassified) item.categories?.push('uncategorized');
+      issues.push({ code: 'uncategorized', path: filePath, message: 'Без явної категоризації: ' + unclassified.length + '.' });
     }
   }
-  return files;
+  for (const key of Object.keys(metadata?.cases ?? {})) {
+    if (!matchedCases.has(key)) issues.push({ code: 'invalid-reference', path: filePath, message: 'Сценарій із метаданих відсутній: ' + key });
+    if (declarations.filter((declaration) => (declaration.fullName === key || declaration.title === key)).length > 1) {
+      issues.push({ code: 'duplicate', path: filePath, message: 'Неоднозначне посилання на сценарій: ' + key });
+    }
+  }
+  return items;
+}
+
+function scanBenchmarks(rootDir: string, issues: RegistryIssue[]): TestCaseItem[] {
+  const relativeDir = 'tools/test-center/benchmarks';
+  const dir = join(rootDir, relativeDir);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry) => {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) return [];
+    const filePath = relativeDir + '/' + entry.name;
+    try {
+      const scenario = saveBenchmarkSchema.parse(JSON.parse(readFileSync(join(rootDir, filePath), 'utf8')));
+      if (entry.name !== scenario.id + '.json') {
+        issues.push({ code: 'invalid-reference', path: filePath, message: 'Ідентифікатор бенчмарку має збігатися з назвою файлу.' });
+        return [];
+      }
+      if (scenario.attachments.length) {
+        issues.push({ code: 'invalid-reference', path: filePath, message: 'Поточний виконавець бенчмарків не завантажує вкладення.' });
+        return [];
+      }
+      if (new Set(scenario.checks.map(({ id }) => id)).size !== scenario.checks.length) {
+        issues.push({ code: 'duplicate', path: filePath, message: 'Повторювані ідентифікатори перевірок бенчмарку.' });
+        return [];
+      }
+      const fileId = 'benchmark:' + scenario.id;
+      const deps: TestDependency[] = ['ollama', 'chromium'];
+      return [{
+        id: fileId + '::run', fileId, categoryId: 'practical-benchmarks', categories: ['practical-benchmarks', 'live-ollama'],
+        title: scenario.name, testName: scenario.name, filePath, kind: 'benchmark', testType: 'benchmark',
+        dependencies: deps, envFlags: ['CONTINUUM_LIVE_TESTS'], model: scenario.model,
+        estimatedTimeoutMs: scenario.timeoutMs, resourceLimits: { workers: 1, ...scenario.limits },
+        modelCapabilities: scenario.allowedTools.length ? ['tools'] : [],
+        requiredRegression: false, heavyOllama: true,
+      } satisfies TestCaseItem];
+    } catch (error) {
+      issues.push({ code: 'missing-test', path: filePath, message: 'Некоректний бенчмарк: ' + String(error) });
+      return [];
+    }
+  });
+}
+
+function staticItem(kind: Extract<TestKind, 'typecheck' | 'build'>, filePath: string, categoryId: CategoryId, suffix: string, title: string, timeout: number): TestCaseItem {
+  const fileId = kind + ':' + filePath;
+  return {
+    id: fileId + '::' + suffix, fileId, categoryId, categories: [categoryId], filePath,
+    title, testName: title, kind, testType: 'static', dependencies: [], envFlags: [],
+    estimatedTimeoutMs: timeout, resourceLimits: { workers: 1 }, heavyOllama: false,
+    modelCapabilities: [], requiredRegression: true,
+  };
 }
 
 export function buildTestRegistry(rootDir: string): TestRegistrySnapshot {
-  const filesByCategory = new Map<CategoryId, TestFileItem[]>();
-  for (const meta of CATEGORIES) {
-    filesByCategory.set(meta.id, []);
+  const issues: RegistryIssue[] = [];
+  const metadata = readMetadata(rootDir, issues);
+  const sourceFiles = repositoryTestFiles(rootDir);
+  const discovered: TestCaseItem[] = [];
+  for (const file of sourceFiles) {
+    let source: string;
+    try {
+      source = readFileSync(join(rootDir, file), 'utf8');
+    } catch {
+      issues.push({ code: 'missing-test', path: file, message: 'Файл тесту недоступний для читання.' });
+      continue;
+    }
+    const kind = sourceKind(file, source);
+    if (!kind) {
+      issues.push({ code: 'missing-test', path: file, message: 'Playwright-сценарій поза testDir ' + playwrightTestDir + '.' });
+      continue;
+    }
+    discovered.push(...createSourceItems(file, source, kind, metadata.get(file), issues));
+  }
+  for (const file of metadata.keys()) {
+    if (!sourceFiles.includes(file)) {
+      const valid = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[^\\:]+$/u.test(file);
+      issues.push({
+        code: valid && !existsSync(join(rootDir, file)) ? 'deleted-file' : 'invalid-reference',
+        path: file, message: 'Запис метаданих не відповідає жодному виявленому тестовому файлу.',
+      });
+    }
+  }
+  for (const check of [
+    staticItem('typecheck', 'tsconfig.json', 'typescript', 'strict', 'Перевірка TypeScript strict mode (tsc --noEmit)', 120_000),
+    staticItem('build', 'package.json', 'production-build', 'production', 'Повна виробнича збірка Continuum', 180_000),
+  ]) {
+    if (existsSync(join(rootDir, check.filePath))) discovered.push(check);
+  }
+  discovered.push(...scanBenchmarks(rootDir, issues));
+
+  const unique = new Map<string, TestCaseItem>();
+  for (const item of discovered) {
+    if (unique.has(item.id)) issues.push({ code: 'duplicate', path: item.filePath, message: 'Повтор ідентифікатора ' + item.id });
+    else unique.set(item.id, item);
   }
 
-  const tsFile: TestFileItem = {
-    id: 'typecheck:tsconfig.json',
-    categoryId: 'typescript',
-    filePath: 'tsconfig.json',
-    name: 'tsc --noEmit (strict)',
-    kind: 'typecheck',
-    dependencies: [],
-    envFlags: [],
-    heavyOllama: false,
-    tests: [
-      {
-        id: 'typecheck:tsconfig.json::strict',
-        fileId: 'typecheck:tsconfig.json',
-        categoryId: 'typescript',
-        title: 'Перевірка TypeScript strict mode (tsc --noEmit)',
-        kind: 'typecheck',
-        filePath: 'tsconfig.json',
-        testName: 'Перевірка TypeScript strict mode (tsc --noEmit)',
-        dependencies: [],
-        envFlags: [],
-        estimatedTimeoutMs: 120_000,
-        heavyOllama: false,
-      },
-    ],
-  };
-  filesByCategory.get('typescript')?.push(tsFile);
-
-  const buildFile: TestFileItem = {
-    id: 'build:package.json',
-    categoryId: 'production-build',
-    filePath: 'package.json',
-    name: 'npm run build (tsc + Vite + esbuild)',
-    kind: 'build',
-    dependencies: [],
-    envFlags: [],
-    heavyOllama: false,
-    tests: [
-      {
-        id: 'build:package.json::production',
-        fileId: 'build:package.json',
-        categoryId: 'production-build',
-        title: 'Повна виробнича збірка Continuum',
-        kind: 'build',
-        filePath: 'package.json',
-        testName: 'Повна виробнича збірка Continuum',
-        dependencies: [],
-        envFlags: [],
-        estimatedTimeoutMs: 180_000,
-        heavyOllama: false,
-      },
-    ],
-  };
-  filesByCategory.get('production-build')?.push(buildFile);
-
-  const discoveredFiles = [
-    ...scanTestFiles(rootDir, 'tests/unit', '.test.ts', 'vitest'),
-    ...scanTestFiles(rootDir, 'tests/e2e', '.spec.ts', 'playwright'),
-    ...scanBenchmarks(rootDir),
-  ];
-
-  for (const file of discoveredFiles) {
-    const list = filesByCategory.get(file.categoryId);
-    if (list) list.push(file);
+  const filesByCategory = new Map<CategoryId, Map<string, TestFileItem>>();
+  for (const item of unique.values()) {
+    for (const category of item.categories ?? [item.categoryId]) {
+      const files = filesByCategory.get(category) ?? new Map<string, TestFileItem>();
+      filesByCategory.set(category, files);
+      const file = files.get(item.fileId) ?? {
+        id: item.fileId, categoryId: category, filePath: item.filePath, name: basename(item.filePath),
+        kind: item.kind, dependencies: [], envFlags: [], tests: [], heavyOllama: false,
+      };
+      files.set(file.id, file);
+      file.tests.push(item);
+      file.dependencies = [...new Set([...file.dependencies, ...item.dependencies])];
+      file.envFlags = [...new Set([...file.envFlags, ...item.envFlags])];
+      file.heavyOllama ||= item.heavyOllama;
+    }
   }
-
-  let totalFiles = 0;
-  let totalTests = 0;
   const categories: TestCategory[] = CATEGORIES.map((meta) => {
-    const files = filesByCategory.get(meta.id) ?? [];
-    const catTests = files.reduce((sum, file) => sum + file.tests.length, 0);
-    totalFiles += files.length;
-    totalTests += catTests;
+    const files = [...(filesByCategory.get(meta.id)?.values() ?? [])];
     return {
-      id: meta.id,
-      name: meta.name,
-      description: meta.description,
-      empty: catTests === 0,
-      emptyReason: catTests === 0 ? meta.emptyReason : null,
-      files,
-      totalTests: catTests,
+      ...meta, files, empty: files.length === 0, emptyReason: files.length ? null : meta.emptyReason,
+      totalTests: files.reduce((count, file) => count + file.tests.length, 0),
     };
   });
-
-  return {
-    generatedAt: Date.now(),
-    categories,
-    totalFiles,
-    totalTests,
-  };
+  return { generatedAt: Date.now(), categories, totalFiles: new Set([...unique.values()].map((item) => item.fileId)).size, totalTests: unique.size, issues };
 }
 
 export function flattenRegistryTests(registry: TestRegistrySnapshot): Map<string, TestCaseItem> {
-  const map = new Map<string, TestCaseItem>();
-  for (const category of registry.categories) {
-    for (const file of category.files) {
-      for (const item of file.tests) {
-        map.set(item.id, item);
-      }
-    }
-  }
-  return map;
+  return new Map(registry.categories.flatMap(({ files }) => files.flatMap(({ tests }) => tests.map((item) => [item.id, item]))));
+}
+
+export function resolveRegistryItem(items: Map<string, TestCaseItem>, id: string): TestCaseItem | undefined {
+  const direct = items.get(id);
+  if (direct) return direct;
+  const legacy = /^((?:vitest|playwright):.+?)::\d+::(.+)$/u.exec(id);
+  if (!legacy) return;
+  const matches = [...items.values()].filter((item) => item.fileId === legacy[1] && item.testName === legacy[2]);
+  if (matches.length === 1) return matches[0];
 }

@@ -1,0 +1,29 @@
+{
+  "name": "Agent Model Comparison",
+  "description": "Порівняння сумісних локальних моделей на п’яти невдалих live-сценаріях (Git A, Git C, Long-Horizon, Browser actions, Browser CSS) та Production Build.",
+  "include": [
+    {
+      "file": "package.json"
+    },
+    {
+      "file": "tests/unit/agent-live.test.ts",
+      "scenario": "Сценарій A (Git): ініціалізує git, створює .gitignore без .env і робить перший коміт"
+    },
+    {
+      "file": "tests/unit/agent-live.test.ts",
+      "scenario": "Сценарій C (Автономна пропозиція): відповідь «зроби» успадковує workspaceId і виконує запропоноване завдання"
+    },
+    {
+      "file": "tests/unit/long-horizon-live.test.ts",
+      "scenario": "Виконує багатокрокове завдання з автоматичним розбиттям, контролем токенів понад context=4096 і фінальною перевіркою"
+    },
+    {
+      "file": "tests/e2e/browser.spec.ts",
+      "scenario": "qwen3.5:9b самостійно виконує всі браузерні дії (go, new-tab, switch, viewport, inspect, click, scroll, screenshot)"
+    },
+    {
+      "file": "tests/e2e/browser-agent-live.spec.ts",
+      "scenario": "qwen3.5:9b запускає і виправляє локальну сторінку, використовуючи DOM і скриншоти"
+    }
+  ]
+}

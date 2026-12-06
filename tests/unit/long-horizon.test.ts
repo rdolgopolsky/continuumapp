@@ -8,10 +8,13 @@ import { Store } from '../../src/main/database';
 import * as ollama from '../../src/main/ollama';
 import {
   createCheckpoint,
+  gitCommitIssue,
+  gitHeadEvidence,
   inspectRecoveryState,
   isIrreversibleTool,
   nextReadyStage,
   planTestIssue,
+  requestedFileIssues,
   tapTestIssue,
   shouldUseLongHorizonPlan,
   verifyStageEvidence,
@@ -29,6 +32,23 @@ it('вимагає повторної перевірки після помилк
   expect(planTestIssue('Запусти npm test',[op,edit,op])).toBeUndefined();
   expect(tapTestIssue('npm test','TAP version 13\nnot ok 1 - suite\n# tests 0\n# fail 0')).toContain('невдалі');
   expect(tapTestIssue('node --test','TAP version 13\nnot ok 1 - optional # TODO\n# tests 1')).toBeUndefined();
+});
+
+it('перевіряє окремо фактичний коміт і кожен явно перелічений файл', () => {
+  const operation: AgentOperation = { operationId: 'commit', taskId: 'task', messageId: 'message', correlationId: 'run',
+    tool: 'terminal_run', label: 'Git', startedAt: 1, status: 'completed' };
+  const prompt = 'Зроби перший коміт.';
+  expect(gitCommitIssue(prompt, [{ ...operation, target: 'git init' }])).toContain('Git-коміт');
+  const initialized = { ...operation, target: 'git init', command: { cwd: '.', exitCode: 0 } };
+  expect(gitCommitIssue(prompt, [initialized])).toContain('Додай дозволені файли через git add');
+  expect(gitCommitIssue(prompt, [initialized, { ...initialized, target: 'git add .' }])).toContain('git add виконано');
+  expect(gitCommitIssue(prompt, [{ ...operation, target: 'git commit --dry-run' }])).toContain('Git-коміт');
+  const commit = { ...operation, target: 'git commit -m Init' };
+  expect(gitCommitIssue(prompt, [commit])).toContain('Підтвердь новий HEAD');
+  expect(gitCommitIssue(prompt, [{ ...commit, result: gitHeadEvidence(commit.target, '[main (root-commit) 12a34bc] Init\n 2 files changed') }])).toBeUndefined();
+  expect(gitCommitIssue('Що робить git commit?', [])).toBeUndefined();
+  expect(requestedFileIssues('Створи три файли:\n- ui.html (розмітка)\n- src/ui.scss (стилі)\n- ui.js (дія)', ['component/ui.html', 'src\\ui.scss']))
+    .toEqual(['Підтвердити створення або збереження файлу ui.js']);
 });
 
 function tempDir(prefix: string) {

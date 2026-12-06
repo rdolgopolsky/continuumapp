@@ -19,11 +19,11 @@ import {
 } from '../shared/schemas';
 import type { ProfileDefinition, ReportPayload, SseEvent, TestCaseItem } from '../shared/types';
 import { resolveArtifactFile, resolveSafeRunDir } from './artifacts';
-import { SessionManager } from './auth';
+import { safeEqual, SessionManager } from './auth';
 import { deleteBenchmark, listBenchmarks, saveBenchmark } from './benchmarks';
-import { inspectEnvironment } from './environment';
-import { buildBuiltInProfiles } from './profiles';
-import { buildTestRegistry } from './registry';
+import { inspectEnvironment, testCenterBuildId } from './environment';
+import { buildRegistryProfiles } from './profiles';
+import { buildTestRegistry, flattenRegistryTests, resolveRegistryItem } from './registry';
 import { generateRunReports } from './reports';
 import { TestRunner } from './runner';
 import { TestCenterStore } from './storage';
@@ -63,6 +63,7 @@ export interface TestCenterServerOptions {
   uiDir: string;
   port?: number;
   extraItems?: TestCaseItem[];
+  launcherToken?: string;
 }
 
 export interface TestCenterServerHandle {
@@ -83,9 +84,8 @@ export async function startTestCenterServer(
   const port = options.port ?? 32149;
 
   const store = new TestCenterStore(join(dataDir, 'history.sqlite'));
-  store.reconcileInterruptedRuns();
 
-  const auth = new SessionManager(15);
+  let auth: SessionManager;
   const sseClients = new Set<ServerResponse>();
   let origin = '';
 
@@ -142,6 +142,16 @@ export async function startTestCenterServer(
       return replyJson(response, 403, { error: 'Недійсний Origin.' });
     }
     const pathname = url.pathname;
+    if (pathname === '/') response.setHeader('X-Continuum-Test-Center-Build', testCenterBuildId);
+
+    if (pathname === '/api/launcher/open') {
+      const token = request.headers['x-test-center-launcher'];
+      if (request.method !== 'POST' || request.headers.origin || request.headers['sec-fetch-site'] ||
+        !options.launcherToken || typeof token !== 'string' || !safeEqual(token, options.launcherToken)) {
+        return replyJson(response, 403);
+      }
+      return replyJson(response, 200, { key: auth.issueLaunchKey() });
+    }
 
     if (request.method === 'GET' && (pathname === '/' || /^\/assets\/[\w.-]+$/u.test(pathname))) {
       const fileRel = pathname === '/' ? 'index.html' : pathname.slice(1);
@@ -228,8 +238,10 @@ export async function startTestCenterServer(
   }
 
   async function dispatchApi(pathname: string, body: unknown): Promise<unknown | undefined> {
-    if (pathname === '/api/registry') {
-      return buildTestRegistry(rootDir);
+    if (pathname === '/api/registry' || pathname === '/api/registry/refresh') {
+      const registry = buildTestRegistry(rootDir);
+      const profiles = buildRegistryProfiles(rootDir, registry, store.listCustomProfiles());
+      return pathname === '/api/registry' ? registry : { registry, profiles };
     }
 
     if (pathname === '/api/environment') {
@@ -250,13 +262,17 @@ export async function startTestCenterServer(
 
     if (pathname === '/api/profiles') {
       const registry = buildTestRegistry(rootDir);
-      const builtIn = buildBuiltInProfiles(registry);
-      const custom = store.listCustomProfiles();
-      return [...builtIn, ...custom];
+      return buildRegistryProfiles(rootDir, registry, store.listCustomProfiles());
     }
 
     if (pathname === '/api/profiles/save') {
       const parsed = saveProfileSchema.parse(body);
+      const registry = flattenRegistryTests(buildTestRegistry(rootDir));
+      const items = parsed.itemIds.map((itemId) => {
+        const item = resolveRegistryItem(registry, itemId);
+        if (!item) throw new Error('Тест відсутній у реєстрі: ' + itemId);
+        return item;
+      });
       const now = Date.now();
       const id =
         parsed.id ??
@@ -270,8 +286,8 @@ export async function startTestCenterServer(
         name: parsed.name,
         description: parsed.description,
         builtIn: false,
-        itemIds: parsed.itemIds,
-        dependencies: [],
+        itemIds: [...new Set(items.map(({ id }) => id))],
+        dependencies: [...new Set(items.flatMap(({ dependencies }) => dependencies))],
         createdAt: now,
         updatedAt: now,
       };
@@ -307,6 +323,11 @@ export async function startTestCenterServer(
       const run = store.getRun(parsed.runId);
       if (!run) throw new Error('Запуск не знайдено.');
       return run;
+    }
+
+    if (pathname === '/api/runs/preflight') {
+      const parsed = startRunSchema.parse(body);
+      return runner.preflight(parsed.itemIds, parsed.settingsOverride);
     }
 
     if (pathname === '/api/runs/start') {
@@ -375,8 +396,10 @@ export async function startTestCenterServer(
     if (!addr || typeof addr === 'string') {
       throw new Error('Локальна адреса сервера недоступна.');
     }
+    auth = new SessionManager(15, addr.port === 32149 ? 'test_center_session' : 'test_center_session_' + addr.port);
     origin = `http://127.0.0.1:${addr.port}`;
-    const url = `${origin}/#${auth.getLaunchKey()}`;
+    store.reconcileInterruptedRuns();
+    const url = `${origin}/#${auth.issueLaunchKey()}`;
 
     let closing: Promise<void> | undefined;
     return {

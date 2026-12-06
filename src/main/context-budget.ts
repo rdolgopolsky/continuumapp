@@ -238,6 +238,8 @@ export class ContextBudgetManager {
     checkpoint: PlanCheckpoint;
     activeStage: PlanStage;
     recentNotes?: string[];
+    unmetCriteria?: string[];
+    verifiedResults?: string[];
   }): ChatInput[] {
     const stageLines = input.plan.stages
       .map(s => `[${s.status}] ${s.id} (${s.index + 1}/${input.plan.stages.length}): ${s.title}`)
@@ -254,12 +256,21 @@ export class ContextBudgetManager {
           .join('; ')
       : '';
 
-    const retryFeedback = input.activeStage.errors.length
-      ? '\nПопередні помилки цього етапу (виправ їх):\n- ' + input.activeStage.errors.slice(-3).join('\n- ')
+    const recentErrors = [...new Set(input.activeStage.errors)].slice(-3);
+    const retryFeedback = recentErrors.length
+      ? '\nПопередні помилки цього етапу (виправ їх):\n- ' + recentErrors.join('\n- ')
       : '';
 
     const notesBlock = input.recentNotes?.length
       ? '\nВИКОНАНІ КРОКИ ТА РЕЗУЛЬТАТИ (не повторюй без потреби):\n- ' + input.recentNotes.slice(-6).join('\n- ')
+      : '';
+
+    const unmetList = input.unmetCriteria?.length
+      ? 'НЕВИКОНАНІ ОБОВ’ЯЗКОВІ КРИТЕРІЇ:\n- ' + input.unmetCriteria.slice(0, 10).join('\n- ')
+      : '';
+
+    const verifiedList = input.verifiedResults?.length
+      ? 'ПІДТВЕРДЖЕНІ РЕЗУЛЬТАТИ:\n- ' + input.verifiedResults.slice(-8).join('\n- ')
       : '';
 
     const coreSections = [
@@ -267,6 +278,8 @@ export class ContextBudgetManager {
       input.plan.requirements.length
         ? 'ОБОВ’ЯЗКОВІ ВИМОГИ:\n- ' + input.plan.requirements.join('\n- ')
         : '',
+      unmetList,
+      verifiedList,
       'ПРОГРЕС ЕТАПІВ:\n' + stageLines,
       'ЗМІНЕНІ ФАЙЛИ: ' + filesSummary,
       irreversibleList
@@ -290,17 +303,20 @@ export class ContextBudgetManager {
     let body = coreSections.join('\n\n');
     const maxUserTokens = Math.max(380, Math.floor(this.availableInputTokens * 0.72) - estimateTokens(input.systemPrompt, this.scale));
     if (estimateTokens(body, this.scale) > maxUserTokens) {
+      const lastError = recentErrors.at(-1);
       const compactSections = [
         'ОРИГІНАЛЬНЕ ЗАВДАННЯ КОРИСТУВАЧА (збережено повністю):\n' + input.originalPrompt,
+        unmetList,
+        verifiedList,
         'ЕТАПИ:\n' + stageLines,
         'ФАЙЛИ: ' + filesSummary,
         irreversibleList ? 'ВИКОНАНІ НЕЗВОРОТНІ ДІЇ: ' + irreversibleList : '',
         input.checkpoint.summary ? 'КОНТРОЛЬНА ТОЧКА: ' + input.checkpoint.summary.slice(0, 320) : '',
-        notesBlock.trim(),
+        input.recentNotes?.length ? 'ОСТАННІ ДІЇ:\n- ' + input.recentNotes.slice(-2).map(note => this.trimToolOutput(note, 90)).join('\n- ') : '',
         'ФОКУС: Виконуй ТІЛЬКИ поточний етап, не роби майбутні етапи наперед.',
         `ПОТОЧНИЙ ЕТАП (${input.activeStage.index + 1}/${input.plan.stages.length}) [${input.activeStage.id}]: ${input.activeStage.title}\nЦіль: ${input.activeStage.objective}` +
           (input.activeStage.acceptanceCriteria.length ? '\nКритерії: ' + input.activeStage.acceptanceCriteria.join('; ') : '') +
-          retryFeedback,
+          (lastError ? '\nОстання помилка: ' + this.trimToolOutput(lastError, 180) : ''),
       ].filter(Boolean);
       body = compactSections.join('\n\n');
     }
@@ -309,5 +325,38 @@ export class ContextBudgetManager {
       { role: 'system', content: input.systemPrompt },
       { role: 'user', content: body },
     ];
+  }
+
+  buildCompactActionContext(input: {
+    systemPrompt: string;
+    originalPrompt: string;
+    unmetCriteria: string[];
+    verifiedResults: string[];
+    latestError?: string;
+    recentToolMessages?: ChatInput[];
+    permissionsNote?: string;
+  }): ChatInput[] {
+    const sections = [
+      'ОРИГІНАЛЬНЕ ЗАВДАННЯ КОРИСТУВАЧА (збережено повністю):\n' + input.originalPrompt,
+      input.unmetCriteria.length
+        ? 'НЕВИКОНАНІ ОБОВ’ЯЗКОВІ КРИТЕРІЇ:\n- ' + input.unmetCriteria.join('\n- ')
+        : '',
+      input.verifiedResults.length
+        ? 'ПІДТВЕРДЖЕНІ РЕЗУЛЬТАТИ (не повторюй):\n- ' + input.verifiedResults.slice(-8).join('\n- ')
+        : '',
+      input.latestError ? 'ОСТАННЯ ПОМИЛКА: ' + this.trimToolOutput(input.latestError, 180) : '',
+      input.permissionsNote ?? '',
+    ].filter(Boolean);
+    const messages: ChatInput[] = [
+      { role: 'system', content: input.systemPrompt },
+      { role: 'user', content: sections.join('\n\n') },
+    ];
+    for (const msg of (input.recentToolMessages ?? []).slice(-2)) {
+      messages.push({
+        ...msg,
+        content: msg.role === 'tool' ? this.trimToolOutput(msg.content, 240) : msg.content,
+      });
+    }
+    return messages;
   }
 }

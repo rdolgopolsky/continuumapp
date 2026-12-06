@@ -1,9 +1,13 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
-import type { RunRecord, TestCaseItem } from '../shared/types';
+import type { RunPreflight, RunRecord, TestCaseItem } from '../shared/types';
 import { buildBuiltInProfiles } from '../server/profiles';
-import { buildTestRegistry } from '../server/registry';
+import { terminateChildTree } from '../server/isolation';
+import { buildTestRegistry, flattenRegistryTests } from '../server/registry';
 import { TestCenterStore } from '../server/storage';
 import { startTestCenterServer, type TestCenterServerHandle } from '../server/index';
 
@@ -115,19 +119,18 @@ describe('Continuum Test Center', () => {
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
       if (dir && existsSync(dir)) {
-        rmSync(dir, { recursive: true, force: true });
+        rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
       }
     }
   });
 
-  test('виявляє реальні тести Continuum у всіх 22 категоріях і формує профілі', () => {
+  test('виявляє реальні тести Continuum і формує профілі', () => {
     const registry = buildTestRegistry(ROOT_DIR);
-    expect(registry.categories).toHaveLength(22);
     expect(registry.totalTests).toBeGreaterThan(50);
 
-    const gitCat = registry.categories.find((c) => c.id === 'git');
-    expect(gitCat?.empty).toBe(true);
-    expect(gitCat?.emptyReason).toBeTruthy();
+    for (const id of ['git', 'execution-continuity', 'context-budget', 'memory']) {
+      expect(registry.categories.find((category) => category.id === id)?.totalTests).toBeGreaterThan(0);
+    }
 
     const benchCat = registry.categories.find((c) => c.id === 'practical-benchmarks');
     expect(benchCat?.files.some((f) => f.id === 'benchmark:block-puzzle')).toBe(true);
@@ -137,7 +140,44 @@ describe('Continuum Test Center', () => {
     expect(profiles.find((p) => p.id === 'quick-check')?.itemIds.length).toBeGreaterThan(0);
   });
 
+  test.skipIf(process.platform !== 'win32')('ярлик обходить порт зі старим runner і відкриває актуальну збірку в окремому профілі', async () => {
+    const dataDir = createTempDataDir();
+    const oldRunner = createServer((_request, response) => {
+      response.setHeader('X-Continuum-Test-Center-Build', 'previous-runner');
+      response.end('<title>Continuum Test Center</title>');
+    });
+    oldRunner.listen(0, '127.0.0.1');
+    await once(oldRunner, 'listening');
+    const address = oldRunner.address();
+    if (!address || typeof address === 'string') throw new Error('Фікстура не отримала локальний порт.');
+    const launcher = spawn('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve(ROOT_DIR, 'tools/test-center/start-test-center.ps1'),
+      '-Port', String(address.port), '-NoBrowser',
+    ], {
+      cwd: ROOT_DIR, env: { ...process.env, CONTINUUM_TEST_CENTER_DATA_DIR: dataDir }, windowsHide: true,
+    });
+    let output = '';
+    launcher.stdout.on('data', chunk => { output = (output + String(chunk)).slice(-4096); });
+    try {
+      const matchUrl = () => /http:\/\/127\.0\.0\.1:\d+\/#([a-f0-9]{64})/u.exec(output)?.[0];
+      await expect.poll(() => Boolean(matchUrl()), { timeout: 25_000 }).toBe(true);
+      const target = new URL(matchUrl()!);
+      const port = Number(target.port);
+      expect(port).toBeGreaterThan(address.port);
+      expect(port).toBeLessThanOrEqual(address.port + 15);
+      expect(existsSync(join(dataDir, 'ports', target.port, 'history.sqlite'))).toBe(true);
+      const response = await fetch(target.origin);
+      expect(response.headers.get('X-Continuum-Test-Center-Build')).toBe(readFileSync(resolve(ROOT_DIR, 'dist/test-center/build-id.txt'), 'utf8').trim());
+      expect((await fetch('http://127.0.0.1:' + address.port)).headers.get('X-Continuum-Test-Center-Build')).toBe('previous-runner');
+    } finally {
+      await terminateChildTree(launcher);
+      oldRunner.closeAllConnections();
+      await new Promise<void>(resolveClose => oldRunner.close(() => resolveClose()));
+    }
+  }, 35_000);
+
   test('захищає локальний API, блокує довільні команди, traversal і повтор ключа', async () => {
+    const launcherToken = 'local-launcher-fixture';
     const dataDir = createTempDataDir();
     const srv = await startTestCenterServer({
       rootDir: ROOT_DIR,
@@ -145,6 +185,7 @@ describe('Continuum Test Center', () => {
       uiDir: resolve(ROOT_DIR, 'dist/test-center/ui'),
       port: 0,
       extraItems: FIXTURE_ITEMS,
+      launcherToken,
     });
     servers.push(srv);
 
@@ -193,7 +234,7 @@ describe('Continuum Test Center', () => {
     expect(sessionRes.status).toBe(200);
     const setCookie = sessionRes.headers.get('set-cookie') ?? '';
     const cookie = setCookie.split(';')[0];
-    expect(cookie).toMatch(/^test_center_session=[a-f0-9]{64}$/u);
+    expect(cookie).toMatch(new RegExp('^test_center_session_' + srv.port + '=[a-f0-9]{64}$', 'u'));
 
     const reuseRes = await fetch(`${srv.origin}/api/session`, {
       method: 'POST',
@@ -205,6 +246,23 @@ describe('Continuum Test Center', () => {
       body: JSON.stringify(launchKey),
     });
     expect(reuseRes.status).toBe(403);
+
+    const launcherEndpoint = `${srv.origin}/api/launcher/open`;
+    const launcherHeader = { 'x-test-center-launcher': launcherToken };
+    const browserIssue = await fetch(launcherEndpoint, { method: 'POST', headers: { ...launcherHeader, Origin: srv.origin } });
+    expect(browserIssue.status).toBe(403);
+    expect((await fetch(launcherEndpoint, { method: 'POST' })).status).toBe(403);
+    const newLaunch = await fetch(launcherEndpoint, { method: 'POST', headers: launcherHeader });
+    expect(newLaunch.status).toBe(200);
+    const { key: freshKey } = await newLaunch.json() as { key: string };
+    expect(freshKey).not.toBe(launchKey);
+    const redeem = () => fetch(`${srv.origin}/api/session`, {
+      method: 'POST',
+      headers: { Origin: srv.origin, 'Content-Type': 'application/json', 'x-test-center-request': '1' },
+      body: JSON.stringify(freshKey),
+    });
+    expect((await redeem()).status).toBe(200);
+    expect((await redeem()).status).toBe(403);
 
     const execRes = await fetch(`${srv.origin}/api/exec`, {
       method: 'POST',
@@ -280,13 +338,33 @@ describe('Continuum Test Center', () => {
       return (await res.json()) as T;
     };
 
+    const preflight = await api<RunPreflight>('/api/runs/preflight', {
+      itemIds: ['fixture:pass', 'fixture:pass', 'fixture:ollama-dep'],
+      settingsOverride: { enableLiveTests: false },
+    });
+    expect(preflight.available).toBe(1);
+    expect(preflight.blocked).toEqual([{ reason: 'Live-тести Ollama вимкнено в налаштуваннях Test Center.', count: 1 }]);
+    expect((await api<RunRecord[]>('/api/runs')).length).toBe(0);
+
     const singleStart = await api<RunRecord>('/api/runs/start', {
-      itemIds: ['fixture:pass'],
+      itemIds: ['fixture:pass', 'fixture:pass'],
       profileName: 'Single Fixture',
     });
     const singleDone = await waitForRunCompletion(api, singleStart.id);
     expect(singleDone.status).toBe('passed');
     expect(singleDone.summary.passed).toBe(1);
+    expect(singleDone.items).toHaveLength(1);
+    expect(singleDone.environment.completedCodeFingerprint).toBe(singleDone.environment.codeFingerprint);
+    const uiResponse = await fetch(srv.origin);
+    expect(uiResponse.headers.get('X-Continuum-Test-Center-Build')).toBe(singleDone.environment.testCenterBuildId);
+    expect(JSON.parse(readFileSync(singleDone.reportJsonPath!, 'utf8')).environment.testCenterBuildId).toBe(singleDone.environment.testCenterBuildId);
+
+    const registryCase = [...flattenRegistryTests(buildTestRegistry(ROOT_DIR)).values()].find((item) =>
+      item.filePath === 'tools/test-center/tests/registry.test.ts' && item.testName.startsWith('читає AST'));
+    expect(registryCase).toBeDefined();
+    const selectedStart = await api<RunRecord>('/api/runs/start', { itemIds: [registryCase!.id] });
+    const selectedDone = await waitForRunCompletion(api, selectedStart.id);
+    expect(selectedDone.items.map(({ registryItemId, status }) => [registryItemId, status])).toEqual([[registryCase!.id, 'passed']]);
 
     const suiteStart = await api<RunRecord>('/api/runs/start', {
       itemIds: ['fixture:pass', 'fixture:fail', 'fixture:skip', 'fixture:ollama-dep'],
@@ -309,6 +387,8 @@ describe('Continuum Test Center', () => {
     expect(mdContent).toContain(suiteDone.id);
     expect(mdContent).toContain('Невдалі тести');
     expect(mdContent).not.toContain('super_secret_token_value_12345');
+    expect(mdContent).not.toContain('\u001b');
+    expect(readFileSync(suiteDone.reportJsonPath!, 'utf8')).not.toContain('\\u001b');
 
     const diff = await api<{
       configMismatch: boolean;
@@ -325,6 +405,7 @@ describe('Continuum Test Center', () => {
       runId: suiteDone.id,
     });
     const retryDone = await waitForRunCompletion(api, retryStart.id);
+    expect(retryDone.profileId).toBe('retry-failed');
     expect(retryDone.items).toHaveLength(1);
     expect(retryDone.items[0].registryItemId).toBe('fixture:fail');
 

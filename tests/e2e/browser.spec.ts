@@ -1,3 +1,4 @@
+import { recordAgentEvidence } from '../test-evidence';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync } from 'node:fs';
@@ -11,11 +12,16 @@ test.describe('Браузер у чаті: контексти, ізоляція,
   test('детерміновано перевіряє контексти, вкладки, панель керування та збереження через DPAPI', async () => {
     test.setTimeout(120_000);
     const fixture = createServer((request,response) => {
+      if (request.url === '/probe.css') {
+        response.setHeader('Content-Type', 'text/css; charset=utf-8');
+        response.end('#probe { min-height: 24px; }');
+        return;
+      }
       const name = request.url === '/first' ? 'Сторінка A' : request.url === '/second' ? 'Сторінка B' : 'Друга вкладка A';
       const cookie = request.headers.cookie ?? '';
       response.setHeader('Content-Type','text/html; charset=utf-8');
       if (request.url === '/first') response.setHeader('Set-Cookie','scope=chat-a; Path=/');
-      response.end(`<!doctype html><title>${name}</title><h1>${name}</h1><p>${cookie || 'empty'}</p><button id="probe" onclick="document.querySelector('#result').textContent='NOVEN-870'">Показати код</button><p id="result"></p><div style="height:900px"></div><script>if (location.pathname === '/first') localStorage.setItem('scope','chat-a'); document.body.append(localStorage.getItem('scope') || 'no local data');</script>`);
+      response.end(`<!doctype html><title>${name}</title><link rel="stylesheet" href="/probe.css"><h1>${name}</h1><p>${cookie || 'empty'}</p><button id="probe" onclick="document.querySelector('#result').textContent='NOVEN-870'">Показати код</button><p id="result"></p><div style="height:900px"></div><script>if (location.pathname === '/first') localStorage.setItem('scope','chat-a'); document.body.append(localStorage.getItem('scope') || 'no local data');</script>`);
     });
     fixture.listen(0,'127.0.0.1');
     await once(fixture,'listening');
@@ -59,6 +65,7 @@ test.describe('Браузер у чаті: контексти, ізоляція,
         expect(result.foreignClose).toBe(true);
         expect(result.original.tabs).toHaveLength(2);
         expect(result.inspected.lastInspection).toBeDefined();
+        expect(result.inspected.lastInspection?.matchingSelectors).toContainEqual({ source: '/probe.css', selector: '#probe', inline: false });
         expect(result.viewported.layout?.viewportWidth).toBe(390);
         await page.reload();
         await page.getByRole('button',{name:'Браузер A',exact:true}).click();
@@ -114,7 +121,8 @@ test.describe('Браузер у чаті: контексти, ізоляція,
     const runtime = new Runtime(store,() => undefined,() => undefined,() => undefined);
     const chat = runtime.chat('','Браузер LLM');
     store.put('chats',{...chat,browserOrigins:[target]});
-    store.settings({...store.settings(),model:'qwen3.5:9b',context:8192,adaptiveMode:'manual',maxIterations:15,maxTaskSeconds:180});
+    const testModel = process.env.CONTINUUM_MODEL?.trim() || 'qwen3.5:9b';
+    store.settings({...store.settings(),model:testModel,context:8192,adaptiveMode:'manual',maxIterations:15,maxTaskSeconds:180});
     runtime.shutdown();
     store.db.close();
     const web = await startWeb(data,resolve('dist/renderer'),0);
@@ -132,6 +140,7 @@ test.describe('Браузер у чаті: контексти, ізоляція,
           ].join(' '),
         }),{chat:chat.id,target});
         const activity = await page.evaluate(chat => window.continuum.runs(chat),chat.id);
+        recordAgentEvidence('Браузерні дії', activity);
         const successful = activity.flatMap(run => run.operations).filter(op => op.tool === 'browser_tab' && op.status === 'completed');
         for (const action of ['go','new-tab','switch','viewport','inspect','click','scroll','screenshot']) {
           expect(successful.some(op => op.target === action),action).toBe(true);

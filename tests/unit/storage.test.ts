@@ -61,7 +61,9 @@ describe('Сховище і дозволи',() => {
       }
       throw error;
     }
-    expect(() => projectPath(pickWorkspace(root),'redirect/secret.txt','read')).toThrow();
+    const workspace = pickWorkspace(root);
+    expect(() => projectPath(workspace,'redirect/secret.txt','read')).toThrow();
+    expect(() => projectPath(workspace,join(root,'redirect','secret.txt'),'read')).toThrow();
   });
 
   it('Враховує тихі години через північ',() => {

@@ -1,3 +1,4 @@
+import { recordTestEvidence } from '../test-evidence';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -31,12 +32,16 @@ describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Інтеграція �
     addMemory(store,'Семантична','A domestic cat naps on the sofa.','Користувач');
     addMemory(store,'Семантична','A submarine examines deep sea geology.','Користувач');
     const query = 'household feline asleep';
-    expect(await embeddingAvailable('embeddinggemma')).toBe(true);
+    const available = await embeddingAvailable('embeddinggemma');
+    recordTestEvidence({ label: 'EmbeddingGemma', available, port: process.env.CONTINUUM_EMBED_SERVER === '1' ? 11735 : 11434 });
+    expect(available, 'EmbeddingGemma встановлена на вибраному endpoint').toBe(true);
     const vectors = await embeddings('embeddinggemma',[query]);
     expect(vectors[0].length).toBe(768);
     expect(store.lexical(query)).toEqual([]);
     const hits = await retrieve(store,query,'',AbortSignal.timeout(30000));
+    recordTestEvidence({ label: 'Семантичний пошук', dimensions: vectors[0]?.length, rankedHits: hits.length });
     expect(hits[0]?.text).toContain('domestic cat');
+    store.db.close();
   },65000);
 
   it('Модель викликає дозволений інструмент читання',async () => {

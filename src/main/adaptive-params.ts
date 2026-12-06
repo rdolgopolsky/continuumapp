@@ -234,6 +234,7 @@ export function classifyTaskProfile(
     hasWorkspace?: boolean;
     fileCount?: number;
     isStage?: boolean;
+    isCodingWorkspace?: boolean;
     isVerification?: boolean;
     isPlanning?: boolean;
     isBackground?: boolean;
@@ -269,21 +270,23 @@ export function classifyTaskProfile(
   const hasToolHints =
     /\b(git|commit|status|npm|build|test|terminal|shell|command|run|launch|screenshot|browser)\b/.test(normalized) ||
     /(гіт|коміт|термінал|команд|запусти|збілд|тест|браузер|скріншот|перевір стан)/.test(normalized);
-  if (hasToolHints && !/(write code|create file|implement|напиши код|створи файл|реалізуй)/.test(normalized)) {
+  const asksForImplementation = /\b(write code|create files?|implement|add (?:a |the )?(?:test|component|function))\b/u.test(normalized) ||
+    /(реаліз|створи|напиши|відредагуй|додай|внеси зміни)/u.test(normalized);
+  if (hasToolHints && !asksForImplementation) {
     return 'tool_execution';
   }
 
   const hasFileAnalysisHints =
     /\b(read|inspect|analyze|audit|review|summarize|explain file|compare)\b/.test(normalized) ||
     /(прочитай|дослід|проаналіз|огляд|поясни файл|порівняй|перевір файл)/.test(normalized);
-  if (hasFileAnalysisHints || (options.fileCount ?? 0) >= 3) return 'file_analysis';
+  if (!asksForImplementation && (hasFileAnalysisHints || (options.fileCount ?? 0) >= 3)) return 'file_analysis';
 
   const hasSimpleCodeHints =
     /\b(create|write|implement|function|component|script|helper|patch|edit|add)\b/.test(normalized) ||
     /(створи|напиши|реалізуй|функці|компонент|скрипт|додай|зміни файл|відредагуй)/.test(normalized);
   if (hasSimpleCodeHints) return 'simple_code';
 
-  return options.isStage ? 'simple_code' : 'chat';
+  return options.isStage ? (options.isCodingWorkspace ? 'simple_code' : 'tool_execution') : 'chat';
 }
 
 export interface ResolveAdaptiveInput {
@@ -342,9 +345,11 @@ export function resolveAdaptiveParams(input: ResolveAdaptiveInput): ResolvedCall
   if (input.reason) reasons.push(input.reason);
   if (input.proposal?.reason) reasons.push(input.proposal.reason);
 
-  let contextWindow = input.proposal?.contextWindow ?? preset.contextWindow;
+  const resourceFactor = settings.adaptiveMode === 'economy' ? 0.75 : settings.adaptiveMode === 'performance' ? 1.5 : 1;
+  const outputDefault = Math.round(preset.maxOutputTokens * resourceFactor);
+  let contextWindow = input.proposal?.contextWindow ?? Math.round(preset.contextWindow * resourceFactor);
   if (input.estimatedPromptTokens && input.estimatedPromptTokens > 0) {
-    const needed = input.estimatedPromptTokens + (input.proposal?.maxOutputTokens ?? preset.maxOutputTokens) + 1024;
+    const needed = input.estimatedPromptTokens + (input.proposal?.maxOutputTokens ?? outputDefault) + 1024;
     if (needed > contextWindow) {
       contextWindow = snapContextToSteps(needed, bounds.minContext, bounds.maxContext);
       reasons.push(`Контекст піднято під оцінку промпта (~${input.estimatedPromptTokens} ток.)`);
@@ -364,13 +369,13 @@ export function resolveAdaptiveParams(input: ResolveAdaptiveInput): ResolvedCall
 
   if (previousParams && previousParams.contextWindow > contextWindow) {
     const delta = previousParams.contextWindow - contextWindow;
-    if (delta <= 4096) {
+    if (delta <= 4096 && previousParams.contextWindow <= maxModelCtx) {
       contextWindow = previousParams.contextWindow;
       reasons.push('Збережено попередній num_ctx (гістерезис без зайвого перезавантаження)');
     }
   }
 
-  let maxOutputTokens = input.proposal?.maxOutputTokens ?? preset.maxOutputTokens;
+  let maxOutputTokens = input.proposal?.maxOutputTokens ?? outputDefault;
   if (maxOutputTokens > bounds.maxOutput) {
     maxOutputTokens = bounds.maxOutput;
     clampedFields.push('maxOutputTokens');
@@ -438,7 +443,7 @@ export function resolveAdaptiveParams(input: ResolveAdaptiveInput): ResolvedCall
   }
   toolCallBudget = Math.max(1, toolCallBudget);
 
-  let maxIterations = input.proposal?.maxIterations ?? preset.maxIterations;
+  let maxIterations = input.proposal?.maxIterations ?? Math.ceil(preset.maxIterations * resourceFactor);
   if (maxIterations > bounds.maxIterations) {
     maxIterations = bounds.maxIterations;
     clampedFields.push('maxIterations');
@@ -468,7 +473,7 @@ export function resolveAdaptiveParams(input: ResolveAdaptiveInput): ResolvedCall
     recommendedSkills,
     memoryLimit,
     requiredFiles,
-    mode: 'auto',
+    mode: settings.adaptiveMode,
     reason: reasons.join('; '),
     escalations: previousParams?.escalations ?? 0,
     clampedFields: Array.from(new Set(clampedFields)),
@@ -476,7 +481,7 @@ export function resolveAdaptiveParams(input: ResolveAdaptiveInput): ResolvedCall
   };
 }
 
-export type EscalationTrigger = 'truncated' | 'context_pressure' | 'retry';
+export type EscalationTrigger = 'truncated' | 'context_pressure' | 'retry' | 'progress';
 
 export interface EscalationDecision {
   action: 'escalated' | 'split_or_checkpoint' | 'unchanged' | 'blocked_side_effect';
@@ -538,6 +543,7 @@ export function escalateAdaptiveParams(input: {
   let nextOutput = current.maxOutputTokens;
   let nextTemp = current.temperature;
   let nextThinking = current.thinking;
+  let nextIterations = current.maxIterations;
   const changes: string[] = [];
 
   if (trigger === 'truncated') {
@@ -600,6 +606,11 @@ export function escalateAdaptiveParams(input: {
     }
   }
 
+  if (trigger === 'progress' && current.maxIterations < bounds.maxIterations) {
+    nextIterations = Math.min(bounds.maxIterations, current.maxIterations + Math.max(2, Math.ceil(current.maxIterations / 3)));
+    changes.push('Ітерації ' + current.maxIterations + ' → ' + nextIterations + ' після нових результатів');
+  }
+
   if (changes.length === 0) {
     return {
       action: 'unchanged',
@@ -614,6 +625,7 @@ export function escalateAdaptiveParams(input: {
     maxOutputTokens: nextOutput,
     temperature: nextTemp,
     thinking: nextThinking,
+    maxIterations: nextIterations,
     escalations: current.escalations + 1,
     reason: `Автоадаптація (${trigger}): ${changes.join(', ')}`,
   };

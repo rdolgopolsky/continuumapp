@@ -1,3 +1,4 @@
+import { recordAgentEvidence } from '../test-evidence';
 import { createServer } from 'node:net';
 import { mkdirSync,mkdtempSync,readFileSync,writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -42,7 +43,8 @@ test('qwen3.5:9b запускає і виправляє локальну сто�
   const space = store.put('workspaces',{...pickWorkspace(project),mode:'full',permissions:fullWorkspacePermissions()});
   const chat = runtime.chat(space.id,'Перевірка адаптивності');
   store.put('chats',{...chat,browserOrigins:[origin]});
-  store.settings({...store.settings(),model:'qwen3.5:9b',adaptiveMode:'manual',context:8192,maxTaskSeconds:300,maxIterations:15,maxTaskTokens:120_000});
+  const testModel = process.env.CONTINUUM_MODEL?.trim() || 'qwen3.5:9b';
+  store.settings({...store.settings(),model:testModel,adaptiveMode:'manual',context:8192,maxTaskSeconds:300,maxIterations:15,maxTaskTokens:120_000});
   runtime.shutdown();
   store.db.close();
 
@@ -62,6 +64,8 @@ test('qwen3.5:9b запускає і виправляє локальну сто�
         ].join(' ')});
       },{chat:chat.id,origin,port:address.port});
       const runs = await page.evaluate(chat => window.continuum.runs(chat),chat.id);
+      const plans = await page.evaluate(chat => window.continuum.plans(chat),chat.id);
+      recordAgentEvidence('Виправлення CSS', runs, plans);
       const operations = runs.flatMap(run => run.operations);
       expect(operations.some(op => op.tool === 'process_start' && op.status === 'completed')).toBe(true);
       expect(operations.some(op => op.tool === 'browser_tab' && op.target === 'inspect' && op.status === 'completed')).toBe(true);
@@ -77,6 +81,7 @@ test('qwen3.5:9b запускає і виправляє локальну сто�
           await independent.close();
         }
       }
+      expect(plans.at(-1)?.finalVerification?.passed, 'План підтвердив браузерну перевірку після правок').toBe(true);
     } finally {
       await harness.close();
     }

@@ -40,6 +40,7 @@ type Props = {
   onOpenWorkspace: (workspaceId: string) => void;
   onOpenFile: (workspaceId: string, path: string, revisionId?: string, diff?: boolean) => void;
   onPausePlan: (planId: string) => void;
+  onUpdatePlanBudget: (planId: string, maxTaskTokens: number) => void;
   onResumePlan: (planId: string) => void;
   onCancelPlan: (planId: string) => void;
 };
@@ -114,6 +115,7 @@ export function Conversation(props: Props) {
   const prevCount = useRef(0);
   const [skillMenuOpen, setSkillMenuOpen] = useState(false);
   const { messages, runs, plans, activeRun, stream, thinking, pending, chat, space, workspaces, skills, text, attachments, pastedImages, capture } = props;
+  const readOnly = Boolean(chat?.archived || chat?.deleting);
 
   async function handlePaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
     const items = Array.from(event.clipboardData?.items ?? []);
@@ -296,24 +298,24 @@ export function Conversation(props: Props) {
             </div>
             <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock> }}>{item.content}</Markdown>
             {Boolean(item.images?.length) && <div className="message__images">{item.images?.map((image, index) => <img key={item.attachments?.[index]?.attachmentId ?? index} src={imageSource(image)} alt={'Вкладення ' + (index + 1)} />)}</div>}
-            {item.status === 'failed' && <div className="message__retry-row">
+            {item.status === 'failed' && !readOnly && <div className="message__retry-row">
               {item.error && <small className="message__status--error">{item.error}</small>}
               <button type="button" className="button" onClick={() => props.onRetryMessage(item)}><RotateCcw size={14} />Повторити</button>
             </div>}
           </article>
-          {postPlans.map(plan => <PlanBlock key={plan.id} plan={plan} onPause={props.onPausePlan} onResume={props.onResumePlan} onCancel={props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
+          {postPlans.map(plan => <PlanBlock key={plan.id} plan={plan} onPause={readOnly ? undefined : props.onPausePlan} onResume={readOnly ? undefined : props.onResumePlan} onUpdateBudget={readOnly ? undefined : props.onUpdatePlanBudget} onCancel={readOnly ? undefined : props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
           {postRuns.map(run => <ActivityBlock key={run.id} run={run} onOpenFile={props.onOpenFile} />)}
         </div>;
       })}
 
-      {plans.filter(plan => !renderedPlanIds.has(plan.id)).map(plan => <PlanBlock key={plan.id} plan={plan} onPause={props.onPausePlan} onResume={props.onResumePlan} onCancel={props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
+      {plans.filter(plan => !renderedPlanIds.has(plan.id)).map(plan => <PlanBlock key={plan.id} plan={plan} onPause={readOnly ? undefined : props.onPausePlan} onResume={readOnly ? undefined : props.onResumePlan} onUpdateBudget={readOnly ? undefined : props.onUpdatePlanBudget} onCancel={readOnly ? undefined : props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
       {activeRun && !renderedRunIds.has(activeRun.id) && <ActivityBlock run={activeRun} onOpenFile={props.onOpenFile} />}
       {thinking && <details className="message__thinking"><summary>Технічний потік thinking</summary><pre>{thinking}</pre></details>}
       {pending && <article className="message"><div className="message__meta"><span className="message__author">Continuum</span></div>{stream ? <Markdown rehypePlugins={[rehypeHighlight]}>{stream}</Markdown> : <span className="muted">Обробляю запит…</span>}</article>}
-      {chat && messages.some(item => item.role === 'user') && !pending && <IconButton label="Повторити відповідь" onClick={props.onRetry}><RotateCcw size={16} /></IconButton>}
+      {!readOnly && chat && messages.some(item => item.role === 'user') && !pending && <IconButton label="Повторити відповідь" onClick={props.onRetry}><RotateCcw size={16} /></IconButton>}
     </div>
 
-    <form className="composer" onSubmit={props.onSubmit} onDragOver={event => event.preventDefault()} onDrop={event => {
+    {!readOnly && <form className="composer" onSubmit={props.onSubmit} onDragOver={event => event.preventDefault()} onDrop={event => {
       event.preventDefault();
       props.onAttachments([...new Set([...attachments, ...Array.from(event.dataTransfer.files).map(api.attachmentPath).filter(Boolean)])].slice(0, 6));
     }}>
@@ -326,6 +328,6 @@ export function Conversation(props: Props) {
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); }
       }} />
       <div className="composer__controls"><IconButton label="Додати вкладення" onClick={() => props.onPick(false)}><Paperclip size={18} /></IconButton><span>{props.model}</span>{pending ? <IconButton label="Зупинити генерацію" onClick={() => void api.stop()}><CircleStop size={19} /></IconButton> : <button className="composer__send" type="submit" aria-label="Надіслати" disabled={!text.trim() && !attachments.length && !pastedImages.length && capture === 'off'}><ArrowUp size={20} /></button>}</div>
-    </form>
+    </form>}
   </div>;
 }

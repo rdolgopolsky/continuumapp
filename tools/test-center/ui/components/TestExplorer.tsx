@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, Play } from 'lucide-react';
-import type { TestCategory, TestDependency, TestRegistrySnapshot, TestStatus } from '../../shared/types';
+import type { TestCaseItem, TestCategory, TestDependency, TestRegistrySnapshot, TestStatus, TestType } from '../../shared/types';
 
 const DEP_LABELS: Record<TestDependency, string> = {
   ollama: 'Ollama',
@@ -9,6 +9,38 @@ const DEP_LABELS: Record<TestDependency, string> = {
   embeddings: 'Embeddings',
   'windows-session': 'Windows',
 };
+
+const TYPE_LABELS: Record<TestType, string> = {
+  static: 'Статична перевірка', unit: 'Unit', integration: 'Integration',
+  'desktop-e2e': 'Desktop E2E', 'web-e2e': 'Web E2E', benchmark: 'Practical Benchmark',
+};
+
+function TestMetadataDetails({ test, categories }: { test: TestCaseItem; categories: Map<string, string> }) {
+  const limits = test.resourceLimits;
+  const rows = [
+    ['Тип', test.testType ? TYPE_LABELS[test.testType] : test.kind],
+    ['Категорії', (test.categories ?? [test.categoryId]).map((id) => categories.get(id) ?? id).join(', ')],
+    ['Залежності', test.dependencies.map((dep) => DEP_LABELS[dep]).join(', ') || 'Немає'],
+    ['Модель', test.model ?? (test.dependencies.includes('ollama') ? 'Вибрана в налаштуваннях' : 'Не потрібна')],
+    ['Можливості моделі', (test.modelCapabilities ?? []).join(', ') || 'Без окремих вимог'],
+    ['Таймаут', test.estimatedTimeoutMs / 1000 + ' с'],
+    ['Процеси', limits?.workers ?? 1],
+    ['Ліміт завдання', limits?.maxTaskTokens && limits.maxTaskTokens + ' токенів / ' + limits.maxTaskSeconds + ' с'],
+    ['Ліміт ітерацій та інструментів', limits?.maxIterations && limits.maxIterations + ' / ' + limits.maxToolCalls],
+    ['Контекст та відповідь', limits?.maxContext && limits.maxContext + ' / ' + limits.maxOutputPerCall + ' токенів'],
+    ['Обов’язкова регресія', test.requiredRegression ? 'Так' : 'Ні'],
+  ];
+  return (
+    <details className="tc-test__metadata">
+      <summary>Метадані</summary>
+      <dl>
+        {rows.filter(([, value]) => value !== undefined).map(([label, value]) => (
+          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+        ))}
+      </dl>
+    </details>
+  );
+}
 
 interface TestExplorerProps {
   registry: TestRegistrySnapshot | null;
@@ -34,6 +66,9 @@ export function TestExplorer(props: TestExplorerProps) {
   };
 
   const query = search.trim().toLowerCase();
+  const issues = props.registry?.issues ?? [];
+  const categoryNames = new Map<string, string>((props.registry?.categories ?? []).map(({ id, name }) => [id, name]));
+  const errors = issues.filter(({ code }) => code !== 'uncategorized' && code !== 'dynamic-group').length;
 
   const matchesDep = (deps: TestDependency[]) => {
     if (depFilter === 'all') return true;
@@ -73,6 +108,21 @@ export function TestExplorer(props: TestExplorerProps) {
           </button>
         </div>
       </div>
+
+      {props.registry && (
+        <details className="tc-registry-health">
+          <summary>
+            {issues.length === 0 ? 'Реєстр узгоджено' : 'Повнота реєстру — ' + errors + ' помилок, ' + (issues.length - errors) + ' зауважень'}
+          </summary>
+          {issues.length > 0 && (
+            <ul>
+              {issues.map(({ code, path, message }, index) => (
+                <li key={code + ':' + path + ':' + index}><strong>{path}</strong> — {message}</li>
+              ))}
+            </ul>
+          )}
+        </details>
+      )}
 
       <div className="tc-toolbar">
         <input
@@ -214,6 +264,7 @@ export function TestExplorer(props: TestExplorerProps) {
                                   <span className="tc-test__title">{test.title}</span>
                                 </div>
                                 <div className="tc-tags">
+                                  <TestMetadataDetails test={test} categories={categoryNames} />
                                   {status && (
                                     <span className={`tc-badge tc-badge--${status}`}>{status}</span>
                                   )}

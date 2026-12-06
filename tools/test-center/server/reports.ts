@@ -1,9 +1,10 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type { ReportPayload, RunComparison, RunItemRecord, RunRecord } from '../shared/types';
 
 export function redactSecrets(input: string): string {
-  return input
+  return stripVTControlCharacters(input)
     .replace(/(Bearer\s+)[A-Za-z0-9._-]+/giu, '$1[REDACTED]')
     .replace(/(sk-[A-Za-z0-9]{16,})/gu, '[REDACTED_KEY]')
     .replace(/(ghp_[A-Za-z0-9]{16,})/gu, '[REDACTED_TOKEN]')
@@ -32,12 +33,15 @@ function buildDiffSection(comparison: RunComparison | null): string[] {
   for (const item of comparison.newFailures) {
     lines.push(`  - ${item.filePath} :: ${item.testName}`);
   }
-  lines.push(`- Виправлені помилки: ${comparison.fixedFailures.length}`);
+  lines.push(`- Сценарії, що пройшли після зміни коду: ${comparison.fixedFailures.length}`);
   for (const item of comparison.fixedFailures) {
     lines.push(`  - ${item.filePath} :: ${item.testName}`);
   }
   lines.push(`- Стабільні помилки: ${comparison.persistentFailures.length}`);
-  lines.push(`- Зміна тривалості: ${comparison.durationDeltaMs >= 0 ? '+' : ''}${comparison.durationDeltaMs} мс`);
+  if (comparison.durationDeltaMs !== null) lines.push(`- Зміна тривалості: ${comparison.durationDeltaMs >= 0 ? '+' : ''}${comparison.durationDeltaMs} мс`);
+  for (const item of comparison.transitions ?? []) {
+    lines.push(`- ${item.transition} — ${item.filePath} :: ${item.testName}`);
+  }
   if (comparison.tokenDelta !== null) {
     lines.push(`- Зміна токенів: ${comparison.tokenDelta >= 0 ? '+' : ''}${comparison.tokenDelta}`);
   }
@@ -75,6 +79,10 @@ function formatItemFailure(item: RunItemRecord): string[] {
       lines.push(`  - [${artifact.kind}] \`${artifact.relativePath}\``);
     }
   }
+  if (item.dependencyNote) lines.push('- Стан залежності: ' + redactSecrets(item.dependencyNote));
+  for (const evidence of item.diagnostics ?? []) {
+    lines.push('', '```json', redactSecrets(JSON.stringify(evidence).slice(0, 2300).replace(/`/gu, '\\u0060')), '```');
+  }
   lines.push('');
   return lines;
 }
@@ -98,10 +106,16 @@ export function generateRunReports(
     `- **Run ID:** \`${run.id}\``,
     `- **Дата й час:** ${createdIso}`,
     `- **Статус запуску:** \`${run.status}\``,
+    `- **Збірка Test Center:** \`${run.environment.testCenterBuildId ?? 'невідомо'}\``,
     `- **Гілка Git / HEAD:** \`${run.environment.gitBranch ?? 'невідомо'}\` @ \`${run.environment.gitHead ?? 'невідомо'}\``,
     `- **Незакомічені зміни:** ${run.environment.gitDirty ? 'Так' : 'Ні'}`,
     `- **Ідентифікатор перевіреної версії коду:** \`${run.environment.codeFingerprint}\``,
+    `- **Відбиток після запуску:** \`${run.environment.completedCodeFingerprint ?? 'недоступний'}\``,
     `- **Модель / Ollama:** \`${run.environment.selectedModel}\` / \`${run.environment.ollamaVersion ?? (run.environment.ollamaOnline ? 'online' : 'offline')}\``,
+    ...(run.environment.selectedModelDigest ? [`- **Digest моделі:** \`${run.environment.selectedModelDigest}\``] : []),
+    ...(run.environment.selectedModelInfo
+      ? [`- **Параметри моделі:** family=\`${run.environment.selectedModelInfo.family ?? '—'}\`, size=\`${run.environment.selectedModelInfo.parameterSize ?? '—'}\`, quant=\`${run.environment.selectedModelInfo.quantization ?? '—'}\`, ctx=\`${run.environment.selectedModelInfo.contextLength ?? '—'}\`, capabilities=\`${run.environment.selectedModelInfo.capabilities.join(', ') || '—'}\``]
+      : []),
     `- **Набір тестів / Профіль:** ${run.profileName}`,
     `- **Повторень сценарію:** ${run.repeatCount}`,
     `- **Тривалість:** ${formatDuration(run.summary.durationMs)}`,
@@ -156,6 +170,8 @@ export function generateRunReports(
       filePath: item.filePath,
       testName: item.testName,
       kind: item.kind,
+      dependencies: item.dependencies,
+      requiredRegression: item.requiredRegression ?? false,
       repeatIndex: item.repeatIndex,
       status: item.status,
       reason: item.reason ? redactSecrets(item.reason) : null,
@@ -171,6 +187,8 @@ export function generateRunReports(
           }
         : null,
       telemetry: item.telemetry,
+      diagnostics: item.diagnostics,
+      dependencyNote: item.dependencyNote ? redactSecrets(item.dependencyNote) : undefined,
       artifacts: item.artifacts,
       benchmarkChecks: item.benchmarkChecks,
     })),

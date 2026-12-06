@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { fullWorkspacePermissions } from '../../src/contracts';
 import type { ActivityEvent, StreamEvent } from '../../src/contracts';
 import { Store } from '../../src/main/database';
+import * as resourcesModule from '../../src/main/resources';
 import * as ollama from '../../src/main/ollama';
 import { Runtime } from '../../src/main/runtime';
+import * as terminal from '../../src/main/terminal';
 import { classifyCommand, ProcessManager, runProcess } from '../../src/main/terminal';
 import { applyPatch, createFile, fileHash, pickWorkspace, projectPath, projectPathFor, readRange, redactSecrets, save, tree } from '../../src/main/workspaces';
 
@@ -16,6 +18,48 @@ function tempDir(prefix: string) {
 }
 
 describe('Повноцінне виконання завдань, дозволи, патчі та термінал', () => {
+  it('відновлює мету погодженої пропозиції і залишає завдання відкритим без коміту', async () => {
+    const dir = tempDir('approval-evidence-');
+    const store = new Store(':memory:');
+    const space = store.put('workspaces', { ...pickWorkspace(dir), mode: 'full', permissions: fullWorkspacePermissions(true) });
+    const runtime = new Runtime(store, () => undefined, () => undefined, () => undefined);
+    const model = store.settings().model;
+    const models = vi.spyOn(ollama, 'models').mockResolvedValue([{ name: model, digest: 'fixture', capabilities: ['tools'] }]);
+    const caps = vi.spyOn(ollama, 'inspectModelCapabilities').mockRejectedValue(new Error('Фікстура використовує можливості зі списку моделей'));
+    const resources = vi.spyOn(resourcesModule, 'inspectResourceSnapshot').mockRejectedValue(new Error('Фікстура без телеметрії системи'));
+    const completions = vi.spyOn(ollama, 'complete').mockResolvedValue({ content: 'Готово.', calls: [], tokens: 5, duration: 10 });
+    const process = vi.spyOn(terminal, 'runProcess').mockResolvedValue({
+      exitCode: 0, output: 'Initialized repository', durationMs: 1, commandLabel: 'git init', workspaceCwd: '.',
+    });
+    const proposal = 'Пропоную налаштувати репозиторій. Після створення .gitignore потрібно виконати перший коміт.';
+    try {
+      const { chat } = runtime.deliverAutonomousMessage(proposal, { action: 'SEND_MESSAGE', reason: 'Пропозиція', workspaceId: space.id });
+      await runtime.send(chat.id, 'зроби', [], { forcePlan: false });
+      expect(completions.mock.calls[0]?.[1].some(message => message.content.includes(proposal))).toBe(true);
+      expect(completions.mock.calls.slice(1).some(call => call[1].some(message => message.content.includes('Потрібен успішний Git-коміт')))).toBe(true);
+      expect(runtime.runs(chat.id).at(-1)).toMatchObject({ workspaceId: space.id, status: 'failed' });
+      expect(store.list('tasks').map(task => task.status)).toEqual(['open']);
+      const init = { content: '', calls: [{ function: { name: 'terminal_run', arguments: { executable: 'git', args: ['init'] } } }], tokens: 5, duration: 10 };
+      completions.mockResolvedValueOnce(init).mockResolvedValueOnce(init);
+      const gitChat = runtime.chat(space.id);
+      await runtime.send(gitChat.id, 'Ініціалізуй Git та зроби перший коміт.', [], { forcePlan: false });
+      expect(process).toHaveBeenCalledTimes(1);
+      expect(runtime.runs(gitChat.id).at(-1)?.operations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ tool: 'terminal_run', target: 'git init', status: 'completed' }),
+        expect.objectContaining({ tool: 'terminal_run', target: 'git init', status: 'cancelled', error: expect.stringContaining('git add') }),
+      ]));
+    } finally {
+      runtime.shutdown();
+      await runtime.idle();
+      store.db.close();
+      completions.mockRestore();
+      caps.mockRestore();
+      resources.mockRestore();
+      models.mockRestore();
+      process.mockRestore();
+    }
+  });
+
   it('Дозволяє безпечні dotfiles (.gitignore), але блокує .env, traversal, секрети та junction', () => {
     const dir = tempDir('sec-');
     const project = join(dir, 'project');

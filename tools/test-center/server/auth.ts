@@ -7,52 +7,53 @@ export function safeEqual(provided: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function extractSessionCookie(request: IncomingMessage): string {
+export function extractSessionCookie(request: IncomingMessage, cookieName = 'test_center_session'): string {
   const header = request.headers.cookie;
   if (!header) return '';
-  const match = /(?:^|;\s*)test_center_session=([a-f0-9]{64})(?:;|$)/u.exec(header);
-  return match ? match[1] : '';
+  const prefix = cookieName + '=';
+  const token = header.split(';').map(value => value.trim()).find(value => value.startsWith(prefix))?.slice(prefix.length);
+  return token && /^[a-f0-9]{64}$/u.test(token) ? token : '';
 }
 
 export class SessionManager {
-  private readonly launchKey: string;
-  private readonly keyExpiresAt: number;
-  private keyUsed = false;
+  private readonly launchKeys = new Map<string, number>();
   private readonly sessions = new Map<string, number>();
 
-  constructor(ttlMinutes = 15) {
-    this.launchKey = randomBytes(32).toString('hex');
-    this.keyExpiresAt = Date.now() + ttlMinutes * 60_000;
-  }
+  constructor(private readonly ttlMinutes = 15, private readonly cookieName = 'test_center_session') {}
 
-  getLaunchKey(): string {
-    return this.launchKey;
+  issueLaunchKey(): string {
+    const now = Date.now();
+    for (const [key, expiration] of this.launchKeys) {
+      if (expiration <= now) this.launchKeys.delete(key);
+    }
+    const oldest = this.launchKeys.keys().next().value;
+    if (this.launchKeys.size >= 32 && oldest !== undefined) this.launchKeys.delete(oldest);
+    const key = randomBytes(32).toString('hex');
+    this.launchKeys.set(key, now + this.ttlMinutes * 60_000);
+    return key;
   }
 
   isAuthorized(request: IncomingMessage): boolean {
-    const token = extractSessionCookie(request);
+    const token = extractSessionCookie(request, this.cookieName);
     if (!token) return false;
     return (this.sessions.get(token) ?? 0) > Date.now();
   }
 
   exchangeKey(providedKey: string, response: ServerResponse): boolean {
-    if (this.keyUsed || Date.now() > this.keyExpiresAt) {
-      return false;
-    }
-    if (!safeEqual(providedKey, this.launchKey)) {
-      return false;
-    }
-    this.keyUsed = true;
+    const expiration = this.launchKeys.get(providedKey);
+    if (expiration === undefined || expiration <= Date.now()) return false;
+    this.launchKeys.delete(providedKey);
     const token = randomBytes(32).toString('hex');
     this.sessions.set(token, Date.now() + 12 * 3_600_000);
     response.setHeader(
       'Set-Cookie',
-      `test_center_session=${token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=43200`
+      `${this.cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=43200`
     );
     return true;
   }
 
   clearAll(): void {
+    this.launchKeys.clear();
     this.sessions.clear();
   }
 }

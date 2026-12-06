@@ -73,7 +73,11 @@ it('відкриває один браузер із контекстом на ч
     await expect(manager.action('b','close-tab',firstTab)).rejects.toThrow('Вкладка недоступна');
     await expect(manager.action('b','inspect-view',firstTab)).rejects.toThrow('Вкладка цього чату недоступна');
     expect((await manager.action('a','switch',firstTab)).url).toBe('https://example.test/a');
-    await manager.action('a','close');
+    await manager.action('a','go','https://example.test/task',undefined,{key:'a:task'});
+    await manager.closeChat('a');
+    expect(manager.hasSession('a')).toBe(false);
+    expect(manager.hasSession('a:task')).toBe(false);
+    expect(contexts[2].close).toHaveBeenCalledTimes(1);
     expect((await manager.action('a','report')).tabs).toEqual([]);
     expect((await manager.action('b','report')).url).toBe('https://example.test/b');
   } finally {

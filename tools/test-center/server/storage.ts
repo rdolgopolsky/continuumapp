@@ -249,6 +249,16 @@ export class TestCenterStore {
         `Різні версії Ollama: ${base.environment.ollamaVersion ?? 'немає'} -> ${target.environment.ollamaVersion ?? 'немає'}`
       );
     }
+    const sameScenarios = base.items.map(item => item.registryItemId).sort().join('\n') ===
+      target.items.map(item => item.registryItemId).sort().join('\n');
+    if (base.profileId !== target.profileId || !sameScenarios) {
+      configWarnings.push('Різні профілі або склад сценаріїв.');
+    }
+    if (base.environment.ollamaOnline !== target.environment.ollamaOnline ||
+        base.settings.enableEmbedServer !== target.settings.enableEmbedServer ||
+        base.settings.enableWindowsBrowserTests !== target.settings.enableWindowsBrowserTests) {
+      configWarnings.push('Відрізняються залежності або параметри середовища.');
+    }
     if (
       base.settings.enableLiveTests !== target.settings.enableLiveTests ||
       base.settings.defaultTimeoutMs !== target.settings.defaultTimeoutMs
@@ -277,6 +287,12 @@ export class TestCenterStore {
     const newFailures: RunDiffItem[] = [];
     const fixedFailures: RunDiffItem[] = [];
     const persistentFailures: RunDiffItem[] = [];
+    const transitions: NonNullable<RunComparison['transitions']> = [];
+    const originalCode = base.environment.codeFingerprint;
+    const currentCode = target.environment.codeFingerprint;
+    const codeChanged = originalCode.startsWith('sha256:') && currentCode.startsWith('sha256:') &&
+      originalCode === base.environment.completedCodeFingerprint && currentCode === target.environment.completedCodeFingerprint &&
+      originalCode !== currentCode;
 
     for (const key of allKeys) {
       const b = baseMap.get(key) ?? null;
@@ -292,12 +308,17 @@ export class TestCenterStore {
         baseDurationMs: b?.durationMs ?? null,
         targetDurationMs: t?.durationMs ?? null,
       };
-      if (!isFail(bStatus) && isFail(tStatus)) {
+      if (bStatus === 'blocked' && (tStatus === 'passed' || isFail(tStatus))) {
+        transitions.push({ ...diffItem, transition: tStatus === 'passed' ? 'previously_blocked_now_passed' : 'previously_blocked_now_failed' });
+      } else if (!isFail(bStatus) && isFail(tStatus)) {
         newFailures.push(diffItem);
+        transitions.push({ ...diffItem, transition: 'new_failure' });
       } else if (isFail(bStatus) && tStatus === 'passed') {
-        fixedFailures.push(diffItem);
+        if (codeChanged) fixedFailures.push(diffItem);
+        transitions.push({ ...diffItem, transition: codeChanged ? 'passed_after_code_change' : 'passed_on_retry' });
       } else if (isFail(bStatus) && isFail(tStatus)) {
         persistentFailures.push(diffItem);
+        transitions.push({ ...diffItem, transition: 'stable_failure' });
       }
     }
 
@@ -355,8 +376,9 @@ export class TestCenterStore {
       newFailures,
       fixedFailures,
       persistentFailures,
-      durationDeltaMs: target.summary.durationMs - base.summary.durationMs,
-      tokenDelta,
+      transitions,
+      durationDeltaMs: configWarnings.length ? null : target.summary.durationMs - base.summary.durationMs,
+      tokenDelta: configWarnings.length ? null : tokenDelta,
       flakyTests,
     };
   }

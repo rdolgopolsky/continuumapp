@@ -8,12 +8,15 @@ import { Store } from '../../src/main/database';
 import { Runtime } from '../../src/main/runtime';
 import { ProcessManager } from '../../src/main/terminal';
 import { pickWorkspace } from '../../src/main/workspaces';
+import { recordAgentEvidence } from '../test-evidence';
 
 function tempDir(prefix: string) {
   const root = resolve('continuum-test-data');
   mkdirSync(root, { recursive: true });
   return mkdtempSync(join(root, prefix));
 }
+
+const testModel = process.env.CONTINUUM_MODEL?.trim() || 'qwen3.5:9b';
 
 describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Execution через qwen3.5:9b', () => {
   it('Виконує багатокрокове завдання з автоматичним розбиттям, контролем токенів понад context=4096 і фінальною перевіркою', async () => {
@@ -25,7 +28,7 @@ describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Exec
     const space = store.put('workspaces', { ...pickWorkspace(dir), mode: 'full', permissions: fullWorkspacePermissions(true) });
     store.settings({
       ...store.settings(),
-      model: 'qwen3.5:9b',
+      model: testModel,
       context: 4096,
       tokens: 768,
       temperature: 0,
@@ -45,7 +48,7 @@ describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Exec
       const chat = runtime.chat(space.id, 'Довготривалий тест');
       const prompt = [
         'Реалізуй у цьому проєкті невелику бібліотеку обробки тексту:',
-        '1. Створи файл src/parser.js і експортуй у ньому функцію parseKeyValue(line), яка повертає об’єкт { key, value } розділений знаком "=" з trim().',
+        '1. Створи файл src/parser.js і експортуй parseKeyValue(line). Поверни об’єкт { key, value }. Розділяй рядок за першим знаком "=" і застосуй trim() до ключа й значення. Решту знаків "=" залишай у значенні. Для рядка без "=" функція має повернути null.',
         '2. Створи файл src/formatter.js і експортуй у ньому функцію formatPair(key, value), яка повертає рядок "[key]: value" у верхньому регістрі для key.',
         '3. Створи файл tests/app.test.js з тестами на node:test та node:assert/strict для обох функцій.',
         '4. Онови README.md коротким описом функцій та запусти npm test, щоб переконатися, що тести проходять.',
@@ -54,13 +57,15 @@ describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Exec
       await runtime.send(chat.id, prompt, [], { forcePlan: true });
 
       const plans = runtime.plans(chat.id);
+      recordAgentEvidence('Багатоетапне виконання', runtime.runs(chat.id), plans);
       expect(plans.length).toBe(1);
       const plan = plans[0];
       expect(plan.originalPrompt).toBe(prompt);
       expect(plan.stages.length).toBeGreaterThanOrEqual(2);
       expect(plan.checkpoints.length).toBeGreaterThanOrEqual(1);
       expect(plan.metrics.totalTokens).toBeGreaterThan(4096);
-      expect(plan.finalVerification).toBeDefined();
+      expect(plan.finalVerification, plan.error ?? 'Фінальна перевірка плану').toBeDefined();
+      expect(plan.finalVerification?.passed, 'Фінальна перевірка підтвердила критерії').toBe(true);
       expect(planEvents.length).toBeGreaterThan(1);
       console.info(
         'LH_LIVE_METRICS',
@@ -105,7 +110,7 @@ describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Exec
     const space = store1.put('workspaces', { ...pickWorkspace(project), mode: 'full', permissions: fullWorkspacePermissions(true) });
     store1.settings({
       ...store1.settings(),
-      model: 'qwen3.5:9b',
+      model: testModel,
       context: 3072,
       tokens: 768,
       temperature: 0,

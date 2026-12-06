@@ -12,8 +12,24 @@ function dataDirectory(prefix = 'auto-e2e-') {
   return mkdtempSync(join(parent, prefix));
 }
 
-async function launchDesktop(directory: string) {
+async function launchDesktop(directory: string, deliveries: string[] = []) {
   const application = await _electron.launch({ args: ['.'], env: { ...process.env, CONTINUUM_DATA_DIR: directory }, timeout: 35000 });
+  if (deliveries.length) {
+    await application.evaluate((_electron, messages) => {
+      const original = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input.toString());
+        if (url.origin !== 'http://127.0.0.1:11434') return original(input, init);
+        if (url.pathname === '/api/ps') return Response.json({ models: [] });
+        if (url.pathname === '/api/tags') return Response.json({ models: [{ name: 'qwen3.5:9b', digest: 'desktop-delivery-fixture' }] });
+        if (url.pathname === '/api/show') return Response.json({ capabilities: ['completion'] });
+        if (url.pathname !== '/api/chat') return new Response(null, { status: 404 });
+        const text = messages.shift();
+        const message = text ? { action: 'SEND_MESSAGE', reason: 'Запланована доставка', text } : { action: 'WAIT', reason: 'Черга порожня' };
+        return new Response(JSON.stringify({ message: { content: JSON.stringify(message) }, done: true, eval_count: 24, prompt_eval_count: 120 }) + '\n');
+      };
+    }, deliveries);
+  }
   const page = await application.firstWindow();
   page.on('pageerror', error => console.error('Renderer: ' + error.message));
   await expect(page.getByRole('navigation')).toBeVisible();
@@ -36,7 +52,7 @@ test('Доставка SEND_MESSAGE в іншому розділі та згор
 
   let active: ElectronApplication | undefined;
   try {
-    const first = await launchDesktop(directory);
+    const first = await launchDesktop(directory, ['DESKTOP MINIMIZED 410', 'DESKTOP SECOND 411']);
     active = first.application;
     const { page } = first;
 
@@ -80,7 +96,7 @@ test('Доставка SEND_MESSAGE в іншому розділі та згор
     await page.getByRole('navigation').getByRole('button', { name: /Вхідні/ }).click();
     const cards = page.locator('.cards .card--button');
     await expect(cards).toHaveCount(2);
-    await cards.first().click();
+    await cards.filter({ hasText: 'DESKTOP SECOND 411' }).click();
 
     await expect(page.locator('.message--autonomous .message__author')).toHaveText('Автономне повідомлення');
     await expect(page.locator('.message--autonomous .message__time')).not.toBeEmpty();
@@ -99,7 +115,7 @@ test('Доставка SEND_MESSAGE в іншому розділі та згор
     await expect(second.page.getByRole('navigation').getByRole('button', { name: /Вхідні.*1/ })).toBeVisible();
     await second.page.getByRole('navigation').getByRole('button', { name: /Вхідні/ }).click();
     await expect(second.page.locator('.cards .card--button')).toHaveCount(2);
-    await second.page.locator('.cards .card--button').nth(1).click();
+    await second.page.locator('.cards .card--button').filter({ hasText: 'DESKTOP MINIMIZED 410' }).click();
     await expect(second.page.locator('.message--autonomous')).toContainText('DESKTOP MINIMIZED 410');
     await expect(second.page.getByRole('navigation').getByRole('button', { name: 'Вхідні', exact: true })).toBeVisible();
   } finally {

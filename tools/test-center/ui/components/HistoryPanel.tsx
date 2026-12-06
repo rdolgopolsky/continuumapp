@@ -73,11 +73,11 @@ export function HistoryPanel(props: HistoryPanelProps) {
 
           <div className="tc-stats">
             <span className="tc-stat">Нові помилки: {comparison.newFailures.length}</span>
-            <span className="tc-stat">Виправлені помилки: {comparison.fixedFailures.length}</span>
+            <span className="tc-stat">Пройшли після зміни коду: {comparison.fixedFailures.length}</span>
             <span className="tc-stat">Стабільні помилки: {comparison.persistentFailures.length}</span>
             <span className="tc-stat">
-              Зміна тривалості: {comparison.durationDeltaMs >= 0 ? '+' : ''}
-              {comparison.durationDeltaMs} мс
+              Зміна тривалості: {comparison.durationDeltaMs === null ? '—' :
+                (comparison.durationDeltaMs >= 0 ? '+' : '') + comparison.durationDeltaMs + ' мс'}
             </span>
             <span className="tc-stat">
               Зміна токенів:{' '}

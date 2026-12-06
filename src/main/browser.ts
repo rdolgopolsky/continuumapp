@@ -58,11 +58,13 @@ class BrowserService {
 
   async close() {
     const context = this.context;
-    this.context = undefined;
-    this.page = undefined;
-    this.origins.clear();
-    this.tabs.clear();
     await context?.close();
+    if (this.context === context) {
+      this.context = undefined;
+      this.page = undefined;
+      this.origins.clear();
+      this.tabs.clear();
+    }
   }
 
   async go(value: string, newTab = false) {
@@ -300,8 +302,31 @@ class BrowserService {
           };
           const parentEl = element.parentElement;
           const parentRect = parentEl ? parentEl.getBoundingClientRect() : null;
+          const matchingSelectors: Array<{ source: string; selector: string; inline: boolean }> = [];
+          let inspectedRules = 0;
+          const inspectRules = (rules: CSSRuleList, source: string, inline: boolean, depth: number) => {
+            for (const rule of Array.from(rules)) {
+              if (inspectedRules++ >= 400 || matchingSelectors.length >= 8) break;
+              if ('selectorText' in rule && typeof rule.selectorText === 'string') {
+                try {
+                  if (element.matches(rule.selectorText)) matchingSelectors.push({ source, selector: rule.selectorText.slice(0, 180), inline });
+                } catch {}
+              }
+              if (depth < 3 && 'cssRules' in rule && rule.cssRules instanceof CSSRuleList) {
+                inspectRules(rule.cssRules, source, inline, depth + 1);
+              }
+            }
+          };
+          for (const sheet of Array.from(document.styleSheets).slice(0, 24)) {
+            if (sheet.disabled || inspectedRules >= 400 || matchingSelectors.length >= 8) continue;
+            try {
+              const url = new URL(sheet.href ?? document.URL);
+              if (url.origin === location.origin) inspectRules(sheet.cssRules, url.pathname.slice(0, 240), sheet.href === null, 0);
+            } catch {}
+          }
           return {
             styles:readStyles(element),
+            matchingSelectors,
             textSnippet:(element.textContent ?? '').trim().slice(0,140),
             parent:parentEl ? {
               tag:parentEl.tagName.toLowerCase(),
@@ -317,6 +342,7 @@ class BrowserService {
           found:true,
           count,
           bounds,
+          matchingSelectors:details.matchingSelectors,
           styles:details.styles,
           parent:details.parent,
           textSnippet:details.textSnippet,
@@ -397,6 +423,17 @@ export class BrowserSessionManager {
     return result;
   }
 
+  async closeChat(key: string) {
+    const sessions = [...this.sessions.entries()].filter(([id]) => id === key || id.startsWith(key + ':'));
+    await Promise.all(sessions.map(async ([id, session]) => {
+      clearTimeout(session.idle);
+      await session.pending;
+      clearTimeout(session.idle);
+      await session.service.close();
+      if (this.sessions.get(id) === session) this.sessions.delete(id);
+    }));
+  }
+
   hasSession(key: string) {
     return this.sessions.has(key);
   }
@@ -475,7 +512,7 @@ export async function inspectRenderedPage(options: {
         }
         const realFile = realpathSync.native(candidate);
         const realRel = relative(realRoot, realFile);
-        if (realRel === '..' || realRel.startsWith('..' + sep) || isAbsolute(realRel)) {
+        if (realRel === '..' || realRel.startsWith('..' + sep) || isAbsolute(realRel) || realRel.split(sep).some(isBlockedSegment)) {
           res.writeHead(403).end();
           return;
         }

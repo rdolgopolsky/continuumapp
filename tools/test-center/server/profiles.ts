@@ -1,81 +1,32 @@
-import type { ProfileDefinition, TestDependency, TestRegistrySnapshot } from '../shared/types';
 
-function pickFileIds(
-  registry: TestRegistrySnapshot,
-  predicate: (filePath: string, categoryId: string, deps: TestDependency[]) => boolean
-): { itemIds: string[]; dependencies: TestDependency[] } {
-  const itemIds: string[] = [];
-  const deps = new Set<TestDependency>();
-  for (const category of registry.categories) {
-    for (const file of category.files) {
-      if (predicate(file.filePath, category.id, file.dependencies)) {
-        for (const test of file.tests) {
-          itemIds.push(test.id);
-        }
-        for (const dep of file.dependencies) {
-          deps.add(dep);
-        }
-      }
-    }
-  }
-  return { itemIds, dependencies: Array.from(deps) };
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { CategoryId, ProfileDefinition, TestCaseItem, TestRegistrySnapshot } from '../shared/types';
+import { recommendationPath, recommendationSchema } from './metadata';
+import { flattenRegistryTests, resolveRegistryItem } from './registry';
+
+function selection(items: TestCaseItem[]): Pick<ProfileDefinition, 'itemIds' | 'dependencies'> {
+  return {
+    itemIds: [...new Set(items.map(({ id }) => id))],
+    dependencies: [...new Set(items.flatMap(({ dependencies }) => dependencies))],
+  };
 }
 
 export function buildBuiltInProfiles(registry: TestRegistrySnapshot): ProfileDefinition[] {
   const now = Date.now();
+  const items = [...flattenRegistryTests(registry).values()];
+  const select = (predicate: (item: TestCaseItem) => boolean) => selection(items.filter(predicate));
+  const inCategories = (...ids: CategoryId[]) => (item: TestCaseItem) =>
+    (item.categories ?? [item.categoryId]).some((id) => ids.includes(id));
+  const practical = inCategories('practical-benchmarks');
 
-  const quickCheck = pickFileIds(
-    registry,
-    (filePath, categoryId, deps) =>
-      categoryId === 'typescript' ||
-      (filePath.startsWith('tests/unit/') && !deps.includes('ollama') && !filePath.includes('-live.'))
-  );
-
-  const browserVision = pickFileIds(
-    registry,
-    (_filePath, categoryId) =>
-      categoryId === 'browser' || categoryId === 'vision' || categoryId === 'browser-vision'
-  );
-
-  const agentRuntime = pickFileIds(
-    registry,
-    (_filePath, categoryId) =>
-      categoryId === 'agent-execution' ||
-      categoryId === 'long-horizon' ||
-      categoryId === 'adaptive-parameters' ||
-      categoryId === 'adaptive-task-budget' ||
-      categoryId === 'skills-engine' ||
-      categoryId === 'autonomy'
-  );
-
-  const architecture = pickFileIds(
-    registry,
-    (_filePath, categoryId) =>
-      categoryId === 'typescript' ||
-      categoryId === 'production-build' ||
-      categoryId === 'unit-tests' ||
-      categoryId === 'integration-tests' ||
-      categoryId === 'workspace-terminal'
-  );
-
-  const security = pickFileIds(
-    registry,
-    (filePath, categoryId) =>
-      categoryId === 'security' ||
-      filePath.endsWith('storage.test.ts') ||
-      filePath.endsWith('agent-execution.test.ts') ||
-      filePath.endsWith('skills.test.ts')
-  );
-
-  const fullRegression = pickFileIds(
-    registry,
-    (_filePath, categoryId) => categoryId !== 'practical-benchmarks'
-  );
-
-  const practicalBenchmarks = pickFileIds(
-    registry,
-    (_filePath, categoryId) => categoryId === 'practical-benchmarks'
-  );
+  const quickCheck = select((item) => item.kind === 'typecheck' || (item.testType === 'unit' && item.dependencies.length === 0));
+  const browserVision = select(inCategories('browser', 'vision', 'browser-vision'));
+  const agentRuntime = select(inCategories('agent-execution', 'long-horizon', 'execution-continuity', 'context-budget', 'adaptive-parameters', 'adaptive-task-budget', 'skills-engine', 'autonomy', 'memory', 'git'));
+  const architecture = select(inCategories('typescript', 'production-build', 'unit-tests', 'integration-tests', 'workspace-terminal'));
+  const security = select(inCategories('security'));
+  const fullRegression = select((item) => !practical(item));
+  const practicalBenchmarks = select(practical);
 
   return [
     {
@@ -159,4 +110,58 @@ export function buildBuiltInProfiles(registry: TestRegistrySnapshot): ProfileDef
       updatedAt: now,
     },
   ];
+}
+
+
+
+export function buildRegistryProfiles(rootDir: string, registry: TestRegistrySnapshot, custom: ProfileDefinition[] = []): ProfileDefinition[] {
+  const items = flattenRegistryTests(registry);
+  const profiles = buildBuiltInProfiles(registry);
+  for (const [id, relativePath] of [
+    ['continuum-focused', 'tools/test-center/focused-tests.json'],
+    ['recommended', recommendationPath],
+  ]) {
+    const path = join(rootDir, relativePath);
+    if (!existsSync(path)) continue;
+    try {
+      const definition = recommendationSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+      const recommended = new Map<string, TestCaseItem>();
+      let valid = true;
+      for (const { file, scenario } of definition.include) {
+        const matches = [...items.values()].filter((item) => item.filePath === file &&
+          (scenario === undefined || item.selection?.fullName === scenario || item.testName === scenario));
+        if (!matches.length || (scenario && matches.length > 1)) {
+          valid = false;
+          registry.issues.push({ code: 'profile-mismatch', path: file, message: 'Некоректне посилання з рекомендованого набору: ' + (scenario ?? file) });
+        }
+        for (const item of matches) {
+          if (recommended.has(item.id)) {
+            registry.issues.push({ code: 'duplicate', path: file, message: 'Повтор у рекомендованому наборі: ' + item.testName });
+          }
+          recommended.set(item.id, item);
+        }
+      }
+      if (valid) {
+        profiles.unshift({
+          id, builtIn: true, recommended: true, name: definition.name, description: definition.description,
+          ...selection([...recommended.values()]), createdAt: registry.generatedAt, updatedAt: registry.generatedAt,
+        });
+      }
+    } catch (error) {
+      registry.issues.push({ code: 'invalid-reference', path: relativePath, message: String(error) });
+    }
+  }
+  for (const profile of custom) {
+    const resolved = profile.itemIds.flatMap((id) => {
+      const item = resolveRegistryItem(items, id);
+      if (item) return [item];
+      registry.issues.push({ code: 'profile-mismatch', path: profile.name, message: 'Тест відсутній у реєстрі: ' + id });
+      return [];
+    });
+    if (new Set(resolved.map(({ id }) => id)).size < resolved.length) {
+      registry.issues.push({ code: 'duplicate', path: profile.name, message: 'Профіль містить повторювані сценарії.' });
+    }
+    profiles.push({ ...profile, ...selection(resolved) });
+  }
+  return profiles;
 }

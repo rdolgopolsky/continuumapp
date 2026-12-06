@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { Store } from '../../src/main/database';
+import { ChatLifecycle } from '../../src/main/chat-lifecycle';
 import { clearModelCapabilitiesCache } from '../../src/main/ollama';
 import { Runtime } from '../../src/main/runtime';
 import { BrowserSessionManager } from '../../src/main/browser';
@@ -48,13 +49,13 @@ it('передає зображення моделі, якщо підтримк�
   }
 });
 
-it('відновлює зображення з SQLite і передає їх обом етапам відновленого плану', async () => {
+async function resumeWithVision(temporary: boolean) {
   const root = resolve('continuum-test-data');
   mkdirSync(root,{recursive:true});
   const path = resolve(mkdtempSync(resolve(root,'vision-storage-')),'continuum.sqlite');
   const store = new Store(path);
   const runtime = new Runtime(store,() => undefined,() => undefined,() => undefined);
-  const chat = runtime.chat();
+  const chat = runtime.chat('', undefined, false, temporary);
   const other = runtime.chat();
   const space = store.put('workspaces',{...pickWorkspace(resolve(path,'..')),mode:'full'});
   store.put('chats',{...chat,workspace:space.id});
@@ -111,8 +112,16 @@ it('відновлює зображення з SQLite і передає їх о�
     const saved = reopened.item('plans',plan.id).checkpoints[0].imageAttachments ?? [];
     expect(reopened.attachedImages(chat.id,saved)).toEqual([binary,binary]);
     expect(() => reopened.attachedImages(other.id,saved)).toThrow('Графічне вкладення недоступне');
+    const lifecycle = new ChatLifecycle(reopened);
+    lifecycle.update({ chat: chat.id, archived: true });
+    expect(() => resumed.resumePlan(plan.id)).toThrow('архіву');
+    expect(reopened.item('plans', plan.id).checkpoints).toHaveLength(1);
+    expect(requests).toHaveLength(0);
+    lifecycle.update({ chat: chat.id, archived: false });
     await resumed.resumePlan(plan.id);
     expect(reopened.item('plans',plan.id).status).toBe('completed');
+    expect(Boolean(reopened.item('chats', chat.id).temporary)).toBe(temporary);
+    expect(reopened.list('memory')).toEqual([]);
     expect(requests.length).toBeGreaterThanOrEqual(5);
     expect(requests.every(request => request.messages.some(message => message.images?.length === 2))).toBe(true);
     reopened.profile = 'another-profile';
@@ -124,7 +133,10 @@ it('відновлює зображення з SQLite і передає їх о�
     fetchMock.mockRestore();
     clearModelCapabilitiesCache();
   }
-});
+}
+
+it('відновлює зображення з SQLite і передає їх обом етапам відновленого плану', () => resumeWithVision(false));
+it('відновлює контрольну точку і Vision в обох етапах тимчасового чату без запису пам’яті', () => resumeWithVision(true));
 
 it('передає скриншот із браузерного інструмента агенту окремим мультимодальним повідомленням', async () => {
   const model = 'vision-browser-probe:latest';
@@ -231,7 +243,8 @@ it.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('qwen3.5:9b отримує с
   const seeded = new Runtime(initial,() => undefined,() => undefined,() => undefined);
   const chat = seeded.chat();
   const png = readFileSync(resolve('tests/fixtures/vision-red.png')).toString('base64');
-  initial.settings({...initial.settings(),model:'qwen3.5:9b',thinkingMode:'off',temperature:0,context:6144});
+  const testModel = process.env.CONTINUUM_MODEL?.trim() || 'qwen3.5:9b';
+  initial.settings({...initial.settings(),model:testModel,thinkingMode:'off',temperature:0,context:6144});
   initial.transaction(() => {
     const attachments = initial.attachImages(chat.id,[png]);
     initial.put('messages',{id:'visual-fixture',chat:chat.id,role:'user',content:'Image fixture',created:1,attachments});

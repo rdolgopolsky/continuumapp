@@ -18,11 +18,12 @@ function tempDir(prefix: string) {
 }
 
 function createHarness(dir: string, override: Partial<Settings> = {}) {
+  const testModel = process.env.CONTINUUM_MODEL?.trim() || 'qwen3.5:9b';
   const store = new Store(join(dir, 'continuum.sqlite'));
   const space = store.put('workspaces', { ...pickWorkspace(dir), mode: 'full', permissions: fullWorkspacePermissions(true) });
   store.settings({
     ...store.settings(),
-    model: 'qwen3.5:9b',
+    model: testModel,
     adaptiveMode: 'auto',
     minContext: 4096,
     maxContext: 16384,
@@ -58,9 +59,10 @@ function createHarness(dir: string, override: Partial<Settings> = {}) {
 
 describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Adaptive Model Parameter Management (qwen3.5:9b)', () => {
   it('інспектує реальні можливості qwen3.5:9b та стан ресурсів Ollama /api/ps', async () => {
+    const testModel = process.env.CONTINUUM_MODEL?.trim() || 'qwen3.5:9b';
     clearModelCapabilitiesCache();
-    const caps = await inspectModelCapabilities('qwen3.5:9b', true);
-    expect(caps.name).toBe('qwen3.5:9b');
+    const caps = await inspectModelCapabilities(testModel, true);
+    expect(caps.name).toBe(testModel);
     expect(caps.toolsSupported).toBe(true);
     expect(caps.capabilities.length).toBeGreaterThan(0);
 

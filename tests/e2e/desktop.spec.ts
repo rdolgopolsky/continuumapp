@@ -68,8 +68,8 @@ test('Дозволи простору, редактор Monaco, diff, відно
       dialog.showOpenDialog = async () => ({canceled:false,filePaths:paths});
       dialog.showMessageBox = async () => ({response:1,checkboxChecked:false});
     },[project]);
-    await page.getByRole('navigation').getByRole('button',{name:'Робочі простори'}).click();
-    await page.getByRole('button',{name:'Додати папку',exact:true}).first().click();
+    await page.getByRole('navigation').getByRole('button',{name:'Робочі простори',exact:true}).click();
+    await page.getByRole('main').getByRole('button',{name:'Додати папку',exact:true}).click();
     await expect(page.getByRole('combobox',{name:'Доступ'})).toHaveValue('read');
     const space = await page.evaluate(async () => (await window.continuum.state()).workspaces[0].id);
     const denied = await page.evaluate(async id => window.continuum.file({id,path:'../outside.txt'}).then(() => false,() => true),space);
@@ -93,7 +93,7 @@ test('Дозволи простору, редактор Monaco, diff, відно
       dialog.showOpenDialog = async () => ({canceled:false,filePaths:paths});
     },[fixture]);
     await page.getByRole('main').getByRole('button',{name:'Додати файли',exact:true}).click();
-    await expect(page.getByRole('main').getByRole('button',{name:'layout.css',exact:true}).first()).toBeVisible();
+    await expect(page.getByRole('main').locator('.toolbar').getByRole('button',{name:'layout.css',exact:true})).toBeVisible();
   } finally {await application.close();}
 });
 
@@ -142,7 +142,7 @@ test('Модель у фоновому циклі створює контрол�
     });
     await expect(page.getByRole('navigation').getByRole('button',{name:/Вхідні.*1/})).toBeVisible({timeout:115000});
     await page.getByRole('navigation').getByRole('button',{name:/Вхідні/}).click();
-    await page.getByRole('button',{name:/Повідомлення агента/}).click();
+    await page.getByRole('main').getByRole('button',{name:/^Повідомлення агента/}).filter({hasText:'CONTINUUM DELIVERY 636'}).click();
     await expect(page.locator('.message').last()).toContainText('CONTINUUM DELIVERY 636');
     const system = await page.evaluate(async () => (await window.continuum.state()).audit.map(entry => entry.kind));
     expect(system).toContain('tray.ready');

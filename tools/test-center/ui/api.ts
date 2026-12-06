@@ -4,6 +4,7 @@ import type {
   ProfileDefinition,
   ReportPayload,
   RunComparison,
+  RunPreflight,
   RunRecord,
   SseEvent,
   TestCenterSettings,
@@ -34,7 +35,11 @@ export async function initializeSession(): Promise<void> {
     await postApi<{ ok: boolean }>('/api/session', hashKey);
     return;
   }
-  await postApi<{ ok: boolean }>('/api/session', '');
+  try {
+    await postApi<{ ok: boolean }>('/api/session', '');
+  } catch {
+    throw new Error('Відкрийте Test Center через ярлик і перейдіть за новим одноразовим посиланням.');
+  }
 }
 
 export function subscribeEvents(onEvent: (event: SseEvent) => void): () => void {
@@ -58,7 +63,7 @@ export function subscribeEvents(onEvent: (event: SseEvent) => void): () => void 
 }
 
 export const testCenterApi = {
-  getRegistry: () => postApi<TestRegistrySnapshot>('/api/registry'),
+  refreshRegistry: () => postApi<{ registry: TestRegistrySnapshot; profiles: ProfileDefinition[] }>('/api/registry/refresh'),
   getEnvironment: () => postApi<EnvironmentSnapshot>('/api/environment'),
   getSettings: () => postApi<TestCenterSettings>('/api/settings'),
   saveSettings: (settings: TestCenterSettings) =>
@@ -73,6 +78,7 @@ export const testCenterApi = {
   deleteBenchmark: (id: string) => postApi<{ deleted: boolean }>('/api/benchmarks/delete', { id }),
   listRuns: (limit = 50) => postApi<RunRecord[]>('/api/runs', { limit }),
   getRun: (runId: string) => postApi<RunRecord>('/api/runs/get', { runId }),
+  preflight: (itemIds: string[]) => postApi<RunPreflight>('/api/runs/preflight', { itemIds }),
   startRun: (payload: {
     itemIds: string[];
     profileId?: string | null;

@@ -17,6 +17,7 @@ export interface ProcessResult {
   output: string;
   durationMs: number;
   commandLabel: string;
+  workspaceCwd: string;
 }
 
 export interface CommandClassification {
@@ -333,14 +334,14 @@ export async function runProcess(
       } else if (limit.aborted) {
         rejectPromise(new Error('Команда перевищила ліміт часу (' + Math.round(timeoutMs / 1000) + ' с).'));
       } else {
-        resolvePromise({ exitCode, output, durationMs, commandLabel: prepared.label });
+        resolvePromise({ exitCode, output, durationMs, commandLabel: prepared.label, workspaceCwd: relative(space.root, cwd) || '.' });
       }
     });
   });
 }
 
 export class ProcessManager {
-  private items = new Map<string, { record: ManagedProcess; kill: () => void }>();
+  private items = new Map<string, { record: ManagedProcess; kill: () => void; owners: Set<string | undefined>; origin?: string; closed: Promise<void> }>();
 
   constructor(private changed: () => void) {}
 
@@ -349,19 +350,43 @@ export class ProcessManager {
     return workspaceId ? all.filter(item => item.workspaceId === workspaceId) : all;
   }
 
+  forOwner(workspaceId: string, owner?: string) {
+    return [...this.items.values()].filter(entry => entry.record.workspaceId === workspaceId && entry.owners.has(owner)).map(entry => ({
+      ...entry.record,
+      logs: entry.origin === owner ? entry.record.logs : '',
+    }));
+  }
+
+  stopForOwner(workspaceId: string, id: string, owner?: string) {
+    const entry = this.items.get(id);
+    if (!entry || entry.record.workspaceId !== workspaceId || !entry.owners.has(owner)) throw new Error('Процес недоступний у цьому чаті.');
+    if (entry.owners.size > 1) {
+      entry.owners.delete(owner);
+      return false;
+    }
+    this.stop(id);
+    return true;
+  }
+
   logs(id: string): string {
     const found = this.items.get(id);
     if (!found) throw new Error('Процес не знайдено.');
     return found.record.logs;
   }
 
-  start(space: Workspace, spec: ProcessSpec): ManagedProcess {
+  start(space: Workspace, spec: ProcessSpec, owner?: string): ManagedProcess {
     if (!space.directory) throw new Error('Для запуску сервера потрібна папка проєкту.');
     if (!hasPermission(space, 'devServer')) throw new Error('Робочий простір не має дозволу на запуск development-серверів.');
     const classification = classifyCommand(spec.executable, spec.args);
     if (classification.blockedReason) throw new Error(classification.blockedReason);
     if (classification.dangerous) throw new Error(classification.dangerousReason ?? 'Команда потребує явного підтвердження.');
     const cwd = projectPathFor(space, resolveWorkspaceCwd(space, spec.cwd), 'devServer');
+    const running = this.list(space.id).find(process => process.status === 'running' && process.cwd === cwd &&
+      process.executable === spec.executable && JSON.stringify(process.args) === JSON.stringify(spec.args));
+    if (running) {
+      this.items.get(running.id)?.owners.add(owner);
+      return running;
+    }
     const prepared = resolveProcessInvocation(cwd, spec);
     const nativeEnv = buildChildEnv(space.root);
     const id = randomUUID();
@@ -410,6 +435,9 @@ export class ProcessManager {
     });
     this.items.set(id, {
       record,
+      owners: new Set([owner]),
+      origin: owner,
+      closed: new Promise(resolve => child.once('close', () => resolve())),
       kill: () => killProcessTree(child.pid, () => child.kill()),
     });
     this.changed();
@@ -425,6 +453,27 @@ export class ProcessManager {
       entry.kill();
       this.changed();
     }
+  }
+
+  async releaseChat(owner: string) {
+    const owned = [...this.items.entries()].filter(([, entry]) => entry.owners.has(owner));
+    await Promise.all(owned.map(async ([id, entry]) => {
+      if (entry.owners.size > 1) {
+        entry.owners.delete(owner);
+        return;
+      }
+      this.stop(id);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([entry.closed, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Процес ще не завершився. Очищення буде повторено.')), 8000);
+        })]);
+        this.items.delete(id);
+      } finally {
+        clearTimeout(timer);
+      }
+    }));
+    if (owned.length) this.changed();
   }
 
   stopByWorkspace(workspaceId: string) {

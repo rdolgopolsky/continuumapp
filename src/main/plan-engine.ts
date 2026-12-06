@@ -13,7 +13,10 @@ import {
 } from '../contracts';
 import { analyzeBrowserRequirements, verifyBrowserCompletion } from './browser-verification';
 import { estimateTokens } from './context-budget';
+import { extractStageRequiredFiles, probeLocalGitState } from './execution-criteria';
 import { fileHash, hasPermission, projectPathFor, readText } from './workspaces';
+
+export { extractStageRequiredFiles, probeLocalGitState };
 
 export const planGenerationJsonSchema = {
   type: 'object',
@@ -211,6 +214,13 @@ export function isIrreversibleTool(toolName: string, args: Record<string, unknow
   return { irreversible: false, label: '' };
 }
 
+export function stageExpectsFileMutation(stageText: string): boolean {
+  const cleanedForMutation = stageText
+    .replace(/створ[а-яіїєґ']*(?:\s+[а-яіїєґ'a-z0-9_-]+){0,2}\s+(?:процес|сервер|вкладк|таб|сесі|звіт|скриншот|скріншот|план|перевір)\S*/giu, '')
+    .replace(/онови[а-яіїєґ']*(?:\s+[а-яіїєґ'a-z0-9_-]+){0,2}\s+(?:сторінк|вкладк|браузер|екран|вікн)\S*/giu, '');
+  return /(?:створ|напиш|редаг|онови|додай[^\n]{0,30}(?:файл|модул|функц|тест|readme)|ініціалізуй|патч|запис\s+змін|зміни\s+внесен|файл\s+збережен)/iu.test(cleanedForMutation);
+}
+
 export function verifyStageEvidence(
   space: Workspace,
   stage: PlanStage,
@@ -220,12 +230,10 @@ export function verifyStageEvidence(
 ): { passed: boolean; summary: string; errors: string[] } {
   const errors: string[] = [];
   const completedOps = stageOps.filter(op => op.status === 'completed');
-  const writeOps = completedOps.filter(op =>
+  const fileWriteOps = completedOps.filter(op =>
     op.tool === 'workspace_create_file' ||
     op.tool === 'workspace_apply_patch' ||
     op.tool === 'workspace_write' ||
-    op.tool === 'workspace_create_directory' ||
-    op.tool === 'workspace_mkdir' ||
     op.tool === 'workspace_move' ||
     op.tool === 'workspace_rename' ||
     op.tool === 'workspace_restore_revision',
@@ -253,12 +261,26 @@ export function verifyStageEvidence(
     }
   }
 
+  const stageRawText = stage.title + '\n' + stage.objective + '\n' + stage.acceptanceCriteria.join('\n');
+  const requiredStageFiles = extractStageRequiredFiles(stageRawText);
+  for (const rel of requiredStageFiles) {
+    if (deletedSet.has(rel)) continue;
+    try {
+      const fullPath = projectPathFor(space, rel, 'read', true);
+      if (!existsSync(fullPath)) {
+        errors.push('Відсутній обов’язковий файл етапу: ' + rel);
+        continue;
+      }
+      const text = readText(fullPath, 256 * 1024);
+      readHashes.set(rel, fileHash(text));
+    } catch (error) {
+      errors.push('Не вдалося перевірити файл ' + rel + ': ' + (error instanceof Error ? error.message : String(error)));
+    }
+  }
+
   const stageText = (stage.title + ' ' + stage.objective + ' ' + stage.acceptanceCriteria.join(' ')).toLowerCase();
   const expectsTestRun = /(?:запусти[^\n]{0,30}(?:тест|збірк|перевір|команд)|npm test|node --test|vitest|викона[^\n]{0,25}(?:тест|команд)|пройшл[^\n]{0,20}тест|переконайся[^\n]{0,30}тест|валідац|git\s+(?:init|commit|status))/iu.test(stageText);
-  const cleanedForMutation = stageText
-    .replace(/створ[а-яіїєґ']*(?:\s+[а-яіїєґ'a-z0-9_-]+){0,2}\s+(?:процес|сервер|вкладк|таб|сесі|звіт|скриншот|скріншот|план|перевір)\S*/giu, '')
-    .replace(/онови[а-яіїєґ']*(?:\s+[а-яіїєґ'a-z0-9_-]+){0,2}\s+(?:сторінк|вкладк|браузер|екран|вікн)\S*/giu, '');
-  const expectsFileMutation = /(?:створ|напиш|редаг|онови|додай[^\n]{0,30}(?:файл|модул|функц|тест|readme)|ініціалізуй|патч)/iu.test(cleanedForMutation);
+  const expectsFileMutation = stageExpectsFileMutation(stageText) || requiredStageFiles.length > 0;
 
   const opsPool = options.allOperations ?? stageOps;
   const browserCheck = options.checkBrowser
@@ -277,8 +299,14 @@ export function verifyStageEvidence(
     errors.push('Жодної підтвердженої операції інструментами не виконано.');
   }
 
-  const alreadyEditedTargetFile = Boolean(options.planModifiedFiles?.some(file => stageText.includes(file.toLowerCase())));
-  if (expectsFileMutation && writeOps.length === 0 && stage.modifiedFiles.length === 0 && !alreadyEditedTargetFile && terminalOkOps.length === 0) {
+  const alreadyEditedTargetFile = Boolean(options.planModifiedFiles?.some(file => stageText.includes(file.toLowerCase()))) && requiredStageFiles.every(file => {
+    try {
+      return existsSync(projectPathFor(space, file, 'read', true));
+    } catch {
+      return false;
+    }
+  });
+  if (expectsFileMutation && fileWriteOps.length === 0 && stage.modifiedFiles.length === 0 && !alreadyEditedTargetFile && (terminalOkOps.length === 0 || requiredStageFiles.length > 0)) {
     errors.push('Етап передбачає зміну або створення файлів, але інструменти запису/патчу не виконані.');
   }
 
@@ -382,6 +410,48 @@ export function planTestIssue(prompt:string,operations:AgentOperation[]) {
   return undefined;
 }
 
+export function gitCommitIssue(prompt: string, operations: AgentOperation[]) {
+  if (!/(?:(?:зроби|виконай|створи|потрібен|зробити|виконати|створити)\s+(?:(?:перший\s+)?коміт|git\s+commit)|(?:make|create|run)\s+(?:(?:the\s+)?(?:first\s+)?commit|git\s+commit))/iu.test(prompt)) return undefined;
+  const commitIndex = operations.findLastIndex(op => op.tool === 'terminal_run' &&
+    /^git(?:\.exe)?\s+commit(?:\s|$)/iu.test(op.target ?? '') &&
+    !/(?:^|\s)(?:--(?:dry-run|help)|-h)(?:\s|$)/iu.test(op.target ?? ''));
+  const commit = operations[commitIndex];
+  if (commit?.status === 'completed') {
+    const headEvidence = /^Git HEAD: [a-f0-9]{4,64}$/u;
+    if (headEvidence.test(commit.result ?? '') || operations.slice(commitIndex + 1).some(op =>
+      op.tool === 'terminal_run' && op.status === 'completed' && op.command?.cwd === commit.command?.cwd &&
+      headEvidence.test(op.result ?? ''))) return undefined;
+    return 'Команда коміту завершилася. Підтвердь новий HEAD командою git rev-parse --verify HEAD.';
+  }
+  const rootCommands = operations.filter(op => op.tool === 'terminal_run' && op.status === 'completed' && op.command?.cwd === '.');
+  if (rootCommands.some(op => /^git(?:\.exe)?\s+init$/iu.test(op.target ?? ''))) {
+    const staged = rootCommands.some(op => /^git(?:\.exe)?\s+add\s/iu.test(op.target ?? ''));
+    return staged
+      ? 'Потрібен Git-коміт. Репозиторій ініціалізовано, git add виконано. Перевір індекс і виконай git commit.'
+      : 'Потрібен Git-коміт. Репозиторій уже ініціалізовано. Додай дозволені файли через git add після підготовки .gitignore, потім виконай git commit.';
+  }
+  return 'Потрібен успішний Git-коміт. Перевір індекс, локальні user.name і user.email та результат git commit.';
+}
+
+export function gitHeadEvidence(command: string, output: string) {
+  const hash = /^git\s+commit(?:\s|$)/iu.test(command)
+    ? /^\[[^\]\r\n]+\s([a-f0-9]{4,64})\]/mu.exec(output)?.[1]
+    : /^git\s+rev-parse\s+--verify\s+HEAD$/u.test(command) && /^[a-f0-9]{40,64}$/u.test(output.trim()) ? output.trim() : undefined;
+  return hash ? 'Git HEAD: ' + hash : undefined;
+}
+
+export function requestedFileIssues(prompt: string, changedPaths: string[]) {
+  const requested = new Set([...prompt.matchAll(/(?:створи|збережи|відредагуй|онови|create|save|edit|update)\s+(?:(?:a|the)\s+)?(?:файл|file)\s+`?([\w./-]*\.[a-z][\w-]*)`?(?=\s|[.,:;)]|$)/giu)].map(match => match[1]));
+  if (/(?:створи|збережи|реалізуй|create|save)(?=\s|$)/iu.test(prompt)) {
+    for (const match of prompt.matchAll(/^\s*[-*]\s+`?([\w./-]*\.[a-z][\w-]*)`?(?=\s|[:;,]|$)/gimu)) requested.add(match[1]);
+  }
+  const normalize = (path: string) => path.replace(/\\/gu, '/').replace(/^\.\//u, '').toLowerCase();
+  const changed = changedPaths.map(normalize);
+  return [...requested].filter(path => !changed.some(file => file === normalize(path) ||
+    (!path.includes('/') && file.endsWith('/' + normalize(path)))))
+    .map(path => 'Підтвердити створення або збереження файлу ' + path);
+}
+
 export function createCheckpoint(
   space: Workspace | undefined,
   plan: ExecutionPlan,
@@ -422,7 +492,143 @@ export function createCheckpoint(
     nextAction,
     promptTokensAtCheckpoint: plan.metrics.lastPromptTokens,
     totalTokensAtCheckpoint: plan.metrics.totalTokens,
+    criteria: plan.criteria?.map(item => ({ ...item })),
   };
+}
+
+export function checkStageDependencies(
+  space: Workspace,
+  plan: ExecutionPlan,
+  stage: PlanStage,
+): { ok: boolean; missing: Array<{ path: string; producerStageId?: string; reason: string }> } {
+  const missing: Array<{ path: string; producerStageId?: string; reason: string }> = [];
+  const checked = new Set<string>();
+  const stageMap = new Map(plan.stages.map(item => [item.id, item]));
+  const prerequisites = stage.dependsOn.length
+    ? stage.dependsOn.map(id => stageMap.get(id)).filter((item): item is PlanStage => Boolean(item))
+    : plan.stages.filter(item => item.index < stage.index && item.status === 'completed');
+
+  for (const dep of prerequisites) {
+    if (dep.status !== 'completed' && dep.status !== 'skipped') {
+      missing.push({
+        path: '',
+        producerStageId: dep.id,
+        reason: 'Попередній етап «' + dep.title + '» ще не завершено.',
+      });
+      continue;
+    }
+    const expectedPaths = new Set([
+      ...dep.modifiedFiles,
+      ...extractStageRequiredFiles([dep.title, dep.objective, ...dep.acceptanceCriteria].join('\n')),
+    ]);
+    for (const rel of expectedPaths) {
+      const norm = rel.replace(/\\/gu, '/').replace(/^\.\//u, '');
+      if (!norm || checked.has(norm)) continue;
+      checked.add(norm);
+      try {
+        const fullPath = projectPathFor(space, norm, 'read', true);
+        if (!existsSync(fullPath)) {
+          missing.push({
+            path: norm,
+            producerStageId: dep.id,
+            reason: 'Відсутній обов’язковий результат попереднього етапу «' + dep.title + '»: ' + norm,
+          });
+        }
+      } catch {
+        missing.push({
+          path: norm,
+          producerStageId: dep.id,
+          reason: 'Недоступний результат попереднього етапу «' + dep.title + '»: ' + norm,
+        });
+      }
+    }
+  }
+  return { ok: missing.length === 0, missing };
+}
+
+export function findProducerStageForMissingFile(
+  plan: ExecutionPlan,
+  currentStageId: string,
+  missingPath: string,
+): PlanStage | undefined {
+  const norm = missingPath.replace(/\\/gu, '/').replace(/^\.\//u, '').toLowerCase();
+  const current = plan.stages.find(item => item.id === currentStageId);
+  const currentIndex = current?.index ?? plan.stages.length;
+  return plan.stages.find(item => {
+    if (item.id === currentStageId || item.index >= currentIndex) return false;
+    const files = new Set([
+      ...item.modifiedFiles.map(p => p.replace(/\\/gu, '/').replace(/^\.\//u, '').toLowerCase()),
+      ...extractStageRequiredFiles([item.title, item.objective, ...item.acceptanceCriteria].join('\n')).map(p => p.toLowerCase()),
+    ]);
+    return files.has(norm);
+  });
+}
+
+export function reopenOrInsertRepairStage(
+  plan: ExecutionPlan,
+  currentStage: PlanStage,
+  targetStage: PlanStage | undefined,
+  missingPath: string,
+  reason: string,
+): { action: 'reopened' | 'inserted_repair' | 'blocked'; stageId?: string; message: string } {
+  if (plan.criteria?.length && missingPath) {
+    const norm = missingPath.toLowerCase();
+    for (const criterion of plan.criteria) {
+      if (criterion.evidenceType === 'file' && criterion.target?.toLowerCase() === norm) {
+        criterion.status = 'failed';
+        criterion.failureReason = reason;
+        criterion.evidenceRef = undefined;
+      }
+    }
+  }
+  if (currentStage.status === 'running' || currentStage.status === 'verifying') {
+    currentStage.status = 'pending';
+    currentStage.attempts = Math.max(0, currentStage.attempts - 1);
+  }
+  if (targetStage && targetStage.attempts < targetStage.maxAttempts) {
+    targetStage.status = 'pending';
+    targetStage.verified = false;
+    targetStage.errors.push(reason);
+    plan.metrics.retries++;
+    plan.currentStageId = targetStage.id;
+    plan.decisions.push('Повторно відкрито етап «' + targetStage.title + '»: ' + reason);
+    return { action: 'reopened', stageId: targetStage.id, message: reason };
+  }
+  const alreadyRepaired = plan.stages.some(
+    s => s.id.startsWith('stage_dep_repair_') && s.errors.some(err => err.includes(missingPath || reason)),
+  );
+  if (!alreadyRepaired && plan.stages.length < 12) {
+    const repairId = 'stage_dep_repair_' + (plan.stages.length + 1);
+    const insertAt = Math.max(0, plan.stages.findIndex(s => s.id === currentStage.id));
+    const repairStage: PlanStage = {
+      id: repairId,
+      index: insertAt,
+      title: missingPath ? 'Створення відсутнього результату: ' + missingPath : 'Відновлення передумови етапу',
+      objective: missingPath
+        ? 'Створити або відновити відсутній обов’язковий файл ' + missingPath + ' відповідно до початкового запиту користувача.'
+        : reason,
+      dependsOn: targetStage ? [...targetStage.dependsOn] : [],
+      acceptanceCriteria: [missingPath ? 'Файл ' + missingPath + ' створено та перевірено на диску.' : reason],
+      status: 'pending',
+      attempts: 0,
+      maxAttempts: 1 + plan.budgets.maxStageRetries,
+      verified: false,
+      modifiedFiles: [],
+      errors: [reason],
+      decisions: [],
+    };
+    if (!currentStage.dependsOn.includes(repairId)) {
+      currentStage.dependsOn.push(repairId);
+    }
+    plan.stages.splice(insertAt, 0, repairStage);
+    plan.stages.forEach((item, idx) => {
+      item.index = idx;
+    });
+    plan.currentStageId = repairId;
+    plan.decisions.push('Додано контрольований ремонтний етап перед «' + currentStage.title + '»: ' + reason);
+    return { action: 'inserted_repair', stageId: repairId, message: reason };
+  }
+  return { action: 'blocked', message: reason };
 }
 
 export function inspectRecoveryState(
@@ -476,11 +682,14 @@ export function autoSplitStageAtMaxContext(
   const midCriteria = Math.max(1, Math.ceil(original.acceptanceCriteria.length / 2));
   const firstCriteria = original.acceptanceCriteria.slice(0, midCriteria);
   const secondCriteria = original.acceptanceCriteria.slice(midCriteria);
+  const splitObjective = (criteria: string[]) => !criteria.length
+    ? original.objective
+    : (stageExpectsFileMutation(original.objective) ? 'Відредагуй або створи файли для критеріїв цієї частини. ' : '') + criteria.join(' ');
   const partOne: PlanStage = {
     id: partOneId,
     index: original.index,
     title: `${original.title} (частина 1)`,
-    objective: `Перша половина етапу після авторозбиття через тиск контексту: ${original.objective}`,
+    objective: splitObjective(firstCriteria),
     dependsOn: [...original.dependsOn],
     acceptanceCriteria: firstCriteria.length ? firstCriteria : original.acceptanceCriteria,
     verificationHint: original.verificationHint,
@@ -499,7 +708,7 @@ export function autoSplitStageAtMaxContext(
     id: partTwoId,
     index: original.index + 1,
     title: `${original.title} (частина 2)`,
-    objective: `Завершення етапу після контрольної точки: ${original.objective}`,
+    objective: splitObjective(secondCriteria),
     dependsOn: [partOneId],
     acceptanceCriteria: secondCriteria.length ? secondCriteria : original.acceptanceCriteria,
     verificationHint: original.verificationHint,

@@ -1,13 +1,29 @@
 import { randomUUID } from 'node:crypto';
-import type { Memory, MemoryKind } from '../contracts';
+import type { Memory, MemoryKind, MemorySource } from '../contracts';
+import { memorySources, usableMemory, writesMemory } from './chat-privacy';
 import type { Store } from './database';
 import { embeddingAvailable, embeddings } from './ollama';
 
-export function addMemory(store: Store, kind: MemoryKind, text: string, source: string, workspace = '', link = '') {
-  const existing = store.list('memory').find(item => item.kind === kind && item.workspace === workspace && item.text.trim().toLowerCase() === text.trim().toLowerCase());
-  if (existing) return existing;
+export function addMemory(store: Store, kind: MemoryKind, text: string, source: string, workspace = '', link = '', origin?: Omit<MemorySource, 'profileId' | 'createdAt'>) {
   const now = Date.now();
-  const memory: Memory = {id:randomUUID(),kind,text,source,workspace,link,created:now,used:now,importance:source === 'Користувач' ? 0.8 : 0.5,confidence:source === 'Користувач' ? 1 : 0.35,tags:'',related:'[]',changes:JSON.stringify([{at:now,source}])};
+  const lineage: MemorySource = { profileId: store.profile, createdAt: now, workspaceId: workspace || undefined, sourceChatId: link || undefined, ...origin };
+  for (const chatId of new Set([lineage.sourceChatId, ...(lineage.sourceChatIds ?? [])])) {
+    if (chatId && !writesMemory(store.item('chats', chatId))) throw new Error('Запис пам’яті з цього джерела вимкнено.');
+  }
+  if (lineage.sourceMemoryIds?.some(id => {
+    const parent = store.find('memory', id);
+    return !parent || !usableMemory(parent);
+  })) throw new Error('Джерело пам’яті більше недоступне.');
+  const existing = store.list('memory').find(item => usableMemory(item) && item.kind === kind && item.workspace === workspace && item.text.trim() === text.trim());
+  if (existing) {
+    const sources = memorySources(store, existing);
+    const signature = ({ createdAt: _, ...value }: MemorySource) => JSON.stringify(value);
+    if (sources.some(previous => signature(previous) === signature(lineage))) return existing;
+    const updated = { ...existing, sources: [...sources, lineage], updatedAt: now, provenance: 'known' as const };
+    store.addMemory(updated);
+    return updated;
+  }
+  const memory: Memory = {id:randomUUID(),kind,text,source,workspace,link,created:now,used:now,importance:source === 'Користувач' ? 0.8 : 0.5,confidence:source === 'Користувач' ? 1 : 0.35,tags:'',related:'[]',changes:JSON.stringify([{at:now,source}]),sources:[lineage],provenance:'known'};
   store.addMemory(memory);
   return memory;
 }
@@ -18,8 +34,15 @@ function cosine(a: number[], b: number[]) {
   return dot / (Math.hypot(...a)*Math.hypot(...b) || 1);
 }
 
-export async function retrieve(store: Store, query: string, workspace: string | null, signal: AbortSignal) {
-  const allowed = store.list('memory').filter(item => workspace === null || !item.workspace || item.workspace === workspace);
+export async function retrieve(store: Store, query: string, workspace: string | null, signal: AbortSignal, manual = false) {
+  const profile = store.profile;
+  const all = store.list('memory');
+  const allowed = all.filter(item => usableMemory(item) && (manual || memorySources(store, item).length) && (workspace === null || !item.workspace || item.workspace === workspace));
+  const current = (item: Memory) => {
+    if (signal.aborted || store.profile !== profile) return;
+    const latest = store.find('memory', item.id);
+    if (latest && usableMemory(latest) && latest.text === item.text && latest.updatedAt === item.updatedAt) return latest;
+  };
   if (!allowed.length) return [];
   if (!query.trim()) return [];
   const lexical = store.lexical(query);
@@ -31,6 +54,7 @@ export async function retrieve(store: Store, query: string, workspace: string | 
       const pending = allowed.filter(item => !vectors.has(item.id)).slice(0,12);
       const [needle,...batch] = await embeddings(model,[query,...pending.map(item => item.text.slice(0,1800))],signal);
       for (const [index,vector] of batch.entries()) {
+        if (!current(pending[index])) continue;
         vectors.set(pending[index].id,vector);
         store.vector(pending[index].id,model,vector);
       }
@@ -44,13 +68,17 @@ export async function retrieve(store: Store, query: string, workspace: string | 
     if (signal.aborted) throw error;
     store.log('embedding.error',String(error));
   }
-  const result = allowed.filter(item => rank.has(item.id)).sort((a,b) => (rank.get(b.id) ?? 0)-(rank.get(a.id) ?? 0)).slice(0,6);
+  const result = allowed.flatMap(item => {
+    const latest = current(item);
+    return latest && rank.has(item.id) ? [latest] : [];
+  }).sort((a,b) => (rank.get(b.id) ?? 0)-(rank.get(a.id) ?? 0)).slice(0,6);
   for (const item of result) store.put('memory',{...item,used:Date.now()});
   return result;
 }
 
 export async function autonomousMemories(store: Store, query: string, signal: AbortSignal): Promise<Memory[]> {
-  const all = store.list('memory');
+  const profile = store.profile;
+  const all = store.list('memory').filter(item => usableMemory(item) && memorySources(store, item).length);
   if (!all.length) return [];
   const matched = query.trim() ? await retrieve(store, query, null, signal) : [];
   if (matched.length >= 8) return matched.slice(0, 8);
@@ -59,8 +87,9 @@ export async function autonomousMemories(store: Store, query: string, signal: Ab
     const kindBoost = item.kind === 'Перспективна' || item.kind === 'Уподобання користувача' || item.kind === 'Проєктна' ? 0.35 : item.kind === 'Семантична' || item.kind === 'Рефлексивна' ? 0.2 : 0;
     return item.importance + kindBoost + Math.min(0.25, item.confidence * 0.25);
   };
-  const extra = all
-    .filter(item => !seen.has(item.id))
+  if (signal.aborted || store.profile !== profile) return [];
+  const extra = store.list('memory')
+    .filter(item => usableMemory(item) && memorySources(store, item).length && !seen.has(item.id))
     .sort((a, b) => priority(b) - priority(a) || b.created - a.created)
     .slice(0, 8 - matched.length);
   for (const item of extra) store.put('memory', { ...item, used: Date.now() });

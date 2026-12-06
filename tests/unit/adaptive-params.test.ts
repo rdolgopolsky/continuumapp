@@ -401,3 +401,7 @@ describe('Adaptive Model Parameter Management Unit Tests', () => {
     expect(plan.stages[3].dependsOn).toEqual([split.secondStageId]);
   });
 });
+
+it('зберігає профіль програмування, коли критерій створення коду включає запуск тестів', () => {
+  expect(classifyTaskProfile('Створити модуль JavaScript і запустити npm test.', { isStage: true, isCodingWorkspace: true })).toBe('simple_code');
+});

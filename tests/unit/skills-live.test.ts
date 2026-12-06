@@ -1,3 +1,4 @@
+import { recordAgentEvidence, recordTestEvidence } from '../test-evidence';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -117,6 +118,7 @@ function evaluateComponent(jsPath: string | null, html: string, scss: string, js
 }
 
 describeLive('Live Agent Skills Engine + Controlled A/B Benchmark (qwen3.5:9b)', () => {
+  const testModel = process.env.CONTINUUM_MODEL?.trim() || 'qwen3.5:9b';
   it('виконує повний цикл навичок на qwen3.5:9b: імпорт Codex, блокування небезпечного скрипту, Playwright CSS діагностика, мульти-етапний план і перезапуск', async () => {
     const dataDir = tempDir('skills-live-data-');
     const projectDir = tempDir('skills-live-proj-');
@@ -171,7 +173,7 @@ describeLive('Live Agent Skills Engine + Controlled A/B Benchmark (qwen3.5:9b)',
       await core.invoke('workspace', { id: wsId, mode: 'full', background: false, permissions: fullWorkspacePermissions(true) });
       await core.invoke('settings', {
         ...core.settings(),
-        model: 'qwen3.5:9b',
+        model: testModel,
         context: 8192,
         tokens: 1536,
         maxTaskTokens: 131072,
@@ -225,7 +227,7 @@ describeLive('Live Agent Skills Engine + Controlled A/B Benchmark (qwen3.5:9b)',
 
       await core.invoke('settings', {
         ...core.settings(),
-        model: 'qwen3.5:9b',
+        model: testModel,
         context: 4096,
         tokens: 1024,
         maxTaskTokens: 262144,
@@ -294,7 +296,7 @@ describeLive('Live Agent Skills Engine + Controlled A/B Benchmark (qwen3.5:9b)',
         await core.invoke('workspace', { id: wsId, mode: 'full', background: false, permissions: fullWorkspacePermissions(true) });
         await core.invoke('settings', {
           ...core.settings(),
-          model: 'qwen3.5:9b',
+          model: testModel,
           context: 8192,
           tokens: 1536,
           maxTaskTokens: 131072,
@@ -308,6 +310,7 @@ describeLive('Live Agent Skills Engine + Controlled A/B Benchmark (qwen3.5:9b)',
         const durationMs = Date.now() - startedAt;
 
         const runs = await core.invoke('runs', chat.id) as AgentRun[];
+        recordAgentEvidence(withSkills ? 'Skills Treatment' : 'Skills Baseline', runs);
         const lastRun = runs.at(-1)!;
         const htmlPath = findFileRecursive(wsDir, 'card.html');
         const scssPath = findFileRecursive(wsDir, 'card.scss');
@@ -332,8 +335,9 @@ describeLive('Live Agent Skills Engine + Controlled A/B Benchmark (qwen3.5:9b)',
     const treatment = await runVariant(true);
     console.log('[A/B BENCHMARK RESULT]', JSON.stringify({ baseline, treatment }));
 
+    recordTestEvidence({ label: 'Результат A/B', baseline, treatment });
     expect(treatment.activatedSlugs.length).toBeGreaterThan(0);
-    expect(treatment.eval.filesCreated).toBe(3);
+    expect(treatment.eval.filesCreated, 'Treatment створює HTML, SCSS і JS').toBe(3);
     expect(treatment.eval.hasBemElements).toBe(true);
     expect(treatment.eval.jsSyntaxValid).toBe(true);
     expect(treatment.eval.score).toBeGreaterThanOrEqual(5);

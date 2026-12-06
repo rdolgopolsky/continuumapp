@@ -8,6 +8,17 @@ async function post<T>(method:string,input?:unknown):Promise<T> {
   return parsed as T;
 }
 
+async function download(method: string, input: unknown) {
+  const { filename, content } = await post<{ filename: string; content: string }>(method, input);
+  const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
+}
+
 async function copyWebText(text: string): Promise<void> {
   try {
     if (navigator.clipboard?.writeText) {
@@ -59,11 +70,18 @@ export async function connectWeb():Promise<Continuum> {
     copyText:text => copyWebText(text),
     settings:value => post('settings',value),
     newChat:workspace => post('new-chat',workspace),
+    newTemporaryChat: workspace => post('new-temporary-chat', workspace),
+    updateChat: input => post('update-chat', input),
+    previewChatDeletion: chat => post('preview-chat-deletion', chat),
+    deleteChat: input => post('delete-chat', input),
+    convertChat: input => post('convert-chat', input),
+    exportChat: input => download('export-chat', input),
     chatWorkspace:input => post('chat-workspace',input),
     messages:id => post('messages',id),
     runs:id => post('runs',id),
     plans:id => post('plans',id),
     pausePlan:id => post('pause-plan',id),
+    updatePlanBudget: (planId,maxTaskTokens) => post('update-plan-budget',{planId,maxTaskTokens}),
     resumePlan:id => post('resume-plan',id),
     cancelPlan:id => post('cancel-plan',id),
     send:input => post('send',input),
@@ -86,6 +104,7 @@ export async function connectWeb():Promise<Continuum> {
     restore:input => post('restore',input),
     memory:query => post('memory',query),
     addMemory:input => post('add-memory',input),
+    resolveMemory: input => post('resolve-memory', input),
     deleteMemory:id => post('delete-memory',id),
     addTask:title => post('add-task',title),
     taskStatus:input => post('task-status',input),
@@ -94,16 +113,7 @@ export async function connectWeb():Promise<Continuum> {
     metrics:() => post('metrics'),
     processes:() => post('processes'),
     stopProcess:id => post('stop-process',id),
-    async export(input) {
-      const data = await post<{filename:string;content:string}>('export',input);
-      const url = URL.createObjectURL(new Blob([data.content],{type:'application/octet-stream'}));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = data.filename;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url),1000);
-      return true;
-    },
+    export: input => download('export', input),
     terminal:() => Promise.reject(new Error('Підтвердження термінальних команд доступне у десктопному застосунку.')),
     browser:input => post('browser',input),
     skills:() => post('skills'),

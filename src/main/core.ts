@@ -1,12 +1,15 @@
+import { chatMemoryPolicies, chatRetentions, planTokenLimitSchema } from '../contracts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, lstatSync } from 'node:fs';
 import { join, extname, isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { memoryKinds, modes, settingsSchema, skillActivationModes, skillOrigins, skillScopes, skillTrustLevels, taskGrantSchema, workspacePermissionsSchema } from '../contracts';
-import type { ActivityEvent, CycleReport, PlanEvent, State, StreamEvent, WorkspacePermissions } from '../contracts';
+import type { ChatDelete, ActivityEvent, CycleReport, PlanEvent, State, StreamEvent, WorkspacePermissions } from '../contracts';
 import { BrowserSessionManager, safeUrl } from './browser';
 import { browserState } from './browser-state';
+import { ChatLifecycle } from './chat-lifecycle';
+import { usableMemory, writesMemory } from './chat-privacy';
 import { Store } from './database';
 import { addMemory, retrieve } from './memory';
 import { metrics } from './resources';
@@ -79,11 +82,19 @@ export function createCore(host:Host) {
     throw error;
   }
   const browser = new BrowserSessionManager(undefined,browserState(store));
+  const lifecycle = new ChatLifecycle(store);
+  const maintenance = new Map<string, Promise<void>>();
+  let sweepTimer: ReturnType<typeof setInterval> | undefined;
+  let switchingProfile = false;
+  function operationalChat(chat: string) {
+    if (maintenance.has(chat)) throw new Error('Триває операція з чатом.');
+    return store.assertChatOpen(chat);
+  }
   function manualBrowserScope(chat:string) {
     const profile = store.profile;
     return {key:profile + ':' + chat,authorize() {
       if (store.profile !== profile) throw new Error('Активний профіль змінився.');
-      store.item('chats',chat);
+      operationalChat(chat);
     }};
   }
   const skillsEngine = new SkillEngine(directory,store);
@@ -108,6 +119,11 @@ export function createCore(host:Host) {
     browser,
   );
 
+  function profileProcesses() {
+    const workspaces = new Set(store.list('workspaces').map(space => space.id));
+    return processManager.list().filter(process => workspaces.has(process.workspaceId));
+  }
+
   function state(): State {
     const log = store.journal();
     const byKind = (kind:string) => log.filter(item => item.kind === kind);
@@ -121,7 +137,7 @@ export function createCore(host:Host) {
       ...(JSON.parse(item.body) as Omit<CycleReport,'id'|'created'>),
     }));
     return {
-      settings:{...settings,autoStart:host.getAutoStart?.() ?? settings.autoStart}, chats:store.list('chats'), workspaces:store.list('workspaces'), tasks:store.list('tasks'), processes:processManager.list(), skills:skillsEngine.list(), skillProposals:store.list('skillProposals'), audit:log.slice(0,150), autonomyLog,
+      settings:{...settings,autoStart:host.getAutoStart?.() ?? settings.autoStart}, chats:store.list('chats'), workspaces:store.list('workspaces'), tasks:store.list('tasks'), processes:profileProcesses(), skills:skillsEngine.list(), skillProposals:store.list('skillProposals'), audit:log.slice(0,150), autonomyLog,
       identity:byKind('identity.reflection').slice(0,100), profile:store.profile, profiles:store.list('profiles'), next:runtime.next, busy:runtime.busy,
       analytics:{cycles:byKind('cycle.start').length,messages:byKind('cycle.message').length,proposals:byKind('cycle.proposal').length,errors:byKind('generation.error').length+byKind('cycle.error').length,memories:store.list('memory').length,tokens,tokensPerSecond:time ? tokens/(time/1e9) : null,started:store.item('profiles',store.profile).created},
     };
@@ -155,6 +171,43 @@ export function createCore(host:Host) {
     await browser.close().catch(() => undefined);
   }
 
+  function maintain(chat: string, work: () => Promise<void>) {
+    if (closed || switchingProfile || maintenance.size) throw new Error('Дочекайтеся завершення попередньої операції з чатом.');
+    const job = Promise.resolve().then(work).finally(() => maintenance.delete(chat));
+    maintenance.set(chat, job);
+    return job;
+  }
+
+  async function clean(input: Parameters<ChatLifecycle['finish']>[0]) {
+    const key = store.profile + ':' + input.chat;
+    await runtime.cleanChat(input.chat, async () => {
+      await processManager.releaseChat(key);
+      await browser.closeChat(key);
+      lifecycle.finish(input);
+      changed();
+    });
+  }
+
+  function sweep() {
+    if (closed || switchingProfile || maintenance.size) return;
+    const scheduled = lifecycle.pending();
+    for (const chat of store.list('chats')) {
+      if (maintenance.has(chat.id) || runtime.activeChat(chat.id) || !lifecycle.due(chat)) continue;
+      scheduled.push({ chat: chat.id, mode: 'forget' });
+    }
+    for (const input of scheduled) {
+      if (maintenance.size) break;
+      void maintain(input.chat, async () => {
+        if (!store.item('chats', input.chat).deleting) {
+          if (runtime.activeChat(input.chat) || !lifecycle.due(store.item('chats', input.chat))) return;
+          lifecycle.begin(input);
+          changed();
+        }
+        await clean(input);
+      }).catch(error => { if (!closed) store.log('chat.cleanup.pending', { chat: input.chat, error: String(error) }); });
+    }
+  }
+
   bind('state',noArg,state);
   bind('metrics',noArg,metrics);
   bind('settings',settingsSchema,value => {
@@ -176,8 +229,58 @@ export function createCore(host:Host) {
     changed();
     return chat;
   });
+  bind('new-temporary-chat',id.or(z.literal('')).optional(),workspace => {
+    if (workspace) store.item('workspaces', workspace);
+    const chat = runtime.chat(workspace, undefined, false, true);
+    changed();
+    return chat;
+  });
+  bind('update-chat',z.strictObject({chat:id,title:z.string().trim().min(1).max(120).optional(),pinned:z.boolean().optional(),archived:z.boolean().optional(),memoryPolicy:z.enum(chatMemoryPolicies).optional(),retention:z.enum(chatRetentions).optional()}),input => {
+    if (maintenance.has(input.chat)) throw new Error('Триває операція з чатом.');
+    if (runtime.activeChat(input.chat) && (input.archived || input.memoryPolicy)) throw new Error('Спочатку призупиніть або завершіть поточне виконання.');
+    lifecycle.update(input);
+    if (input.archived !== undefined || input.memoryPolicy) runtime.cancelBackground();
+    changed();
+    return state();
+  });
+  bind('preview-chat-deletion',id,chat => ({ ...lifecycle.preview(chat), active: runtime.activeChat(chat) }));
+  bind('delete-chat',z.strictObject({chat:id,mode:z.enum(['keep','forget','select']),keepIds:z.array(id).max(10000).optional(),cancelActive:z.boolean().optional(),consolidate:z.boolean().optional(),preview:z.string().length(64).optional()}),async input => {
+    await maintain(input.chat, async () => {
+      const chat = store.item('chats', input.chat);
+      if (input.keepIds && input.mode !== 'select') throw new Error('Перелік спогадів доступний у режимі вибіркового збереження.');
+      const intent: Parameters<ChatLifecycle['finish']>[0] = { ...input } satisfies ChatDelete;
+      if (input.consolidate) {
+        if (input.mode !== 'keep' || !writesMemory(chat) || runtime.activeChat(input.chat)) throw new Error('Для консолідації завершіть виконання й дозвольте запис пам’яті.');
+        const newest = runtime.messages(chat.id).at(-1)?.id;
+        intent.facts = await lifecycle.consolidate(chat, foreground.signal);
+        if (runtime.messages(chat.id).at(-1)?.id !== newest) throw new Error('Історія змінилася. Підтвердьте операцію повторно.');
+      }
+      if ((runtime.activeChat(chat.id) || lifecycle.preview(chat.id).unfinished) && !input.cancelActive) throw new Error('Підтвердьте скасування незавершеної роботи.');
+      lifecycle.begin(intent);
+      changed();
+      await clean(intent);
+    });
+    return state();
+  });
+  bind('convert-chat',z.strictObject({chat:id,mode:z.enum(['history','future','consolidate'])}),async input => {
+    await maintain(input.chat, async () => {
+      const chat = store.item('chats', input.chat);
+      if (!chat.temporary || chat.deleting) throw new Error('Перетворення доступне для тимчасового чату.');
+      if (runtime.activeChat(chat.id)) throw new Error('Спочатку призупиніть або завершіть поточне виконання.');
+      const newest = runtime.messages(chat.id).at(-1)?.id;
+      const facts = input.mode === 'consolidate' ? await lifecycle.consolidate(chat, foreground.signal) : [];
+      if (runtime.activeChat(chat.id) || runtime.messages(chat.id).at(-1)?.id !== newest) throw new Error('Історія змінилася. Підтвердьте операцію повторно.');
+      lifecycle.convert(store.item('chats', chat.id), input.mode, facts);
+      changed();
+    });
+    return state();
+  });
+  bind('export-chat',z.strictObject({chat:id,format:z.enum(['md','json'])}),input => {
+    const { filename, content } = lifecycle.export(input.chat, input.format);
+    return host.exportFile(filename, content);
+  });
   bind('chat-workspace',z.object({chat:id,workspace:id.or(z.literal(''))}),input => {
-    const chat = store.item('chats',input.chat);
+    const chat = operationalChat(input.chat);
     if (input.workspace) store.item('workspaces',input.workspace);
     store.put('chats',{...chat,workspace:input.workspace});
     changed();
@@ -185,6 +288,7 @@ export function createCore(host:Host) {
   });
   bind('messages',id,chat => {
     const item = store.item('chats',chat);
+    if (item.deleting) throw new Error('Триває очищення чату.');
     if (item.unread) {
       store.put('chats',{...item,unread:0});
       changed();
@@ -194,12 +298,20 @@ export function createCore(host:Host) {
   bind('runs',id,chat => runtime.runs(chat));
   bind('plans',id,chat => runtime.plans(chat));
   bind('pause-plan',id,planId => runtime.pausePlan(planId));
-  bind('resume-plan',id,planId => runtime.resumePlan(planId));
+  bind('resume-plan',id,planId => {
+    operationalChat(store.item('plans', planId).chatId);
+    return runtime.resumePlan(planId);
+  });
+  bind('update-plan-budget', z.object({ planId: id, maxTaskTokens: planTokenLimitSchema }), input => runtime.updatePlanBudget(input.planId, input.maxTaskTokens));
   bind('cancel-plan',id,planId => runtime.cancelPlan(planId));
-  bind('processes',noArg,() => processManager.list());
-  bind('stop-process',id,processId => processManager.stop(processId));
+  bind('processes',noArg,profileProcesses);
+  bind('stop-process',id,processId => {
+    if (!profileProcesses().some(process => process.id === processId)) throw new Error('Процес недоступний у цьому профілі.');
+    processManager.stop(processId);
+  });
   bind('send',z.object({chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),images:z.array(z.string().min(16).max(9_000_000)).max(6).optional(),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional(),forcePlan:z.boolean().optional()}),async input => {
-    store.item('chats',input.chat);
+    operationalChat(input.chat);
+    const profile = store.profile;
     if (input.attachments.length + (input.images?.length ?? 0) > 6) throw new Error('Максимум 6 вкладень на повідомлення.');
     let text = input.text;
     const images: string[] = [];
@@ -221,6 +333,8 @@ export function createCore(host:Host) {
     if (page && !page.url) throw new Error('Відкрийте сторінку в браузері цього чату.');
     if (page?.screenshot) images.push(page.screenshot);
     if (!text.trim() && !images.length && !page) throw new Error('Додайте повідомлення або вкладення.');
+    if (profile !== store.profile) throw new Error('Активний профіль змінився.');
+    operationalChat(input.chat);
     return runtime.send(input.chat,text || 'Проаналізуй вкладення.',images,{
       page:page ? JSON.stringify({
         url:page.url,
@@ -239,7 +353,10 @@ export function createCore(host:Host) {
       forcePlan:input.forcePlan,
     });
   });
-  bind('retry',id,chat => runtime.send(chat,'',[],{retry:true}));
+  bind('retry',id,chat => {
+    operationalChat(chat);
+    return runtime.send(chat,'',[],{retry:true});
+  });
   bind('stop',noArg,() => runtime.cancel());
   bind('emergency',noArg,emergency);
   bind('pick',z.enum(['folder','files']),async kind => {
@@ -301,19 +418,31 @@ export function createCore(host:Host) {
     changed();
   });
   bind('memory',z.string().max(500),async query => {
-    const all = store.list('memory');
+    const all = store.memoryRecords();
     if (!query.trim()) return all;
-    return runtime.busy ? all.filter(item => store.lexical(query).includes(item.id)) : retrieve(store,query,null,foreground.signal);
+    return runtime.busy ? all.filter(item => usableMemory(item) && store.lexical(query).includes(item.id)) : retrieve(store,query,null,foreground.signal,true);
   });
   bind('add-memory',z.object({kind:z.enum(memoryKinds),text:z.string().trim().min(1).max(6000),workspace:id.or(z.literal(''))}),input => {
+    if (maintenance.size) throw new Error('Триває операція з чатом.');
     if (input.workspace) store.item('workspaces',input.workspace);
     addMemory(store,input.kind,input.text,'Користувач',input.workspace);
     runtime.notifyActivity('новий запис пам’яті');
     changed();
   });
   bind('delete-memory',id,memory => {
+    if (maintenance.size) throw new Error('Триває операція з чатом.');
+    store.item('memory', memory);
+    runtime.cancelBackground();
     store.deleteMemory(memory);
     runtime.notifyActivity('оновлення пам’яті');
+    changed();
+  });
+  bind('resolve-memory',z.strictObject({id,text:z.string().trim().min(1).max(6000)}),input => {
+    if (maintenance.size) throw new Error('Триває операція з чатом.');
+    const memory = store.item('memory', input.id);
+    if (memory.status !== 'review' && store.memoryRecords().find(item => item.id === input.id)?.provenance !== 'legacy') throw new Error('Запис не очікує перегляду.');
+    const now = Date.now();
+    store.addMemory({ ...memory, text: input.text, source: 'Користувач', sources: [{ profileId: store.profile, createdAt: now, workspaceId: memory.workspace || undefined }], provenance: 'known', status: 'active', link: '', tags: '', related: '[]', changes: '[]', updatedAt: now });
     changed();
   });
   bind('add-task',z.string().trim().min(1).max(2500),title => {
@@ -349,17 +478,25 @@ export function createCore(host:Host) {
     changed();
   });
   bind('profile',z.object({id:id.optional(),name:z.string().trim().min(1).max(60).optional()}),async input => {
-    stop();
-    await runtime.idle();
-    await browser.close();
-    const profile = input.name ? store.put('profiles',{id:randomUUID(),name:input.name,created:Date.now()}) : store.item('profiles',input.id ?? store.profile);
-    store.profile = profile.id;
-    skillsEngine.ensureBuiltinSeeded();
-    selectedAttachments.clear();
-    store.set('activeProfile',profile.id);
-    store.log('profile.open',{name:profile.name});
-    runtime.schedule();
-    return state();
+    if (switchingProfile || maintenance.size) throw new Error('Дочекайтеся завершення операцій з чатами.');
+    switchingProfile = true;
+    try {
+      stop();
+      await runtime.idle();
+      await browser.close();
+      const profile = input.name ? store.put('profiles',{id:randomUUID(),name:input.name,created:Date.now()}) : store.item('profiles',input.id ?? store.profile);
+      store.profile = profile.id;
+      skillsEngine.ensureBuiltinSeeded();
+      selectedAttachments.clear();
+      store.set('activeProfile',profile.id);
+      store.log('profile.open',{name:profile.name});
+      runtime.reconcileInterruptedPlans();
+      runtime.schedule();
+      return state();
+    } finally {
+      switchingProfile = false;
+      sweep();
+    }
   });
   bind('export',z.object({type:z.enum(['memory','experiment']),format:z.enum(['json','csv'])}),async input => {
     const rows: object[] = input.type === 'memory' ? store.list('memory') : store.journal();
@@ -392,10 +529,12 @@ export function createCore(host:Host) {
   });
   bind('browser',z.object({chat:id,action:z.enum(['go','new-tab','close','back','forward','reload','click','click-point','type','scroll','viewport','switch','close-tab','report','screenshot','tabs','inspect','allow-origin','revoke-origin','artifact','task-preview']),value:z.string().max(3000).optional(),second:z.string().max(3000).optional()}),async input => {
     const chat = store.item('chats',input.chat);
+    if (chat.deleting) throw new Error('Триває очищення чату.');
     if (input.action === 'artifact') {
       const ref = {attachmentId:id.parse(input.value),artifactId:z.string().regex(/^[a-f0-9]{64}$/u).parse(input.second)};
       return {url:'',title:'',text:'',dom:'',accessibility:'',console:[],network:[],tabs:[],screenshot:store.attachedImages(chat.id,[ref])[0]};
     }
+    operationalChat(input.chat);
     const scope = manualBrowserScope(input.chat);
     if (input.action === 'task-preview') {
       const run = store.item('runs',id.parse(input.value));
@@ -515,7 +654,7 @@ export function createCore(host:Host) {
     return host.exportFile(exported.filename,base64);
   });
   bind('chat-skills',z.object({chatId:id,skillIds:z.array(id).max(30)}),input => {
-    const chat = store.item('chats',input.chatId);
+    const chat = operationalChat(input.chatId);
     const unique = [...new Set(input.skillIds)].filter(sid => {
       try { store.item('skills',sid); return true; } catch { return false; }
     });
@@ -556,14 +695,17 @@ export function createCore(host:Host) {
     start() {
       store.log('app.start',{platform:process.platform,host:host.directPaths ? 'web' : 'desktop'});
       runtime.reconcileInterruptedPlans();
+      sweep();
+      sweepTimer = setInterval(sweep, 5000).unref();
       runtime.schedule();
     },
     emergency,
     async close() {
       closed = true;
+      clearInterval(sweepTimer);
       stop();
       runtime.shutdown();
-      await Promise.allSettled([browser.close(),runtime.idle()]);
+      await Promise.allSettled([...maintenance.values(), browser.close(),runtime.idle()]);
       store.db.close();
       lock.close();
     },

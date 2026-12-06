@@ -1,3 +1,4 @@
+import { taskBudgetLimits } from '../contracts';
 import { useEffect, useState } from 'react';
 import { Plus, Search, X } from 'lucide-react';
 import { memoryKinds } from '../contracts';
@@ -81,12 +82,20 @@ export function MemoryPage({run,workspace,profile}:{run:Run;workspace:string;pro
   const [query,setQuery] = useState('');
   const [kind,setKind] = useState<MemoryKind>(memoryKinds[0]);
   const [draft,setDraft] = useState('');
+  const [review, setReview] = useState<{ id: string; text: string }>();
   const load = async () => setItems(await api.memory(query));
   useEffect(() => {void run(load);},[profile]);
   return <>
     <form className="toolbar" onSubmit={event => {event.preventDefault();void run(load);}}><input aria-label="Пошук пам’яті" placeholder="Пошук" value={query} onChange={event => setQuery(event.target.value)}/><button className="button"><Search size={16}/>Знайти</button><Exports type="memory" run={run}/></form>
     <form className="card" onSubmit={event => {event.preventDefault();void run(async () => {await api.addMemory({kind,text:draft,workspace});setDraft('');await load();});}}><select aria-label="Тип пам’яті" value={kind} onChange={event => setKind(event.target.value as MemoryKind)}>{memoryKinds.map(item => <option key={item}>{item}</option>)}</select><textarea aria-label="Запис пам’яті" placeholder="Що зберегти" value={draft} onChange={event => setDraft(event.target.value)}/><button className="button button--primary" disabled={!draft.trim()}>Зберегти в пам’яті</button></form>
-    <div className="cards">{items.map(item => <article className="card" key={item.id}><div className="card__heading"><strong>{item.kind}</strong><IconButton label="Видалити запис" onClick={() => void run(async () => {await api.deleteMemory(item.id);await load();})}><X size={16}/></IconButton></div><p>{item.text}</p><small>{item.source} · {date(item.created)}</small></article>)}</div>
+    <div className="cards">{items.map(item => <article className="card" key={item.id}><div className="card__heading"><strong>{item.kind}</strong><IconButton label="Видалити запис" onClick={() => void run(async () => {await api.deleteMemory(item.id);await load();})}><X size={16}/></IconButton></div><p>{item.text}</p><small>{item.source} · {date(item.created)}{item.provenance === 'legacy' && ' · Походження не встановлено'}{item.status === 'review' && ' · Виключено з автоматичного використання'}</small>
+      {(item.status === 'review' || item.provenance === 'legacy') && (review?.id === item.id ? <form className="field" onSubmit={event => {
+        event.preventDefault();
+        void run(async () => { await api.resolveMemory(review); setReview(undefined); await load(); });
+      }}><label className="field">Факт із джерел, які можна використовувати<textarea value={review.text} onChange={event => setReview({ id: item.id, text: event.target.value })} required maxLength={6000} /></label>
+        <button className="button" disabled={!review.text.trim()}>Підтвердити новий текст пам’яті</button><button type="button" className="button" onClick={() => setReview(undefined)}>Скасувати</button>
+      </form> : <button type="button" className="button" onClick={() => setReview({ id: item.id, text: '' })}>Переглянути запис</button>)}
+    </article>)}</div>
   </>;
 }
 
@@ -101,27 +110,34 @@ export function Preferences({settings,health,modify}:{settings:Settings;health?:
     <label className="field">Локальна модель<select value={settings.model} onChange={event => modify({model:event.target.value})}>{[...new Set([settings.model,...(health?.models.map(item => item.name) ?? [])])].map(item => <option key={item}>{item}</option>)}</select></label>
     <label className="field">Модель embeddings<select value={settings.embeddingModel} onChange={event => modify({embeddingModel:event.target.value})}>{[...new Set([settings.embeddingModel,...(health?.models.filter(item => item.capabilities?.includes('embedding')).map(item => item.name) ?? [])])].map(item => <option key={item}>{item}</option>)}</select></label>
     <label className="field">Тема<select value={settings.theme} onChange={event => modify({theme:event.target.value as Settings['theme']})}><option value="dark">Темна</option><option value="light">Світла</option></select></label>
-    <NumberField title="Контекст, токенів" value={settings.context} min={2048} max={65536} commit={context => modify({context})}/>
-    <NumberField title="Максимум токенів відповіді" value={settings.tokens} min={16} max={8192} commit={tokens => modify({tokens})}/>
-    <NumberField title="Температура" value={settings.temperature} min={0} max={2} decimal commit={temperature => modify({temperature})}/>
-    <NumberField title="Утримання в пам’яті, с" value={settings.keepAlive} min={0} max={1800} commit={keepAlive => modify({keepAlive})}/>
-    <NumberField title="Максимум ітерацій агента" value={settings.maxIterations} min={1} max={50} commit={maxIterations => modify({maxIterations})}/>
-    <NumberField title="Ліміт часу завдання, с" value={settings.maxTaskSeconds} min={30} max={3600} commit={maxTaskSeconds => modify({maxTaskSeconds})}/>
-    <NumberField title="Ліміт токенів завдання" value={settings.maxTaskTokens} min={512} max={524288} commit={maxTaskTokens => modify({maxTaskTokens})}/>
-    <NumberField title="Ліміт викликів інструментів" value={settings.maxToolCalls} min={4} max={300} commit={maxToolCalls => modify({maxToolCalls})}/>
-    <label className="field">Адаптивний підбір параметрів<select value={settings.adaptiveMode} onChange={event => modify({adaptiveMode:event.target.value as Settings['adaptiveMode']})}><option value="auto">Автоматично</option><option value="manual">Ручна конфігурація</option></select></label>
-    <label className="field">Режим Thinking<select value={settings.thinkingMode} onChange={event => modify({thinkingMode:event.target.value as Settings['thinkingMode']})}><option value="auto">Автоматично</option><option value="on">Увімкнено</option><option value="off">Вимкнено</option></select></label>
-    <NumberField title="Мінімальний контекст, токенів" value={settings.minContext} min={2048} max={65536} commit={minContext => modify({minContext, maxContext: Math.max(minContext, settings.maxContext)})}/>
-    <NumberField title="Максимальний контекст, токенів" value={settings.maxContext} min={2048} max={65536} commit={maxContext => modify({maxContext, minContext: Math.min(settings.minContext, maxContext)})}/>
-    <NumberField title="Макс. генерація за виклик, токенів" value={settings.maxOutputPerCall} min={128} max={8192} commit={maxOutputPerCall => modify({maxOutputPerCall})}/>
-    <NumberField title="Мінімальна температура" value={settings.minTemperature} min={0} max={2} decimal commit={minTemperature => modify({minTemperature, maxTemperature: Math.max(minTemperature, settings.maxTemperature)})}/>
-    <NumberField title="Максимальна температура" value={settings.maxTemperature} min={0} max={2} decimal commit={maxTemperature => modify({maxTemperature, minTemperature: Math.min(settings.minTemperature, maxTemperature)})}/>
+    <label className="field">Режим управління ресурсами<select value={settings.adaptiveMode} onChange={event => modify({adaptiveMode:event.target.value as Settings['adaptiveMode']})}><option value="economy">Економний</option><option value="auto">Автоматичний</option><option value="performance">Продуктивний</option><option value="manual">Ручний</option></select></label>
+    <label className="field">Режим бюджету завдання<select value={settings.taskBudgetMode} onChange={event => modify({taskBudgetMode:event.target.value as Settings['taskBudgetMode']})}><option value="fixed">Фіксований</option><option value="adaptive">Адаптивний</option><option value="unlimited">Без загального ліміту токенів</option></select></label>
+    {settings.taskBudgetMode !== 'unlimited' && <NumberField title="Жорсткий ліміт токенів завдання" value={settings.maxTaskTokens} min={512} max={taskBudgetLimits.tokens} commit={maxTaskTokens => modify({maxTaskTokens})}/>}
+    {settings.taskBudgetMode === 'adaptive' && <NumberField title="Початковий бюджет токенів" value={Math.min(settings.taskInitialTokens, settings.maxTaskTokens)} min={512} max={settings.maxTaskTokens} commit={taskInitialTokens => modify({taskInitialTokens})}/>}
+    <NumberField title="Ліміт часу завдання, с" value={settings.maxTaskSeconds} min={30} max={taskBudgetLimits.seconds} commit={maxTaskSeconds => modify({maxTaskSeconds})}/>
     <NumberField title="Програмний орієнтир VRAM, МБ" value={settings.vramBudgetMb} min={1024} max={65536} commit={vramBudgetMb => modify({vramBudgetMb})}/>
     <SettingToggle title="Дозволити CPU offload" value={settings.allowCpuOffload} change={allowCpuOffload => modify({allowCpuOffload})}/>
-    <NumberField title="Фоновий ліміт контексту" value={settings.backgroundMaxContext} min={2048} max={32768} commit={backgroundMaxContext => modify({backgroundMaxContext})}/>
     <NumberField title="Фонових викликів за цикл" value={settings.backgroundMaxCallsPerCycle} min={1} max={20} commit={backgroundMaxCallsPerCycle => modify({backgroundMaxCallsPerCycle})}/>
-    <NumberField title="Повторні спроби етапу" value={settings.maxStageRetries} min={0} max={5} commit={maxStageRetries => modify({maxStageRetries})}/>
-    <SettingToggle title="Thinking для сумісних моделей" value={settings.thinking} change={thinking => modify({thinking})}/>
+    <details className="preferences__advanced">
+      <summary>Розширені параметри</summary>
+      <div className="card--grid preferences__fields">
+        <NumberField title="Контекст одного виклику, токенів" value={settings.context} min={2048} max={65536} commit={context => modify({context})}/>
+        <NumberField title="Максимум генерації за виклик" value={settings.tokens} min={16} max={8192} commit={tokens => modify({tokens})}/>
+        <NumberField title="Температура" value={settings.temperature} min={0} max={2} decimal commit={temperature => modify({temperature})}/>
+        <NumberField title="Утримання в пам’яті, с" value={settings.keepAlive} min={0} max={1800} commit={keepAlive => modify({keepAlive})}/>
+        <NumberField title="Максимум ітерацій агента" value={settings.maxIterations} min={1} max={taskBudgetLimits.iterations} commit={maxIterations => modify({maxIterations})}/>
+        <NumberField title="Ліміт викликів інструментів" value={settings.maxToolCalls} min={4} max={taskBudgetLimits.tools} commit={maxToolCalls => modify({maxToolCalls})}/>
+        <label className="field">Режим Thinking<select value={settings.thinkingMode} onChange={event => modify({thinkingMode:event.target.value as Settings['thinkingMode']})}><option value="auto">Автоматично</option><option value="on">Увімкнено</option><option value="off">Вимкнено</option></select></label>
+        <NumberField title="Мінімальний контекст, токенів" value={settings.minContext} min={2048} max={65536} commit={minContext => modify({minContext, maxContext: Math.max(minContext, settings.maxContext)})}/>
+        <NumberField title="Максимальний контекст, токенів" value={settings.maxContext} min={2048} max={65536} commit={maxContext => modify({maxContext, minContext: Math.min(settings.minContext, maxContext)})}/>
+        <NumberField title="Макс. генерація за виклик, токенів" value={settings.maxOutputPerCall} min={128} max={8192} commit={maxOutputPerCall => modify({maxOutputPerCall})}/>
+        <NumberField title="Мінімальна температура" value={settings.minTemperature} min={0} max={2} decimal commit={minTemperature => modify({minTemperature, maxTemperature: Math.max(minTemperature, settings.maxTemperature)})}/>
+        <NumberField title="Максимальна температура" value={settings.maxTemperature} min={0} max={2} decimal commit={maxTemperature => modify({maxTemperature, minTemperature: Math.min(settings.minTemperature, maxTemperature)})}/>
+        <NumberField title="Фоновий ліміт контексту" value={settings.backgroundMaxContext} min={2048} max={32768} commit={backgroundMaxContext => modify({backgroundMaxContext})}/>
+        <NumberField title="Повторні спроби етапу" value={settings.maxStageRetries} min={0} max={taskBudgetLimits.retries} commit={maxStageRetries => modify({maxStageRetries})}/>
+        <SettingToggle title="Thinking для сумісних моделей" value={settings.thinking} change={thinking => modify({thinking})}/>
+      </div>
+    </details>
     <SettingToggle title="Згортати у системний трей" value={settings.tray} change={tray => modify({tray})}/>
     <div className="preferences__notice" role="note">
       <strong>Орієнтир VRAM:</strong> зазначений ліміт VRAM є програмним орієнтиром для вибору контексту та зупинки надлишкової ескалації в Continuum, а не апаратним блокуванням пам’яті драйвера GPU.

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const modelName = z.string().trim().regex(/^[a-zA-Z0-9_.-]+(?::[a-zA-Z0-9_.-]+)?$/).refine(name => !name.endsWith('-cloud'));
-export const adaptiveModeSchema = z.enum(['auto', 'manual']);
+export const adaptiveModeSchema = z.enum(['economy', 'auto', 'performance', 'manual']);
 export const thinkingModeSchema = z.enum(['auto', 'on', 'off']);
 export const taskProfileKinds = [
   'chat',
@@ -17,21 +17,25 @@ export const taskProfileKinds = [
 ] as const;
 export type TaskProfileKind = (typeof taskProfileKinds)[number];
 export const taskProfileSchema = z.enum(taskProfileKinds);
+export const taskBudgetLimits = { tokens: 2097152, seconds: 86400, iterations: 500, tools: 2000, retries: 10 } as const;
 export const subtaskAdaptiveProposalSchema = z.object({
   profile: taskProfileSchema.optional(),
   contextWindow: z.number().int().min(2048).max(65536).optional(),
   maxOutputTokens: z.number().int().min(64).max(8192).optional(),
   temperature: z.number().min(0).max(2).optional(),
   thinking: z.boolean().optional(),
-  toolCallBudget: z.number().int().min(1).max(300).optional(),
-  maxIterations: z.number().int().min(1).max(50).optional(),
-  timeoutSeconds: z.number().int().min(10).max(3600).optional(),
+  toolCallBudget: z.number().int().min(1).max(taskBudgetLimits.tools).optional(),
+  maxIterations: z.number().int().min(1).max(taskBudgetLimits.iterations).optional(),
+  timeoutSeconds: z.number().int().min(10).max(taskBudgetLimits.seconds).optional(),
   recommendedSkills: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
   memoryLimit: z.number().int().min(0).max(24).optional(),
   requiredFiles: z.array(z.string().trim().min(1).max(260)).max(24).optional(),
   reason: z.string().trim().max(400).optional(),
 });
 export type SubtaskAdaptiveProposal = z.output<typeof subtaskAdaptiveProposalSchema>;
+
+export const planTokenLimitSchema = z.number().int().min(512).max(taskBudgetLimits.tokens);
+export const taskBudgetModeSchema = z.enum(['fixed', 'adaptive', 'unlimited']);
 
 export const settingsSchema = z.object({
   model: modelName.default('qwen3.5:9b'),
@@ -53,11 +57,13 @@ export const settingsSchema = z.object({
   tray: z.boolean().default(true),
   autoStart: z.boolean().default(false),
   browserAutoOpen: z.boolean().default(false),
-  maxIterations: z.number().int().min(1).max(50).default(16),
-  maxTaskSeconds: z.number().int().min(30).max(3600).default(300),
-  maxTaskTokens: z.number().int().min(512).max(524288).default(16384),
-  maxToolCalls: z.number().int().min(4).max(300).default(60),
-  maxStageRetries: z.number().int().min(0).max(5).default(2),
+  maxIterations: z.number().int().min(1).max(taskBudgetLimits.iterations).default(16),
+  maxTaskSeconds: z.number().int().min(30).max(taskBudgetLimits.seconds).default(300),
+  maxTaskTokens: planTokenLimitSchema.default(16384),
+  taskBudgetMode: taskBudgetModeSchema.default('fixed'),
+  taskInitialTokens: planTokenLimitSchema.default(16384),
+  maxToolCalls: z.number().int().min(4).max(taskBudgetLimits.tools).default(60),
+  maxStageRetries: z.number().int().min(0).max(taskBudgetLimits.retries).default(2),
   adaptiveMode: adaptiveModeSchema.default('auto'),
   minContext: z.number().int().min(2048).max(65536).default(4096),
   maxContext: z.number().int().min(2048).max(65536).default(16384),
@@ -302,16 +308,48 @@ export interface BrowserInspectReport {
   elements: BrowserInspectElement[];
 }
 
-export interface Chat { id: string; title: string; created: number; autonomous: number; unread: number; workspace: string; autonomousAt?: number; preview?: string; pinnedSkillIds?: string[]; browserOrigins?: string[] }
-export interface Message { id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; attachments?: ImageAttachment[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string }
+export const chatMemoryPolicies = ['normal', 'read-only', 'write-only', 'isolated'] as const;
+export const chatRetentions = ['manual', 'hour', 'day', 'week', 'task-completed'] as const;
+export type ChatMemoryPolicy = typeof chatMemoryPolicies[number];
+export type ChatRetention = typeof chatRetentions[number];
+export type ChatDeleteMode = 'keep' | 'forget' | 'select';
+export type ChatConversion = 'history' | 'future' | 'consolidate';
+export interface MemorySource {
+  profileId: string;
+  sourceChatId?: string;
+  sourceChatIds?: string[];
+  sourceMessageId?: string;
+  sourceTaskId?: string;
+  sourceRunId?: string;
+  workspaceId?: string;
+  sourceArtifactId?: string;
+  sourceMemoryIds?: string[];
+  createdAt: number;
+  retained?: boolean;
+}
+export interface ChatMemoryEntry {
+  id: string;
+  summary: string;
+  category: MemoryKind;
+  created: number;
+  sources: MemorySource[];
+  independent: boolean;
+  requiresReview: boolean;
+  workspaces: string[];
+  status: 'active' | 'review';
+}
+export type ChatUpdate = { chat: string; title?: string; pinned?: boolean; archived?: boolean; memoryPolicy?: ChatMemoryPolicy; retention?: ChatRetention };
+export type ChatDelete = { chat: string; mode: ChatDeleteMode; keepIds?: string[]; cancelActive?: boolean; consolidate?: boolean; preview?: string };
+export interface Chat { id: string; title: string; customTitle?: boolean; created: number; autonomous: number; unread: number; workspace: string; autonomousAt?: number; preview?: string; pinnedSkillIds?: string[]; browserOrigins?: string[]; pinned?: boolean; archived?: boolean; temporary?: boolean; retention?: ChatRetention; memoryPolicy?: ChatMemoryPolicy; retentionSince?: number; deleting?: boolean; privateHistory?: boolean; dependencies?: MemorySource }
+export interface Message { id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; attachments?: ImageAttachment[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string; private?: boolean; dependencies?: MemorySource; revokedContext?: boolean }
 export interface Workspace { id: string; root: string; name: string; mode: Mode; directory: number; background: number; permissions?: WorkspacePermissions }
 export interface Entry { path: string; name: string; directory: boolean }
 export interface Revision { id: string; path: string; created: number; before: string | null; after: string | null }
 export type TaskGrant = z.output<typeof taskGrantSchema>;
-export interface Task { id: string; title: string; status: 'open' | 'done'; created: number; grant?: TaskGrant; result?: {text:string;files:string[];finished:number;chat?:string} }
-export interface Memory { id: string; kind: MemoryKind; text: string; source: string; link: string; workspace: string; created: number; used: number; importance: number; confidence: number; tags: string; related: string; changes: string }
+export interface Task { id: string; title: string; status: 'open' | 'done'; created: number; grant?: TaskGrant; result?: {text:string;files:string[];finished:number;chat?:string;dependencies?:MemorySource}; sourceChatId?: string; private?: boolean; dependencies?: MemorySource }
+export interface Memory { id: string; kind: MemoryKind; text: string; source: string; link: string; workspace: string; created: number; used: number; importance: number; confidence: number; tags: string; related: string; changes: string; sources?: MemorySource[]; provenance?: 'known' | 'legacy'; status?: 'active' | 'review'; updatedAt?: number }
 export interface Audit { id: number; kind: string; body: string; created: number }
-export interface CycleReport { id: number; created: number; trigger: string; contextChars: number; promptTokens: number; memoriesLoaded: number; conversationsLoaded: number; openTasksLoaded: number; action: Decision['action'] | 'DEFERRED'; reason: string; outcome: string; blockedReason: string | null; nextActivation: number | null; tokens: number }
+export interface CycleReport { dependencies?: MemorySource; id: number; created: number; trigger: string; contextChars: number; promptTokens: number; memoriesLoaded: number; conversationsLoaded: number; openTasksLoaded: number; action: Decision['action'] | 'DEFERRED'; reason: string; outcome: string; blockedReason: string | null; nextActivation: number | null; tokens: number }
 export interface Profile { id: string; name: string; created: number }
 export interface ModelCapabilities {
   name: string;
@@ -335,7 +373,7 @@ export interface ResolvedCallParams {
   recommendedSkills: string[];
   memoryLimit: number;
   requiredFiles: string[];
-  mode: 'auto' | 'manual';
+  mode: Settings['adaptiveMode'];
   reason: string;
   escalations: number;
   clampedFields: string[];
@@ -351,7 +389,7 @@ export interface ParameterChangeEvent {
   to: Pick<ResolvedCallParams, 'contextWindow' | 'maxOutputTokens' | 'temperature' | 'thinking' | 'maxIterations' | 'toolCallBudget'>;
 }
 export interface AdaptiveRunStats {
-  mode: 'auto' | 'manual';
+  mode: Settings['adaptiveMode'];
   currentProfile: TaskProfileKind;
   currentStageTitle?: string;
   currentParams: ResolvedCallParams;
@@ -379,6 +417,7 @@ export type FileChangeKind = 'create' | 'edit' | 'delete' | 'rename';
 export interface FileChange { path: string; kind: FileChangeKind; added: number; removed: number; revisionId?: string; previousPath?: string }
 export interface AgentOperation {
   operationId: string;
+  stageId?: string;
   taskId: string;
   messageId: string;
   correlationId: string;
@@ -391,10 +430,37 @@ export interface AgentOperation {
   durationMs?: number;
   result?: string;
   error?: string;
+  command?: { cwd: string; exitCode: number | null };
   change?: FileChange;
   imageAttachment?: ImageAttachment;
 }
+export type CriterionStatus = 'pending' | 'in_progress' | 'verified' | 'failed' | 'blocked';
+export type CriterionEvidenceType = 'file' | 'command' | 'git' | 'browser' | 'test' | 'screenshot' | 'llm';
+export interface ExecutionCriterion {
+  id: string;
+  description: string;
+  source: 'user_prompt' | 'plan_stage' | 'model_proposal';
+  mandatory: boolean;
+  status: CriterionStatus;
+  dependsOn: string[];
+  evidenceType: CriterionEvidenceType;
+  evidenceRef?: string;
+  failureReason?: string;
+  stageId?: string;
+  target?: string;
+}
+export type ExecutionStopReason =
+  | 'completed'
+  | 'partial'
+  | 'budget_exhausted'
+  | 'no_progress'
+  | 'permission_denied'
+  | 'dependency_unavailable'
+  | 'execution_error'
+  | 'user_cancelled';
+
 export interface AgentRun {
+  dependencies?: MemorySource;
   id: string;
   taskId: string;
   chatId: string;
@@ -402,6 +468,9 @@ export interface AgentRun {
   correlationId: string;
   workspaceId: string;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
+  stopReason?: ExecutionStopReason;
+  planStatus?: PlanStatus;
+  criteria?: ExecutionCriterion[];
   startedAt: number;
   finishedAt?: number;
   operations: AgentOperation[];
@@ -409,6 +478,7 @@ export interface AgentRun {
   activatedSkills?: ActivatedSkill[];
   adaptive?: AdaptiveRunStats;
   iterations: number;
+  modelCalls?: number;
   tokens: number;
   error?: string;
 }
@@ -472,6 +542,7 @@ export interface PlanCheckpoint {
   promptTokensAtCheckpoint: number;
   totalTokensAtCheckpoint: number;
   imageAttachments?: ImageAttachment[];
+  criteria?: ExecutionCriterion[];
 }
 export interface PlanFinalVerification {
   passed: boolean;
@@ -482,17 +553,23 @@ export interface PlanFinalVerification {
 export interface ImageAttachment { attachmentId: string; artifactId: string }
 
 export interface ExecutionPlan {
+  dependencies?: MemorySource;
+  revokedContext?: boolean;
   id: string;
   chatId: string;
   messageId: string;
   runId: string;
+  taskId?: string;
+  originalRunId?: string;
   workspaceId: string;
   originalPrompt: string;
   imageAttachments?: ImageAttachment[];
   browserImages?: ImageAttachment[];
   requirements: string[];
   acceptanceCriteria: string[];
+  criteria?: ExecutionCriterion[];
   status: PlanStatus;
+  stopReason?: ExecutionStopReason;
   currentStageId?: string;
   stages: PlanStage[];
   checkpoints: PlanCheckpoint[];
@@ -514,14 +591,31 @@ export interface ExecutionPlan {
     compactions: number;
     retries: number;
     lastContextWindow: number;
+    lastMaxOutputTokens?: number;
     lastPromptTokens: number;
+    lastEstimatedPromptTokens?: number;
+    unreportedTokens?: number;
+    pendingCall?: { estimate: number; context: number; tokens: number };
   };
   budgets: {
+    mode?: Settings['taskBudgetMode'];
+    allocatedTokens?: number;
+    estimatedModelCalls?: number;
+    stageTokenTargets?: Record<string, number>;
+    finalReserve?: number;
+    reason?: string;
     maxTaskSeconds: number;
     maxTaskTokens: number;
     maxToolCalls: number;
     maxStageRetries: number;
     maxModelCalls: number;
+  };
+  progress?: {
+    stageId: string;
+    seen: string[];
+    idleRounds: number;
+    initialTokens?: number;
+    adjusted: boolean;
   };
   error?: string;
   updatedAt: number;
@@ -565,12 +659,19 @@ export interface Continuum {
   readClipboardImage?(): Promise<string | null>;
   settings(value: Settings): Promise<State>;
   newChat(workspace?: string): Promise<Chat>;
+  newTemporaryChat(workspace?: string): Promise<Chat>;
+  updateChat(input: ChatUpdate): Promise<State>;
+  previewChatDeletion(chat: string): Promise<{ entries: ChatMemoryEntry[]; active: boolean; unfinished: boolean; version: string }>;
+  deleteChat(input: ChatDelete): Promise<State>;
+  convertChat(input: { chat: string; mode: ChatConversion }): Promise<State>;
+  exportChat(input: { chat: string; format: 'md' | 'json' }): Promise<boolean>;
   chatWorkspace(input: {chat: string; workspace: string}): Promise<State>;
   messages(chat: string): Promise<Message[]>;
   runs(chat: string): Promise<AgentRun[]>;
   plans(chat: string): Promise<ExecutionPlan[]>;
   pausePlan(planId: string): Promise<ExecutionPlan>;
   resumePlan(planId: string): Promise<void>;
+  updatePlanBudget(planId: string, maxTaskTokens: number): Promise<ExecutionPlan>;
   cancelPlan(planId: string): Promise<ExecutionPlan>;
   send(input: {chat: string; text: string; attachments: string[]; images?: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string; forcePlan?: boolean}): Promise<void>;
   retry(chat: string): Promise<void>;
@@ -590,6 +691,7 @@ export interface Continuum {
   memory(query: string): Promise<Memory[]>;
   addMemory(input: {kind: MemoryKind; text: string; workspace: string}): Promise<void>;
   deleteMemory(id: string): Promise<void>;
+  resolveMemory(input: { id: string; text: string }): Promise<void>;
   addTask(title: string): Promise<void>;
   taskStatus(input: {id: string; status: Task['status']}): Promise<void>;
   taskGrant(input:{id:string;grant:TaskGrant|null}):Promise<void>;

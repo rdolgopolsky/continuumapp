@@ -27,6 +27,9 @@ export type CategoryId =
   | 'production-build'
   | 'unit-tests'
   | 'integration-tests'
+  | 'live-ollama'
+  | 'test-center'
+  | 'uncategorized'
   | 'agent-execution'
   | 'workspace-terminal'
   | 'git'
@@ -37,6 +40,11 @@ export type CategoryId =
   | 'adaptive-task-budget'
   | 'skills-engine'
   | 'memory'
+  | 'chat-lifecycle'
+  | 'memory-retention'
+  | 'memory-privacy'
+  | 'temporary-chats'
+  | 'storage-persistence'
   | 'autonomy'
   | 'browser'
   | 'vision'
@@ -45,6 +53,14 @@ export type CategoryId =
   | 'desktop-e2e'
   | 'web-e2e'
   | 'practical-benchmarks';
+
+export type TestType = 'static' | 'unit' | 'integration' | 'desktop-e2e' | 'web-e2e' | 'benchmark';
+
+export interface RegistryIssue {
+  code: 'missing-test' | 'uncategorized' | 'invalid-reference' | 'deleted-file' | 'duplicate' | 'dependency' | 'profile-mismatch' | 'dynamic-group';
+  path: string;
+  message: string;
+}
 
 export interface TestCaseItem {
   id: string;
@@ -58,6 +74,14 @@ export interface TestCaseItem {
   envFlags: string[];
   estimatedTimeoutMs: number;
   heavyOllama: boolean;
+  categories?: CategoryId[];
+  testType?: TestType;
+  modelCapabilities?: string[];
+  minContext?: number;
+  model?: string;
+  requiredRegression?: boolean;
+  resourceLimits?: { workers: number; maxTaskTokens?: number; maxTaskSeconds?: number; maxIterations?: number; maxToolCalls?: number; maxContext?: number; maxOutputPerCall?: number };
+  selection?: { line?: number; fullName?: string; vitestName?: string; excludedVitestNames?: string[]; group?: boolean };
 }
 
 export interface TestFileItem {
@@ -87,6 +111,7 @@ export interface TestRegistrySnapshot {
   categories: TestCategory[];
   totalFiles: number;
   totalTests: number;
+  issues: RegistryIssue[];
 }
 
 export type BuiltInProfileId =
@@ -108,6 +133,7 @@ export interface ProfileDefinition {
   dependencies: TestDependency[];
   createdAt: number;
   updatedAt: number;
+  recommended?: boolean;
 }
 
 export interface PortCheck {
@@ -119,6 +145,7 @@ export interface PortCheck {
 export interface OllamaModelCapability {
   name: string;
   sizeBytes: number | null;
+  digest?: string | null;
   family: string | null;
   parameterSize: string | null;
   quantization: string | null;
@@ -158,6 +185,15 @@ export interface EnvironmentSnapshot {
   ports: PortCheck[];
   continuumDbLocked: boolean;
   blockers: EnvironmentBlocker[];
+}
+
+export interface RunPreflight {
+  environment: EnvironmentSnapshot;
+  embeddingAvailable: boolean;
+  embeddingPort: number;
+  models: Array<{ model: string; capabilities: string[] }>;
+  available: number;
+  blocked: Array<{ reason: string; count: number }>;
 }
 
 export interface TestTelemetry {
@@ -224,6 +260,9 @@ export interface RunItemRecord {
   telemetry: TestTelemetry;
   artifacts: TestArtifact[];
   benchmarkChecks: BenchmarkCheckResult[];
+  diagnostics?: Record<string, unknown>[];
+  dependencyNote?: string;
+  requiredRegression?: boolean;
 }
 
 export interface RunSummary {
@@ -260,13 +299,17 @@ export interface RunRecord {
   finishedAt: number | null;
   repeatCount: number;
   environment: {
+    testCenterBuildId?: string;
     gitBranch: string | null;
     gitHead: string | null;
     gitDirty: boolean;
     codeFingerprint: string;
+    completedCodeFingerprint?: string;
     ollamaOnline: boolean;
     ollamaVersion: string | null;
     selectedModel: string;
+    selectedModelDigest?: string | null;
+    selectedModelInfo?: OllamaModelCapability | null;
     nodeVersion: string;
   };
   settings: TestCenterSettings;
@@ -356,7 +399,9 @@ export interface RunComparison {
   newFailures: RunDiffItem[];
   fixedFailures: RunDiffItem[];
   persistentFailures: RunDiffItem[];
-  durationDeltaMs: number;
+  durationDeltaMs: number | null;
+  transitions?: Array<RunDiffItem & { transition: 'passed_after_code_change' | 'passed_on_retry' |
+    'previously_blocked_now_passed' | 'previously_blocked_now_failed' | 'stable_failure' | 'new_failure' }>;
   tokenDelta: number | null;
   flakyTests: FlakyTestEntry[];
 }
