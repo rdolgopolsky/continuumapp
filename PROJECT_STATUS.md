@@ -1,5 +1,135 @@
 # Стан Continuum
 
+## 7 грудня 2026 — Підтверджено детерміноване приймання Project-Centric UX, Chat Permission Management & Background Isolation
+
+Звірено фінальні звіти Test Center із актуальним кодом (`main` @ `016d14b`, початковий, кінцевий і поточний відбиток `npm run test-center:fingerprint` — `sha256:d91319104a64d2fd4d09798d9fee5d203a56ea46c48225d16de41e928f28634f`):
+
+- **Project-Centric UX — Deterministic (`run-2026-12-07T14-36-35-307Z-afde39`):** **`73/73 passed`** (`0 failed`, `0 skipped`, `0 blocked`, `0 timeout`, `0 cancelled`, тривалість `154,65 с`).
+- **Background Isolation — Deterministic (`run-2026-12-07T14-11-50-671Z-aa7406`):** **`30/30 passed`** (`0 failed`, тривалість `69,05 с`; продуктивний код із того моменту не змінювався, фінальне виправлення стосувалося лише локатора у `tests/e2e/project-ux-overlay.spec.ts`).
+- **Background Autonomy — A/B Comparison (`run-2026-12-07T13-06-22-040Z-9a6a46`):** **`1/1 passed`** (`0 failed`, тривалість `60,53 с`, модель `qwen3.5:9b`).
+
+## 7 грудня 2026 — Виправлення локатора селектора теми в E2E (`72/73`)
+
+Проаналізовано звіт прогону `run-2026-12-07T14-14-55-022Z-fd5c28` (`main` @ `016d14b`, початковий і кінцевий відбитки збігаються з `sha256:5d6f75b3dbdcf13e81e2ed128f501be65650c826ff9874348c2f3e0e45aee543`):
+
+- **Project-Centric UX — Deterministic:** **`72/73 passed`**, **`1 failed`** (`tests/e2e/project-ux-overlay.spec.ts:189` — strict mode violation: `getByLabel('Тема')` збігався із селектом теми та `<section aria-label="Система та продуктивність">`).
+
+### Внесене виправлення
+
+- У `tests/e2e/project-ux-overlay.spec.ts:189` замінено `page.getByLabel('Тема')` на `page.getByRole('combobox', { name: 'Тема' })`.
+
+### Фактичні статичні перевірки після виправлення
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `git diff --check` — **exit 0**.
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:d91319104a64d2fd4d09798d9fee5d203a56ea46c48225d16de41e928f28634f`.
+- **Поточний статус:** очікується повторний локальний прогін **Project-Centric UX — Deterministic** користувачем.
+
+## 7 грудня 2026 — Підтверджено Background Isolation (`30/30 passed`) і точкове виправлення локатора E2E
+
+Проаналізовано нові звіти з порту `32151` (`main` @ `016d14b`, початковий і фінальний відбитки збігаються з `sha256:62186c6d8c971d0853d67d21bee4e8656d3b2aec84060db31e0f0e3535074837`):
+
+1. **Background Isolation — Deterministic (`run-2026-12-07T14-11-50-671Z-aa7406`):** **`30/30 passed`** (`0 failed`, `0 skipped`, `0 blocked`, `0 timeout`, `0 cancelled`, тривалість `69,05 с`).
+2. **Project-Centric UX — Deterministic (`run-2026-12-07T14-08-30-114Z-1a6c5e`):** **`72/73 passed`**, **`1 failed`** (`tests/e2e/project-ux-overlay.spec.ts:173`: strict mode violation — `locator('.chat-history__title', { hasText: 'Чат списку 1' })` підпадав одночасно під `'Чат списку 1'` і `'Чат списку 10'`).
+
+### Внесене виправлення
+
+- У `tests/e2e/project-ux-overlay.spec.ts:173` використано точний атрибутний локатор `.chat-history__title[title="Чат списку 1"]`.
+
+### Фактичні статичні перевірки після виправлення
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 43`, `totalTests: 179`, `issues: []`, `uncategorized: 0`).
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:5d6f75b3dbdcf13e81e2ed128f501be65650c826ff9874348c2f3e0e45aee543`.
+- **Поточний статус:** очікується повторний локальний прогін **Project-Centric UX — Deterministic** користувачем (для приймання за актуальним відбитком; **Background Isolation — Deterministic** уже підтверджено `30/30` на продуктивному коді, оскільки правка стосувалася лише `project-ux-overlay.spec.ts`).
+
+## 7 грудня 2026 — Повторна перевірка прогонів Test Center (`71/73` та `29/30`) і фінальні виправлення
+
+Проаналізовано повторні звіти з порту `32150` (`main` @ `016d14b`, початковий, кінцевий і протестований відбиток збігаються з `sha256:8bc7e46eac0eacb242abd3b464bf1f9d7423d429e92a979d9dca161edeab2bfd`):
+
+1. **Project-Centric UX — Deterministic (`run-2026-12-07T13-42-25-286Z-28b53b`):** **`71/73 passed`**, **`2 failed`**, **`0 timeout`** (попередні збої в `project-management.test.ts` x2 і `chat-lifecycle.test.ts:378` усунуто, таймаут `OverlayMenu` знято).
+2. **Background Isolation — Deterministic (`run-2026-12-07T13-45-36-347Z-6422a4`):** **`29/30 passed`**, **`1 failed`**.
+
+### Виправлені 2 останні причини
+
+- **`overlapDetected` і `cancelledReason` у `ResourceScheduler` (`src/main/resource-scheduler.ts`, `tests/unit/background-isolation.test.ts`):** прапорець `overlapDetected` обчислювався на момент постановки в чергу (`overlapAtEnqueue`), коли активне завдання ще завершувалося, замість фактичного моменту запуску в `drain()` (`Boolean(this.activeHeavy)` перед початком виконання та `false` для `recordDeferred`), хоча паралельного запуску не відбувалося. У тесті `background-isolation.test.ts:86` також узгоджено перевірку фактичного українського `cancelledReason` (`«Витіснено вищим пріоритетом»`).
+- **Початкова прокрутка перед вимірюванням геометрії в E2E (`tests/e2e/project-ux-overlay.spec.ts:115-135`):** при першому кліку на кнопку меню нижче видимої області `firstMenuBtn.click()` прокручував `.sidebar__history` на `472 px` уже *після* вимірювання `siblingRowBefore`. Додано `firstMenuBtn.scrollIntoViewIfNeeded()` до зняття базових координат та додаткові перевірки відносного зміщення сусіднього рядка, `scrollHeight` списку й закриття `dialog.chat-dialog` після перенесення чату.
+
+### Фактичні статичні перевірки після виправлень
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- `npx.cmd sass src/ui/style.scss --no-source-map` — **exit 0**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 43`, `totalTests: 179`, `issues: []`, `uncategorized: 0`).
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:62186c6d8c971d0853d67d21bee4e8656d3b2aec84060db31e0f0e3535074837`.
+- **Поточний статус:** очікується повторний локальний прогін **Project-Centric UX — Deterministic** та **Background Isolation — Deterministic** користувачем.
+
+## 7 грудня 2026 — Аналіз прогонів Test Center і виправлення 5 підтверджених причин збоїв
+
+Проаналізовано три збережені прогони користувача (`main` @ `016d14b`, відбиток початку й кінця прогонів `sha256:385c7863b1469bc931b0a1959eb7ba52377c0761c9c6b1715bde57780bd128ea`):
+
+1. **Background Autonomy — A/B Comparison (`run-2026-12-07T13-06-22-040Z-9a6a46`):** **`1/1 passed`** (`0 failed`, тривалість `60,53 с`, модель `qwen3.5:9b`). Live-порівняння підтвердило коректну координацію інтерактивної генерації та автономності без накладання інференсу.
+2. **Background Isolation — Deterministic (`run-2026-12-07T13-05-02-777Z-ec2342`):** **`29/30 passed`**, **`1 failed`** (`tests/unit/background-isolation.test.ts:82`).
+3. **Project-Centric UX — Deterministic (`run-2026-12-07T12-57-55-232Z-8269f2`):** **`68/73 passed`**, **`4 failed`**, **`1 timeout`** (`tests/unit/project-management.test.ts` x2, `tests/unit/background-isolation.test.ts`, `tests/unit/chat-lifecycle.test.ts:378`, `tests/e2e/project-ux-overlay.spec.ts:15`).
+
+### Внесені виправлення
+
+- **Телеметрія `ResourceScheduler` (`src/main/resource-scheduler.ts`):** у `drain()` запис `pushTelemetry(...)`, обнулення `this.activeHeavy` і запуск наступного завдання перенесено до виклику `next.resolve` / `next.reject`, усуваючи гонку мікрозадач у `background-isolation.test.ts:82`.
+- **Аудит та міграція legacy-просторів (`src/main/database.ts`):** у `auditLegacyWorkspaces()` виключено вже приховані записи (`ws.origin === 'attachment_legacy'`) для ідемпотентності та розширено правило розпізнавання застарілих файлових записів (`mode === 'chat' || mode === 'read'` без `origin`, `background === 0` і без `taskGrant`/посилань чатів).
+- **Стабільність відкриття `OverlayMenu` (`src/ui/OverlayMenu.tsx`):** додано `{ preventScroll: true }` при фокусі першого пункту й відновленні фокусу, а слухач `scroll` підключається через `requestAnimationFrame` і закриває меню лише при прокрутці `document` або предка `anchorRef.current` (усунуто миттєве самозакриття на кадрі відкриття в `project-ux-overlay.spec.ts`).
+- **Детермінованість unit-тестів (`tests/unit/project-management.test.ts`, `tests/unit/chat-lifecycle.test.ts`):** зафіксовано мок `ollama.embeddingAvailable -> false` у тесті ізоляції пам’яті без звернення до живої Ollama та збільшено таймаут опитування `expect.poll(..., { timeout: 5000 })` у `chat-lifecycle.test.ts:378`.
+
+### Фактичні статичні перевірки після виправлень
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- `npx.cmd sass src/ui/style.scss --no-source-map` — **exit 0**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 43`, `totalTests: 179`, `issues: []`, `uncategorized: 0`).
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:8bc7e46eac0eacb242abd3b464bf1f9d7423d429e92a979d9dca161edeab2bfd`.
+- **Поточний статус:** очікується повторний локальний прогін **Project-Centric UX — Deterministic** та **Background Isolation — Deterministic** користувачем у Test Center.
+
+## 7 грудня 2026 — Project-Centric UX, Chat Permission Management & Background Isolation
+
+**Implementation completed — awaiting user validation.**
+
+Реалізовано 17-етапне оновлення організації проєктів, групування й перенесення чатів, проєктної пам’яті, розділення вкладень і робочих просторів, управління дозволами безпосередньо в чаті, універсального портального `OverlayMenu` та ізоляції фонової автономності. Автоматизовані тести агентом не запускалися відповідно до регламенту Continuum Test Center; функціональність готова до локального тестування користувачем.
+
+### Ключові реалізовані зміни
+
+- **Ізоляція фонових викликів і телеметрія:** у `src/main/resource-scheduler.ts` додано кільцевий буфер `InferenceTelemetryEvent` (`runId`, `model`, `queuedAt`, `startedAt`, `finishedAt`, `waitMs`, `status`, `cancelledReason`, `deferredReason`, `overlapDetected`), `telemetry()` та `recordDeferred()`. `Runtime.tick()` (`src/main/runtime.ts`) і `ChatLifecycle.consolidate()` (`src/main/chat-lifecycle.ts`) маршрутизовано через `ResourceScheduler` (`background_autonomy` і `memory_consolidation`), із перериванням на користь `interactive_chat` / `plan_resume` та виключенням архівних проєктів і приватної проєктної пам’яті з `schedulerChat`/`schedulerMessages`/`autonomousMemories`.
+- **Система проєктів і SQLite:** у `src/contracts.ts`, `src/main/database.ts` і `src/main/projects.ts` реалізовано сутність `Project`, сервіс `ProjectService` (створення проєкту без обов’язкової папки, оновлення налаштувань, прив’язка/відв’язка робочих просторів, керування довідковими ресурсами `ProjectResource`, архівування/відновлення, видалення в режимах `keep_chats` та `delete_chats` із підтвердженням активних завдань).
+- **Організація і перенесення чатів:** у `src/ui/ChatLifecycle.tsx` і `src/ui/App.tsx` реалізовано групування сайдбару («Проєкти», «Звичайні чати», «Архів»), екран налаштувань проєкту `src/ui/ProjectView.tsx`, breadcrumb `Назва проєкту / Назва чату`, перенесення чатів між проєктами та у «Звичайні чати» (із блокуванням під час активного виконання/плану та попередженням при невідповідності `Workspace` без автоматичного розширення прав).
+- **Пам’ять на рівні проєкту та інструкції:** у `src/main/memory.ts` та `src/main/runtime.ts` реалізовано `ProjectMemoryScope` (`global_and_project`, `project_only`, `none`), ізоляцію пам’яті між проєктами, звичайними чатами, тимчасовими чатами, архівними проєктами й іншими профілями, а також інжекцію і незмінний snapshot інструкцій проєкту (`projectInstructionsSnapshot`) на `AgentRun` та `ExecutionPlan`.
+- **Розділення вкладень і просторів + legacy-міграція:** додано `pick-attachments` / `pick-attachment-paths` у `src/main/core.ts`, `src/preload.ts`, `src/ui/web-api.ts` та переключено кнопку скріпки в `src/ui/Conversation.tsx`/`App.tsx` без створення `Workspace`. У `src/main/database.ts` і `src/ui/WorkspaceView.tsx` додано ідемпотентний аудит `auditLegacyWorkspaces()` і безпечне приховування `hideLegacyAttachmentWorkspaces()` (`origin: 'attachment_legacy'`) без видалення файлів на диску.
+- **Управління дозволами в чаті:** у `src/ui/Conversation.tsx` та `src/main/runtime.ts` реалізовано перемикач дозволів у чаті (5 пресетів: `none`, `read_only`, `ask`, `full`, `custom` за 13 правами `WorkspacePermissions`) з перетином `resolveEffectiveChatPermissions`, явним підтвердженням перед розширенням прав `Workspace`, чесним попередженням про non-sandboxed термінал у Windows, негайним відкликанням навіть при `modelLocked` і переперевіркою у `Runtime.executeTool()` безпосередньо перед кожним викликом інструмента.
+- **Портальний `OverlayMenu`:** створено `src/ui/OverlayMenu.tsx` (React Portal у `#continuum-overlay-root` всередині `.shell`, `position: fixed`, flip/shift/max-height, координація єдиного відкритого меню, закриття по кліку зовні/`Escape`/прокрутці/зміні розміру, повернення фокусу, плоский BEM у `src/ui/style.scss` виключно на CSS-змінних теми).
+
+### Нові та оновлені тести, категорії й набори Test Center
+
+- **Створені тестові файли:**
+  - `tests/unit/background-isolation.test.ts` (категорії: `background-isolation`, `resource-management`, `autonomy`; залежності: `[]`).
+  - `tests/unit/project-management.test.ts` (категорії: `project-management`, `memory`, `security`; залежності: `[]`).
+  - `tests/e2e/project-ux-overlay.spec.ts` (категорії: `project-management`, `web-e2e`; залежності: `chromium`, мок Ollama).
+  - `tests/unit/background-autonomy-ab-live.test.ts` (категорії: `background-isolation`, `autonomy`, `live-ollama`; залежності: `ollama`, `CONTINUUM_LIVE_TESTS`).
+- **Наявні сценарії для повторної перевірки:** `tests/unit/chat-lifecycle.test.ts`, `tests/unit/storage.test.ts`, `tests/unit/resource-management.test.ts`, `tests/e2e/resource-management.spec.ts`, `tests/unit/deterministic-agent-execution.test.ts`, `tools/test-center/tests/registry.test.ts`, `tools/test-center/tests/test-center.test.ts`.
+- **3 рекомендовані набори в Test Center:**
+  1. `recommended` — **Project-Centric UX — Deterministic** (`tools/test-center/recommended-tests.json`, **73** перевірки, 0 залежностей Ollama/Embeddings). Обов’язковий набір приймання.
+  2. `background-isolation` — **Background Isolation — Deterministic** (`tools/test-center/background-isolation-tests.json`, **30** перевірок, 0 залежностей Ollama/Embeddings).
+  3. `background-autonomy-ab` — **Background Autonomy — A/B Comparison** (`tools/test-center/background-autonomy-ab-tests.json`, **1** перевірка, опційно з реальною Ollama).
+
+### Фактичні статичні перевірки (до фінального запису статусу)
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- `npx.cmd sass src/ui/style.scss --no-source-map` — **exit 0**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 43`, `totalTests: 179`, `issues: []`, `uncategorized: 0`).
+- Перевірка коментарів, `: any`/`as any` та нульових залежностей Ollama у `recommended` та `background-isolation` — **0 порушень**.
+- `git diff --check` — **exit 0**.
+
 ## 6 грудня 2026 — Підтверджено детерміноване приймання Intelligent Resource Management (`107/107 passed`)
 
 Звірено звіт фінального детермінованого прогону з актуальним станом коду (`main` @ `f9f689e`, початковий, кінцевий і поточний відбиток `npm run test-center:fingerprint` — `sha256:af2d60500eaa81c1e951eeec7f3a32dbf7bf13fbdba13984eeff8771dfc88804`):

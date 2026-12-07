@@ -53,6 +53,8 @@ export type CategoryId =
   | 'vision'
   | 'browser-vision'
   | 'security'
+  | 'project-management'
+  | 'background-isolation'
   | 'desktop-e2e'
   | 'web-e2e'
   | 'practical-benchmarks';

@@ -1,12 +1,27 @@
 {
-  "name": "Intelligent Resource Management — Deterministic",
-  "description": "Детермінований набір перевірки апаратного виявлення, сумісності моделей, калібрування з імітацією Ollama, контролера ресурсів, вибору й блокування моделі, UI E2E та всіх попередніх детермінованих критеріїв без реальної Ollama.",
+  "name": "Project-Centric UX — Deterministic",
+  "description": "Детермінована перевірка проєктів, перенесення чатів, проєктної пам’яті, вкладень без workspace, прав доступу чату, портального OverlayMenu, ізоляції фонової автономності та попередньої регресії без реальної Ollama.",
   "include": [
     {
       "file": "tsconfig.json"
     },
     {
       "file": "package.json"
+    },
+    {
+      "file": "tests/unit/project-management.test.ts"
+    },
+    {
+      "file": "tests/unit/background-isolation.test.ts"
+    },
+    {
+      "file": "tests/e2e/project-ux-overlay.spec.ts"
+    },
+    {
+      "file": "tests/unit/chat-lifecycle.test.ts"
+    },
+    {
+      "file": "tests/unit/storage.test.ts"
     },
     {
       "file": "tests/unit/resource-management.test.ts"
@@ -16,91 +31,6 @@
     },
     {
       "file": "tests/unit/deterministic-agent-execution.test.ts"
-    },
-    {
-      "file": "tests/unit/agent-execution.test.ts"
-    },
-    {
-      "file": "tests/unit/long-horizon.test.ts"
-    },
-    {
-      "file": "tests/unit/task-budget.test.ts",
-      "scenario": "розраховує ліміт викликів для всіх етапів і резервує виклик фінальної перевірки"
-    },
-    {
-      "file": "tests/unit/task-budget.test.ts",
-      "scenario": "зупиняє план до виклику, зберігає лічильники і відновлює той самий етап текстом після збільшення ліміту"
-    },
-    {
-      "file": "tests/unit/task-budget.test.ts",
-      "scenario": "не обирає між призупиненими планами, а режим без ліміту зупиняє повторені заблоковані виклики"
-    },
-    {
-      "file": "tests/unit/task-budget.test.ts",
-      "scenario": "перерозподіляє адаптивний бюджет у межах стелі та перевіряє резерв до виклику"
-    },
-    {
-      "file": "tests/unit/task-budget.test.ts",
-      "scenario": "однаково вирішує абсолютні та відносні шляхи і відхиляє вихід за корінь"
-    },
-    {
-      "file": "tests/unit/task-budget.test.ts",
-      "scenario": "у режимі без ліміту токенів не відновлює виконання після вичерпання часу"
-    },
-    {
-      "file": "tests/unit/browser-verification.test.ts"
-    },
-    {
-      "file": "tests/unit/adaptive-params.test.ts"
-    },
-    {
-      "file": "tests/unit/chat-lifecycle.test.ts"
-    },
-    {
-      "file": "tests/unit/autonomous-behavior.test.ts",
-      "scenario": "Визначає семантично схожі українські причини WAIT та шаблонні вітання"
-    },
-    {
-      "file": "tests/unit/autonomous-behavior.test.ts",
-      "scenario": "Передає в автономний цикл історію розмов, спогади різних просторів і завершені завдання"
-    },
-    {
-      "file": "tests/unit/autonomous-behavior.test.ts",
-      "scenario": "Дотримується семантики WAIT, REFLECT, REVIEW_MEMORY та CREATE_PROPOSAL і не перетворює WAIT на SEND_MESSAGE"
-    },
-    {
-      "file": "tests/unit/autonomous-behavior.test.ts",
-      "scenario": "Доставляє SEND_MESSAGE у наявний і новий чати, логує причини блокування та керує сповіщеннями"
-    },
-    {
-      "file": "tests/unit/autonomous-behavior.test.ts",
-      "scenario": "Збільшує інтервал при серії схожих WAIT, пропускає зайві виклики моделі та скидає інтервал при новій події"
-    },
-    {
-      "file": "tests/unit/storage.test.ts"
-    },
-    {
-      "file": "tests/unit/skills.test.ts"
-    },
-    {
-      "file": "tests/unit/vision.test.ts",
-      "scenario": "передає зображення моделі, якщо підтримку vision підтверджує лише /api/show"
-    },
-    {
-      "file": "tests/unit/vision.test.ts",
-      "scenario": "відновлює зображення з SQLite і передає їх обом етапам відновленого плану"
-    },
-    {
-      "file": "tests/unit/vision.test.ts",
-      "scenario": "відновлює контрольну точку і Vision в обох етапах тимчасового чату без запису пам’яті"
-    },
-    {
-      "file": "tests/unit/vision.test.ts",
-      "scenario": "передає скриншот із браузерного інструмента агенту окремим мультимодальним повідомленням"
-    },
-    {
-      "file": "tests/unit/vision.test.ts",
-      "scenario": "агент отримує доступ до сайту без простору лише після надання дозволу чату"
     },
     {
       "file": "tools/test-center/tests/registry.test.ts"

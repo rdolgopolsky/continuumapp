@@ -1,10 +1,9 @@
-import { chatMemoryPolicies, chatRetentions, modelName, planTokenLimitSchema } from '../contracts';
+import { chatMemoryPolicies, chatPermissionPresets, chatRetentions, memoryKinds, modes, modelName, planTokenLimitSchema, projectMemoryScopes, settingsSchema, skillActivationModes, skillOrigins, skillScopes, skillTrustLevels, taskGrantSchema, workspacePermissionsSchema } from '../contracts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, lstatSync } from 'node:fs';
 import { join, extname, isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { memoryKinds, modes, settingsSchema, skillActivationModes, skillOrigins, skillScopes, skillTrustLevels, taskGrantSchema, workspacePermissionsSchema } from '../contracts';
 import type { ChatDelete, ActivityEvent, CycleReport, ModelCompatibility, ModelInventoryItem, ModelPerformanceProfile, PlanEvent, State, StreamEvent, WorkspacePermissions } from '../contracts';
 import { BrowserSessionManager, safeUrl } from './browser';
 import { browserState } from './browser-state';
@@ -16,6 +15,7 @@ import { addMemory, retrieve } from './memory';
 import { estimateInitialProfile, isProfileStale, ModelCalibrationService } from './model-calibration';
 import { assessModelCompatibility } from './model-compatibility';
 import { ModelInventoryService } from './model-inventory';
+import { ProjectService, resolveEffectiveChatPermissions } from './projects';
 import { IntelligentResourceController } from './resource-controller';
 import { ResourceScheduler } from './resource-scheduler';
 import { HardwareTelemetryService, metrics } from './resources';
@@ -87,8 +87,9 @@ export function createCore(host:Host) {
     if (error instanceof Error && /locked/u.test(error.message)) throw new Error('Continuum уже працює з цією базою. Закрийте інший екземпляр.');
     throw error;
   }
+  const resourceScheduler = new ResourceScheduler();
   const browser = new BrowserSessionManager(undefined,browserState(store));
-  const lifecycle = new ChatLifecycle(store);
+  const lifecycle = new ChatLifecycle(store, resourceScheduler);
   const maintenance = new Map<string, Promise<void>>();
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let switchingProfile = false;
@@ -108,7 +109,6 @@ export function createCore(host:Host) {
   const hardwareService = new HardwareService();
   const telemetryService = new HardwareTelemetryService();
   const inventoryService = new ModelInventoryService();
-  const resourceScheduler = new ResourceScheduler();
   const resourceController = new IntelligentResourceController();
   let calibrationProgress: { modelName: string; step: string; progress: number } | null = null;
   let changed = () => undefined;
@@ -152,6 +152,13 @@ export function createCore(host:Host) {
     return processManager.list().filter(process => workspaces.has(process.workspaceId));
   }
 
+  const projectService = new ProjectService(
+    store,
+    lifecycle,
+    chatId => runtime.isChatModelLocked(chatId),
+    clean,
+  );
+
   function state(): State {
     const log = store.journal();
     const byKind = (kind:string) => log.filter(item => item.kind === kind);
@@ -165,8 +172,21 @@ export function createCore(host:Host) {
       ...(JSON.parse(item.body) as Omit<CycleReport,'id'|'created'>),
     }));
     return {
-      settings:{...settings,autoStart:host.getAutoStart?.() ?? settings.autoStart}, chats:store.list('chats'), workspaces:store.list('workspaces'), tasks:store.list('tasks'), processes:profileProcesses(), skills:skillsEngine.list(), skillProposals:store.list('skillProposals'), audit:log.slice(0,150), autonomyLog,
-      identity:byKind('identity.reflection').slice(0,100), profile:store.profile, profiles:store.list('profiles'), next:runtime.next, busy:runtime.busy,
+      settings:{...settings,autoStart:host.getAutoStart?.() ?? settings.autoStart},
+      chats:store.list('chats'),
+      projects:projectService.list(true),
+      workspaces:store.listVisibleWorkspaces(),
+      tasks:store.list('tasks'),
+      processes:profileProcesses(),
+      skills:skillsEngine.list(),
+      skillProposals:store.list('skillProposals'),
+      audit:log.slice(0,150),
+      autonomyLog,
+      identity:byKind('identity.reflection').slice(0,100),
+      profile:store.profile,
+      profiles:store.list('profiles'),
+      next:runtime.next,
+      busy:runtime.busy,
       analytics:{cycles:byKind('cycle.start').length,messages:byKind('cycle.message').length,proposals:byKind('cycle.proposal').length,errors:byKind('generation.error').length+byKind('cycle.error').length,memories:store.list('memory').length,tokens,tokensPerSecond:time ? tokens/(time/1e9) : null,started:store.item('profiles',store.profile).created},
     };
   }
@@ -290,6 +310,7 @@ export function createCore(host:Host) {
       ...(inventory.length ? { inventory, compatibilities, profiles } : {}),
       calibrationActive: calibrationProgress,
       scheduler: resourceScheduler.snapshot(),
+      inferenceTelemetry: resourceScheduler.telemetry(),
     };
   });
   bind('hardware',noArg,async () => {
@@ -388,17 +409,148 @@ export function createCore(host:Host) {
     changed();
     return state();
   });
-  bind('new-chat',id.or(z.literal('')).optional(),workspace => {
-    if (workspace) store.item('workspaces',workspace);
-    const chat = runtime.chat(workspace, 'Новий чат', false, false, store.settings().model);
+  const newChatArg = z.union([
+    id,
+    z.literal(''),
+    z.strictObject({ workspace: id.or(z.literal('')).optional(), projectId: id.nullable().optional() }),
+  ]).optional();
+  function parseNewChatArg(raw: z.output<typeof newChatArg>) {
+    if (!raw || typeof raw === 'string') return { workspace: raw ?? '', projectId: null as string | null };
+    return { workspace: raw.workspace ?? '', projectId: raw.projectId ?? null };
+  }
+  bind('new-chat',newChatArg,raw => {
+    const parsed = parseNewChatArg(raw);
+    if (parsed.projectId) {
+      const chat = projectService.createChatInProject(parsed.projectId, {
+        workspace: parsed.workspace,
+        fallbackModel: store.settings().model,
+      });
+      changed();
+      return chat;
+    }
+    if (parsed.workspace) store.item('workspaces',parsed.workspace);
+    const chat = runtime.chat(parsed.workspace, 'Новий чат', false, false, store.settings().model);
     changed();
     return chat;
   });
-  bind('new-temporary-chat',id.or(z.literal('')).optional(),workspace => {
-    if (workspace) store.item('workspaces', workspace);
-    const chat = runtime.chat(workspace, 'Новий чат', false, true, store.settings().model);
+  bind('new-temporary-chat',newChatArg,raw => {
+    const parsed = parseNewChatArg(raw);
+    if (parsed.projectId) {
+      const chat = projectService.createChatInProject(parsed.projectId, {
+        workspace: parsed.workspace,
+        temporary: true,
+        fallbackModel: store.settings().model,
+      });
+      changed();
+      return chat;
+    }
+    if (parsed.workspace) store.item('workspaces', parsed.workspace);
+    const chat = runtime.chat(parsed.workspace, 'Новий чат', false, true, store.settings().model);
     changed();
     return chat;
+  });
+  bind('projects',noArg,() => projectService.list(true));
+  bind('create-project',z.strictObject({
+    name: z.string().trim().min(1).max(120),
+    description: z.string().max(1000).optional(),
+    instructions: z.string().max(12000).optional(),
+    workspaceId: id.optional(),
+    defaultModel: modelName.nullable().optional(),
+    memoryScope: z.enum(projectMemoryScopes).optional(),
+    defaultMemoryPolicy: z.enum(chatMemoryPolicies).optional(),
+    defaultPermissionPreset: z.enum(chatPermissionPresets).optional(),
+    defaultPermissions: workspacePermissionsSchema.optional(),
+  }),input => {
+    const project = projectService.create(input);
+    changed();
+    return project;
+  });
+  bind('update-project',z.strictObject({
+    id,
+    name: z.string().trim().min(1).max(120).optional(),
+    description: z.string().max(1000).optional(),
+    instructions: z.string().max(12000).optional(),
+    pinned: z.boolean().optional(),
+    collapsed: z.boolean().optional(),
+    archived: z.boolean().optional(),
+    defaultModel: modelName.nullable().optional(),
+    memoryScope: z.enum(projectMemoryScopes).optional(),
+    defaultMemoryPolicy: z.enum(chatMemoryPolicies).optional(),
+    defaultPermissionPreset: z.enum(chatPermissionPresets).optional(),
+    defaultPermissions: workspacePermissionsSchema.optional(),
+    skillIds: z.array(id).max(30).optional(),
+  }),input => {
+    projectService.update(input);
+    if (input.archived !== undefined) runtime.cancelBackground();
+    changed();
+    return state();
+  });
+  bind('delete-project',z.strictObject({
+    id,
+    mode: z.enum(['keep_chats', 'delete_chats']),
+    memoryMode: z.enum(['keep', 'forget', 'select']).optional(),
+    keepIds: z.array(id).max(10000).optional(),
+    cancelActive: z.boolean().optional(),
+  }),async input => {
+    await projectService.deleteProject(input);
+    runtime.cancelBackground();
+    changed();
+    return state();
+  });
+  bind('project-workspace',z.strictObject({ projectId: id, workspaceId: id, action: z.enum(['attach', 'detach']) }),input => {
+    if (input.action === 'attach') projectService.attachWorkspace(input.projectId, input.workspaceId);
+    else projectService.detachWorkspace(input.projectId, input.workspaceId);
+    changed();
+    return state();
+  });
+  bind('project-resource',z.strictObject({
+    projectId: id,
+    action: z.enum(['add', 'remove']),
+    path: path.optional(),
+    resourceId: id.optional(),
+  }),async input => {
+    if (input.action === 'add') {
+      let targetPath = input.path?.trim() ?? '';
+      if (!targetPath) {
+        const picked = await host.pick('files');
+        if (!picked.length) return state();
+        targetPath = picked[0];
+      }
+      projectService.addResource(input.projectId, targetPath);
+    } else {
+      if (!input.resourceId) throw new Error('Вкажіть ресурс для видалення.');
+      projectService.removeResource(input.projectId, input.resourceId);
+    }
+    changed();
+    return state();
+  });
+  bind('move-chat',z.strictObject({
+    chatId: id,
+    projectId: id.nullable(),
+    newProjectName: z.string().trim().min(1).max(120).optional(),
+    workspaceAction: z.enum(['keep', 'detach', 'bind']).optional(),
+    bindWorkspaceId: id.optional(),
+  }),input => {
+    projectService.moveChat(input);
+    runtime.cancelBackground();
+    changed();
+    return state();
+  });
+  bind('chat-permissions',z.strictObject({
+    chatId: id,
+    preset: z.enum(chatPermissionPresets),
+    permissions: workspacePermissionsSchema.optional(),
+    grantWorkspace: z.boolean().optional(),
+  }),input => {
+    const updated = projectService.setChatPermissions(input);
+    const space = updated.workspace ? store.find('workspaces', updated.workspace) : undefined;
+    const effective = resolveEffectiveChatPermissions(updated, space);
+    if (!effective.devServer) runtime.revokeChatDevProcesses(updated.id);
+    if (space && !effective.terminal && !effective.edit && !effective.create) {
+      runtime.notifyActivity('оновлення дозволів чату');
+    }
+    changed();
+    return state();
   });
   bind('update-chat',z.strictObject({chat:id,title:z.string().trim().min(1).max(120).optional(),pinned:z.boolean().optional(),archived:z.boolean().optional(),memoryPolicy:z.enum(chatMemoryPolicies).optional(),retention:z.enum(chatRetentions).optional()}),input => {
     if (maintenance.has(input.chat)) throw new Error('Триває операція з чатом.');
@@ -524,6 +676,33 @@ export function createCore(host:Host) {
   });
   bind('stop',noArg,() => runtime.cancel());
   bind('emergency',noArg,emergency);
+  function addAttachments(files:string[]) {
+    if (files.some(file => !isAbsolute(file))) throw new Error('Вкажіть абсолютний шлях.');
+    const items: Array<{ path: string; name: string; size: number; ext: string }> = [];
+    for (const file of files) {
+      const space = pickWorkspace(file);
+      if (space.directory) throw new Error('Додавайте папки через робочий простір.');
+      const resolved = projectPath(space, '', 'read');
+      const stat = lstatSync(resolved);
+      selectedAttachments.add(space.root);
+      items.push({ path: space.root, name: space.name, size: stat.size, ext: extname(resolved).toLowerCase() });
+    }
+    return items;
+  }
+  bind('pick-attachments',noArg,async () => {
+    const files = await host.pick('files');
+    return addAttachments(files);
+  });
+  bind('pick-attachment-paths',z.object({ paths: z.array(path).min(1).max(6) }),input => {
+    if (!host.directPaths) throw new Error('Потрібен системний діалог.');
+    return addAttachments(input.paths);
+  });
+  bind('legacy-workspace-audit',noArg,() => store.auditLegacyWorkspaces());
+  bind('migrate-legacy-workspaces',z.strictObject({ hideAttachmentWorkspaceIds: z.array(id).max(500) }),input => {
+    store.hideLegacyAttachmentWorkspaces(input.hideAttachmentWorkspaceIds);
+    changed();
+    return state();
+  });
   bind('pick',z.enum(['folder','files']),async kind => {
     const files = await host.pick(kind);
     return addWorkspace(files,kind);
@@ -585,12 +764,13 @@ export function createCore(host:Host) {
   bind('memory',z.string().max(500),async query => {
     const all = store.memoryRecords();
     if (!query.trim()) return all;
-    return runtime.busy ? all.filter(item => usableMemory(item) && store.lexical(query).includes(item.id)) : retrieve(store,query,null,foreground.signal,true);
+    return runtime.busy ? all.filter(item => usableMemory(item) && store.lexical(query).includes(item.id)) : retrieve(store,query,null,foreground.signal,true,{ includeAllProjects: true });
   });
-  bind('add-memory',z.object({kind:z.enum(memoryKinds),text:z.string().trim().min(1).max(6000),workspace:id.or(z.literal(''))}),input => {
+  bind('add-memory',z.object({kind:z.enum(memoryKinds),text:z.string().trim().min(1).max(6000),workspace:id.or(z.literal('')),projectId:id.nullable().optional()}),input => {
     if (maintenance.size) throw new Error('Триває операція з чатом.');
     if (input.workspace) store.item('workspaces',input.workspace);
-    addMemory(store,input.kind,input.text,'Користувач',input.workspace);
+    if (input.projectId) projectService.get(input.projectId);
+    addMemory(store,input.kind,input.text,'Користувач',input.workspace,'',undefined,input.projectId ?? null);
     runtime.notifyActivity('новий запис пам’яті');
     changed();
   });

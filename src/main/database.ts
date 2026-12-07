@@ -2,11 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { settingsSchema } from '../contracts';
-import type { AgentRun, Audit, Chat, ExecutionPlan, HardwareProfile, Memory, Message, ModelPerformanceProfile, Profile, Revision, Settings, SkillProposal, SkillRecord, SkillRevision, Task, Workspace } from '../contracts';
+import type { AgentRun, Audit, Chat, ExecutionPlan, HardwareProfile, LegacyWorkspaceClassification, Memory, Message, ModelPerformanceProfile, Profile, Project, Revision, Settings, SkillProposal, SkillRecord, SkillRevision, Task, Workspace } from '../contracts';
 import type { ImageAttachment } from '../contracts';
 import { memorySources, usableMemory } from './chat-privacy';
 
-type Tables = { chats: Chat; messages: Message; workspaces: Workspace; tasks: Task; memory: Memory; revisions: Revision; profiles: Profile; runs: AgentRun; plans: ExecutionPlan; skills: SkillRecord; skillRevisions: SkillRevision; skillProposals: SkillProposal };
+type Tables = { chats: Chat; messages: Message; workspaces: Workspace; projects: Project; tasks: Task; memory: Memory; revisions: Revision; profiles: Profile; runs: AgentRun; plans: ExecutionPlan; skills: SkillRecord; skillRevisions: SkillRevision; skillProposals: SkillProposal };
 type Row = { data: string };
 
 export class Store {
@@ -49,6 +49,87 @@ export class Store {
     this.profile = available.find(profile => profile.id === activeProfile)?.id ?? available[0].id;
     if (activeProfile !== this.profile) this.set('activeProfile', this.profile);
     this.migrateSettings();
+    this.migrateWorkspaces();
+  }
+
+  migrateWorkspaces() {
+    const savedProfile = this.profile;
+    try {
+      for (const profile of this.list('profiles')) {
+        this.profile = profile.id;
+        for (const ws of this.list('workspaces')) {
+          if (ws.origin) continue;
+          if (ws.directory === 1) {
+            this.put('workspaces', { ...ws, origin: 'folder' });
+          } else if (ws.mode !== 'chat' || ws.background) {
+            this.put('workspaces', { ...ws, origin: 'explicit_file' });
+          }
+        }
+      }
+    } finally {
+      this.profile = savedProfile;
+    }
+  }
+
+  listVisibleWorkspaces(): Workspace[] {
+    return this.list('workspaces').filter(ws => ws.origin !== 'attachment_legacy');
+  }
+
+  auditLegacyWorkspaces(): LegacyWorkspaceClassification[] {
+    const plans = this.list('plans');
+    const chats = this.list('chats');
+    const tasks = this.list('tasks');
+    const attachmentPattern = /\.(?:png|jpe?g|webp|gif|bmp|pdf|txt|md|csv|json|log)$/iu;
+    return this.list('workspaces')
+      .filter(ws => ws.origin !== 'attachment_legacy')
+      .map(ws => {
+        const referencedByActivePlan = plans.some(
+          p => p.workspaceId === ws.id && ['planning', 'running', 'paused', 'verifying'].includes(p.status),
+        );
+        const referencedByChats = chats.filter(c => c.workspace === ws.id).length;
+        const hasTaskGrant = tasks.some(t => t.grant?.workspace === ws.id);
+        let kind: LegacyWorkspaceClassification['kind'] = 'ambiguous';
+        if (ws.directory === 1 || ws.origin === 'folder') {
+          kind = 'folder';
+        } else if (ws.origin === 'explicit_file' || hasTaskGrant) {
+          kind = 'explicit_file';
+        } else if (
+          ws.directory === 0 &&
+          ws.background === 0 &&
+          !referencedByActivePlan &&
+          referencedByChats === 0 &&
+          (ws.mode === 'chat' || ws.mode === 'read') &&
+          attachmentPattern.test(ws.root)
+        ) {
+          kind = 'attachment_artifact';
+        } else if (ws.mode !== 'chat') {
+          kind = 'explicit_file';
+        }
+        return {
+          workspaceId: ws.id,
+          name: ws.name,
+          root: ws.root,
+          kind,
+          referencedByActivePlan,
+          referencedByChats,
+        };
+      });
+  }
+
+  hideLegacyAttachmentWorkspaces(ids: string[]): string[] {
+    const hidden: string[] = [];
+    const auditMap = new Map(this.auditLegacyWorkspaces().map(item => [item.workspaceId, item]));
+    this.transaction(() => {
+      for (const id of ids) {
+        const ws = this.find('workspaces', id);
+        const info = auditMap.get(id);
+        if (!ws || !info) continue;
+        if (info.referencedByActivePlan || ws.directory === 1) continue;
+        this.put('workspaces', { ...ws, origin: 'attachment_legacy' });
+        hidden.push(id);
+      }
+    });
+    return hidden;
   }
 
   migrateSettings() {

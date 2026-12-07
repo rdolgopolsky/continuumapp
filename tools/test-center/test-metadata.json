@@ -282,6 +282,17 @@
       }
     }
   },
+  "tests/e2e/project-ux-overlay.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "project-management",
+      "web-e2e"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "requiredRegression": true
+  },
   "tests/e2e/resource-management.spec.ts": {
     "testType": "web-e2e",
     "categories": [
@@ -410,6 +421,31 @@
     "categories": [
       "browser"
     ]
+  },
+  "tests/unit/background-autonomy-ab-live.test.ts": {
+    "testType": "integration",
+    "categories": [
+      "background-isolation",
+      "autonomy",
+      "live-ollama"
+    ],
+    "dependencies": [
+      "ollama"
+    ],
+    "envFlags": [
+      "CONTINUUM_LIVE_TESTS"
+    ],
+    "timeoutMs": 180000
+  },
+  "tests/unit/background-isolation.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "background-isolation",
+      "resource-management",
+      "autonomy"
+    ],
+    "dependencies": [],
+    "requiredRegression": true
   },
   "tests/unit/calibration-live.test.ts": {
     "testType": "integration",
@@ -634,6 +670,16 @@
         "requiredRegression": true
       }
     }
+  },
+  "tests/unit/project-management.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "project-management",
+      "memory",
+      "security"
+    ],
+    "dependencies": [],
+    "requiredRegression": true
   },
   "tests/unit/runtime.integration.test.ts": {
     "testType": "integration",

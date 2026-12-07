@@ -1,0 +1,9 @@
+{
+  "name": "Background Autonomy — A/B Comparison",
+  "description": "Опційне порівняльне live-тестування інтерактивного виконання із вимкненою та увімкненою фоновою автономністю на реальній Ollama (CONTINUUM_LIVE_TESTS=1).",
+  "include": [
+    {
+      "file": "tests/unit/background-autonomy-ab-live.test.ts"
+    }
+  ]
+}

@@ -11,12 +11,14 @@ export function writesMemory(chat: Chat) {
   return !chat.temporary && !chat.deleting && (policy === 'normal' || policy === 'write-only');
 }
 
-export function schedulerChat(chat: Chat) {
-  return writesMemory(chat) && !chat.archived;
+export function schedulerChat(chat: Chat, store?: Store) {
+  if (!writesMemory(chat) || chat.archived) return false;
+  if (chat.projectId && store?.find('projects', chat.projectId)?.archivedAt) return false;
+  return true;
 }
 
 export function schedulerMessages(store: Store): Message[] {
-  const ids = new Set(store.list('chats').filter(schedulerChat).map(chat => chat.id));
+  const ids = new Set(store.list('chats').filter(chat => schedulerChat(chat, store)).map(chat => chat.id));
   return store.list('messages').filter(message => ids.has(message.chat) && !message.private);
 }
 

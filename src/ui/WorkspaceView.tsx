@@ -1,27 +1,11 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { ChevronRight, File, Folder, Search, ShieldCheck, ShieldOff, Square, TerminalSquare } from 'lucide-react';
 import { fullWorkspacePermissions, modes, permissionsForMode } from '../contracts';
-import type { Entry, ManagedProcess, Revision, TerminalAction, Workspace, WorkspacePermissionKey, WorkspacePermissions } from '../contracts';
-import { access, api, date } from './controls';
+import type { Entry, LegacyWorkspaceClassification, ManagedProcess, Revision, TerminalAction, Workspace, WorkspacePermissions } from '../contracts';
+import { access, api, date, permissionLabels } from './controls';
 import type { Run } from './controls';
 
 const Editor = lazy(() => import('./Editor'));
-
-const permissionLabels: Array<[WorkspacePermissionKey, string, boolean]> = [
-  ['read', 'Читання файлів', false],
-  ['search', 'Пошук файлів', false],
-  ['create', 'Створення файлів', false],
-  ['edit', 'Редагування файлів', false],
-  ['mkdir', 'Створення папок', true],
-  ['move', 'Переміщення та перейменування', true],
-  ['delete', 'Видалення файлів', true],
-  ['terminal', 'Виконання локальних команд', true],
-  ['git', 'Робота з Git', true],
-  ['install', 'Встановлення залежностей', true],
-  ['devServer', 'Запуск development-серверів', true],
-  ['testBuild', 'Запуск тестів і збірок', true],
-  ['network', 'Дозволені мережеві ресурси', false],
-];
 
 export type FileTarget = Entry & { revisionId?: string; diff?: boolean };
 
@@ -69,6 +53,8 @@ export function WorkspaceView({
   const [command, setCommand] = useState<TerminalAction>('git-status');
   const [output, setOutput] = useState('');
   const [activeLogId, setActiveLogId] = useState<string>();
+  const [legacyAudit, setLegacyAudit] = useState<LegacyWorkspaceClassification[]>();
+  const [selectedLegacy, setSelectedLegacy] = useState<string[]>([]);
 
   const effective = space ? (space.permissions ?? permissionsForMode(space.mode, Boolean(space.directory))) : undefined;
   const allowRead = Boolean(effective?.read);
@@ -107,7 +93,49 @@ export function WorkspaceView({
   );
 
   return <>
-    <div className="toolbar"><button className="button button--primary" onClick={() => pick(true)}><Folder size={16} />Додати папку</button><button className="button" onClick={() => pick(false)}><File size={16} />Додати файли</button></div>
+    <div className="toolbar"><button className="button button--primary" onClick={() => pick(true)}><Folder size={16} />Додати папку</button><button className="button" onClick={() => pick(false)}><File size={16} />Додати файли</button>{api.legacyWorkspaceAudit && <button type="button" className="button" onClick={() => void run(async () => { const rows = await api.legacyWorkspaceAudit!(); setLegacyAudit(rows); setSelectedLegacy(rows.filter(r => r.kind === 'attachment_artifact').map(r => r.workspaceId)); })}>Перевірити застарілі вкладення</button>}</div>
+    {legacyAudit && (
+      <div className="card workspace__legacy">
+        <div className="card__heading">
+          <strong>Аудит застарілих записів просторів</strong>
+          <small>Файли на диску не видаляються — приховується лише помилкова категорія «Робочий простір» для вкладень.</small>
+        </div>
+        {legacyAudit.filter(r => r.kind === 'attachment_artifact').length === 0 ? (
+          <p className="muted">Застарілих вкладень, записаних як робочі простори, не виявлено.</p>
+        ) : <>
+          <div className="project-view__list">
+            {legacyAudit.filter(r => r.kind === 'attachment_artifact').map(row => (
+              <label className="card--row" key={row.workspaceId}>
+                <input
+                  type="checkbox"
+                  checked={selectedLegacy.includes(row.workspaceId)}
+                  onChange={event => {
+                    setSelectedLegacy(prev => event.target.checked ? [...prev, row.workspaceId] : prev.filter(id => id !== row.workspaceId));
+                  }}
+                />
+                <span><strong>{row.name}</strong> · {row.root}{row.referencedByActivePlan ? ' (активний план — спочатку завершіть або призупиніть)' : ''}</span>
+              </label>
+            ))}
+          </div>
+          {api.migrateLegacyWorkspaces && (
+            <div className="toolbar">
+              <button
+                type="button"
+                className="button button--primary"
+                disabled={selectedLegacy.length === 0}
+                onClick={() => void run(async () => {
+                  await api.migrateLegacyWorkspaces!({ hideAttachmentWorkspaceIds: selectedLegacy });
+                  setLegacyAudit(undefined);
+                })}
+              >
+                Приховати вибрані вкладення зі списку просторів ({selectedLegacy.length})
+              </button>
+              <button type="button" className="button" onClick={() => setLegacyAudit(undefined)}>Закрити</button>
+            </div>
+          )}
+        </>}
+      </div>
+    )}
     <div className="toolbar">{items.map(item => <button className={space?.id === item.id ? 'button button--primary' : 'button'} key={item.id} onClick={() => { choose(item); setFolder(''); setPath(undefined); setOutput(''); }}>{item.name}</button>)}</div>
     {space && effective && <div className="card">
       <div className="card__heading"><strong>{space.name}</strong><small>{space.root}</small></div>

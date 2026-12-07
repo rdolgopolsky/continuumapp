@@ -69,8 +69,23 @@ export async function connectWeb():Promise<Continuum> {
     state:() => post('state'),
     copyText:text => copyWebText(text),
     settings:value => post('settings',value),
-    newChat:workspace => post('new-chat',workspace),
-    newTemporaryChat: workspace => post('new-temporary-chat', workspace),
+    newChat:(workspace, projectId) => post('new-chat',{ workspace: workspace ?? '', projectId: projectId ?? null }),
+    newTemporaryChat: (workspace, projectId) => post('new-temporary-chat', { workspace: workspace ?? '', projectId: projectId ?? null }),
+    projects: () => post('projects'),
+    createProject: input => post('create-project', input),
+    updateProject: input => post('update-project', input),
+    deleteProject: input => post('delete-project', input),
+    projectWorkspace: input => post('project-workspace', input),
+    projectResource: input => post('project-resource', input),
+    moveChat: input => post('move-chat', input),
+    chatPermissions: input => post('chat-permissions', input),
+    async pickAttachments() {
+      const value = window.prompt('Абсолютні шляхи файлів вкладень (через кому або новий рядок)');
+      const paths = value ? value.split(/[\r\n,]+/u).map(item => item.trim()).filter(Boolean) : [];
+      return paths.length ? post('pick-attachment-paths', { paths }) : [];
+    },
+    legacyWorkspaceAudit: () => post('legacy-workspace-audit'),
+    migrateLegacyWorkspaces: input => post('migrate-legacy-workspaces', input),
     updateChat: input => post('update-chat', input),
     previewChatDeletion: chat => post('preview-chat-deletion', chat),
     deleteChat: input => post('delete-chat', input),

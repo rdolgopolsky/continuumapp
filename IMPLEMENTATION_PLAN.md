@@ -1,5 +1,56 @@
 # План реалізації Continuum
 
+# Project-Centric UX, Chat Permission Management & Background Isolation
+
+Початковий стан: гілка `main`, контрольна точка `016d14baad1e5249a1427b8fa788ce36cde4452e`, підтверджений детермінований відбиток `sha256:af2d60500eaa81c1e951eeec7f3a32dbf7bf13fbdba13984eeff8771dfc88804`.
+
+## Етап 1 — Аудит наявних сутностей і зв’язків
+
+| Сутність | Поточний стан | Виявлена проблема | Рішення |
+|---|---|---|---|
+| `Project` | Відсутня | Немає групування чатів, власних інструкцій, налаштувань пам’яті/дозволів/моделі проєкту | Створити `Project` у `contracts.ts`, табличний вид `projects` у `Store`, спільний `ProjectService` |
+| `Chat` (`src/ui/ChatLifecycle.tsx`, `src/contracts.ts`) | Плоский список закріплених і звичайних чатів | Чати не мають `projectId`, не можна переносити між проєктами | Додати `projectId`, `permissionPolicy`, секції «Проєкти» + «Звичайні чати» без дублювання |
+| `Attachment` vs `Workspace` (`src/ui/App.tsx`, `src/main/core.ts`) | Кнопка скріпки викликає `api.pick('files')` → `addWorkspace(files, 'files')` | Кожне прикріплене PNG/текстове вкладення створює запис у списку робочих просторів | Додати окремий `pick-attachments`, не створювати `Workspace` для вкладень, мігрувати legacy |
+| Контекстні меню (`src/ui/ChatLifecycle.tsx`, `src/ui/style.scss`) | `.chat-history__actions` рендериться всередині `.chat-history__row` | Меню розсуває потік документа та зміщує нижні чати | Єдиний `OverlayMenu` через React Portal (`#continuum-overlay-root`) з collision/flip/scroll |
+| Дозволи чату | Налаштовуються лише глобально у `WorkspaceView` | Користувач не може змінити режим доступу прямо в чаті | Додати пресети (`none`/`read_only`/`ask`/`full`/`custom`) у чат з перетином ефективних прав і переперевіркою перед інструментами |
+
+## Етап 2 — Аудит ізоляції фонових операцій
+
+Перевірено всі точки виклику Ollama (`/api/chat` та `/api/embed`):
+
+| Шлях виклику | Джерело | Поточна координація | Висновок і виправлення |
+|---|---|---|---|
+| `Runtime.generate()` (`runtime.ts:1772`) | Інтерактивний чат / `AgentRun` | Через `ResourceScheduler` (`interactive_chat`, 100) | Перевірено; передавати `runId` та `model` у телеметрію черги |
+| `Runtime.completePlanCall()` (`runtime.ts:2561`) | Етапи `ExecutionPlan` | Увесь `executeLongHorizonPlan` / `runLongHorizonResume` утримує слот `interactive_chat`/`plan_resume` | Гарантовано не пускає фонову автономність між етапами плану |
+| `Runtime.tick()` + `runApprovedTask()` (`runtime.ts:4783,5083,5110,5129`) | Автономний цикл | Перевіряв лише `this.active || hasHigherPriorityDemand`, без реєстрації в черзі `ResourceScheduler` | Провести весь `tick()` через `scheduler.schedule({ kind: 'background_autonomy' })` із телеметрією |
+| `ChatLifecycle.consolidate()` (`chat-lifecycle.ts:102`) | Консолідація при видаленні / перетворенні | Викликав `complete()` напряму, в обхід `ResourceScheduler` | Маршрутизувати через `scheduler.schedule({ kind: 'memory_consolidation' })` |
+| `ModelCalibrationService.calibrate()` (`model-calibration.ts:189`) | Калібрування | Через `ResourceScheduler` (`calibration`, 10) з `cancelPreemptible` | Коректно; доповнити телеметрією черги |
+| `retrieve()` (`memory.ts:55`) | Пошук пам’яті (`embeddings`) | Використовується лише під час поточного завдання чи пошуку користувача | Дозволено як частина активного завдання; у проєкті застосовується `MemoryScope` до пошуку |
+
+## Послідовність 17 етапів
+
+| Етап | Статус | Залежності | Результат |
+|---|---|---|---|
+| Етап 1. Аудит наявних сутностей і зв’язків | Виконано | Checkpoint `016d14b` | Зафіксовано причини створення Workspace із вкладень і зміщення меню. |
+| Етап 2. Аудит ізоляції фонових операцій | Виконано | Етап 1 | Телеметрія `ResourceScheduler`, інтеграція `tick()` та `consolidate()`. |
+| Етап 3. Контракти `Project` | Виконано | Етапи 1–2 | `src/contracts.ts` (`Project`, `ChatPermissionPolicy`, `InferenceTelemetryEvent`). |
+| Етап 4. SQLite та міграція | Виконано | Етап 3 | `src/main/database.ts`: `projects`, класифікація та міграція legacy-просторів. |
+| Етап 5. `ProjectService` | Виконано | Етапи 3–4 | `src/main/projects.ts`: CRUD проєктів, ресурсів і перевірка власності профілю. |
+| Етап 6. Прив’язка чатів до проєктів | Виконано | Етап 5 | `Chat.projectId`, успадкування налаштувань проєкту, ізоляція незалежних чатів. |
+| Етап 7. Контекст і пам’ять проєктів | Виконано | Етапи 5–6 | `global_and_project` / `project_only` / `none`, знімок інструкцій проєкту. |
+| Етап 8. Налаштування проєктів | Виконано | Етапи 5–7 | `src/ui/ProjectView.tsx` (Основні, Простори, Ресурси, Модель, Пам’ять, Skills, Доступи). |
+| Етап 9. Project-Centric Navigation | Виконано | Етапи 6, 8 | Бічна панель («Проєкти», «Звичайні чати», «Архів»), хлібні крихти у заголовку. |
+| Етап 10. Перенесення та архівування чатів | Виконано | Етапи 5–9 | Перенесення без втрати історії/вкладень, блокування активних планів, видалення проєкту. |
+| Етап 11. Розділення вкладень і просторів | Виконано | Етапи 3–5 | `pick-attachments` без створення Workspace, ресурси проєкту. |
+| Етап 12. Chat Permission Management | Виконано | Етапи 3, 5 | Ефективні права у `runtime.ts`, 5 пресетів і гранулярні права в чаті. |
+| Етап 13. Overlay та позиціонування меню | Виконано | Етап 1 | `src/ui/OverlayMenu.tsx` (React Portal, flip/shift/max-height, фокус, клавіатура). |
+| Етап 14. Інтеграція з Electron та Web API | Виконано | Етапи 3–13 | `core.ts`, `preload.ts`, `web-api.ts`, `App.tsx`, `style.scss`. |
+| Етап 15. Детерміновані регресійні тести | Виконано | Етапи 2–14 | `background-isolation.test.ts`, `project-management.test.ts`, `project-ux-overlay.spec.ts`, A/B live. |
+| Етап 16. Інтеграція з Test Center | Виконано | Етап 15 | Категорії `project-management` / `background-isolation`, метадані, 3 рекомендовані набори у `tools/test-center/`. |
+| Етап 17. Документація та статична перевірка | Виконано | Етапи 1–16 | `PROJECT_STATUS.md`, `IMPLEMENTATION_PLAN.md`, `README.md`, `tsc`, `registry`, `diff --check`. |
+
+---
+
 # Intelligent Resource Management, Model Selection & Settings Simplification
 
 Початковий стан: гілка `main`, контрольна точка `f9f689e0a0e74e7b49d44765aa9472fac9a36ccd`, відбиток `sha256:bed89a6fa48c203efe34740825d6e87bb64e533e888e1d76c501b7ecdf222c7a`.

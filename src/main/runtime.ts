@@ -67,6 +67,10 @@ import {
   mergeCriteria,
   RepeatedErrorGuard,
 } from './execution-criteria';
+import {
+  resolveChatEffectiveMemoryScope,
+  resolveEffectiveChatPermissions,
+} from './projects';
 import { addMemory, autonomousMemories, retrieve } from './memory';
 import { complete, inspectModelCapabilities, models } from './ollama';
 import type { ChatInput, Tool } from './ollama';
@@ -408,6 +412,12 @@ function offeredTools(space: Workspace | undefined, supportsTools: boolean, hasS
 
 function effectivePermissions(space: Workspace): WorkspacePermissions {
   return space.permissions ?? permissionsForMode(space.mode, Boolean(space.directory));
+}
+
+function applyChatPermissionsToSpace(chat: Chat | undefined, space: Workspace | undefined): Workspace | undefined {
+  if (!space) return undefined;
+  if (!chat) return space;
+  return { ...space, permissions: resolveEffectiveChatPermissions(chat, space) };
 }
 
 function operationMeta(toolName: string, args: Record<string, unknown>): { label: string; target?: string } {
@@ -1008,8 +1018,18 @@ export class Runtime {
   }
 
   private schedulerTasks() {
-    const allowed = new Set(this.db.list('chats').filter(schedulerChat).map(chat => chat.id));
+    const allowed = new Set(this.db.list('chats').filter(chat => schedulerChat(chat, this.db)).map(chat => chat.id));
     return this.db.list('tasks').filter(task => !task.private && (!task.sourceChatId || allowed.has(task.sourceChatId)) && (!task.result?.chat || allowed.has(task.result.chat)));
+  }
+
+  revokeChatDevProcesses(chatId: string) {
+    if (!this.processManager) return;
+    const chat = this.db.find('chats', chatId);
+    if (!chat?.workspace) return;
+    const owner = this.db.profile + ':' + chatId;
+    for (const proc of this.processManager.forOwner(chat.workspace, owner)) {
+      this.processManager.stopForOwner(chat.workspace, proc.id, owner);
+    }
   }
 
   cancelBackground() {
@@ -1070,7 +1090,7 @@ export class Runtime {
   private contextFingerprint() {
     const tasks = this.schedulerTasks();
     const messages = schedulerMessages(this.db);
-    const memories = this.db.list('memory').filter(usableMemory);
+    const memories = this.db.list('memory').filter(item => usableMemory(item) && !item.projectId);
     const activity = this.db.get<ActivityState>('activity:' + this.db.profile);
     const openSig = tasks.filter(item => item.status === 'open').map(item => item.id + ':' + item.title + ':' + JSON.stringify(item.grant ?? null)).join('|');
     const doneSig = tasks.filter(item => item.status === 'done').slice(0, 4).map(item => item.id + ':' + (item.result?.finished ?? 0)).join('|');
@@ -1094,18 +1114,40 @@ export class Runtime {
     return task;
   }
 
-  chat(workspace = '', title = 'Новий чат', autonomous = false, temporary = false, explicitModel?: string): Chat {
+  chat(
+    workspace = '',
+    title = 'Новий чат',
+    autonomous = false,
+    temporary = false,
+    explicitModel?: string,
+    options: { projectId?: string | null; permissionPolicy?: Chat['permissionPolicy']; memoryPolicy?: Chat['memoryPolicy'] } = {},
+  ): Chat {
     const now = Date.now();
+    const project = options.projectId ? this.db.find('projects', options.projectId) : undefined;
+    const resolvedModel = explicitModel ?? project?.defaultModel ?? undefined;
+    const resolvedMemoryPolicy = temporary
+      ? 'isolated'
+      : options.memoryPolicy ?? project?.defaultMemoryPolicy;
+    const resolvedPermissionPolicy = options.permissionPolicy ?? (project
+      ? {
+          preset: project.defaultPermissionPreset,
+          ...(project.defaultPermissions ? { permissions: { ...project.defaultPermissions } } : {}),
+          updatedAt: now,
+        }
+      : undefined);
     return this.db.put('chats', {
       id: randomUUID(),
       workspace,
+      ...(options.projectId ? { projectId: options.projectId } : {}),
       title,
       autonomous: Number(autonomous),
       unread: Number(autonomous),
       created: now,
       autonomousAt: autonomous ? now : undefined,
-      ...(explicitModel ? { model: explicitModel, modelSelectedAt: now } : {}),
-      ...(temporary ? { temporary, retention: 'manual', memoryPolicy: 'isolated' } : {}),
+      ...(resolvedModel ? { model: resolvedModel, modelSelectedAt: now } : {}),
+      ...(temporary ? { temporary, retention: 'manual' } : {}),
+      ...(resolvedMemoryPolicy ? { memoryPolicy: resolvedMemoryPolicy } : {}),
+      ...(resolvedPermissionPolicy ? { permissionPolicy: resolvedPermissionPolicy } : {}),
     });
   }
 
@@ -1280,6 +1322,7 @@ export class Runtime {
         await this.scheduler.schedule({
           kind: 'plan_resume',
           label: 'plan:' + planId,
+          model: this.db.item('plans', planId).modelBinding?.modelName ?? this.db.item('chats', chatId).model ?? this.db.settings().model,
           run: () => this.run(false, signal => this.resumeQueuedPlan(planId, signal), chatId),
         });
       } finally {
@@ -1293,8 +1336,9 @@ export class Runtime {
     this.db.assertChatOpen(plan.chatId);
     if (plan.revokedContext) throw new Error('Джерело контексту плану видалено. Створіть новий план.');
     if (plan.status !== 'paused') throw new Error('Для відновлення план має бути призупинено.');
-    const space = this.db.item('workspaces', plan.workspaceId);
-    if (!hasActionableWorkspaceTools(space)) throw new Error('Недостатньо дозволів робочого простору для відновлення плану.');
+    const chat = this.db.item('chats', plan.chatId);
+    const space = applyChatPermissionsToSpace(chat, this.db.item('workspaces', plan.workspaceId))!;
+    if (!hasActionableWorkspaceTools(space)) throw new Error('Недостатньо дозволів робочого простору або чату для відновлення плану.');
     await this.runLongHorizonResume(planId, signal);
   }
 
@@ -1387,6 +1431,7 @@ export class Runtime {
         await this.scheduler.schedule({
           kind: 'interactive_chat',
           label: 'chat:' + chatId,
+          model: this.resolveTargetModelName(chat, this.db.settings()),
           run: () => this.run(false, async signal => {
             const continuation = !options.forcePlan && !options.page && !images.length &&
               /^(?:продовжуй|продовжити|далі|завершуй|continue|resume)[.!?…]*$/iu.test(text.trim());
@@ -1485,10 +1530,19 @@ export class Runtime {
         finishOperation(analyzeOp, 'failed', { error: `Локальну модель Ollama «${targetModelName}» не знайдено.` });
         throw new Error(`Оберіть встановлену локальну модель Ollama (${targetModelName} недоступна).`);
       }
-      const memory = readsMemory(this.db.item('chats', chatId)) ? await retrieve(this.db, text, chat.workspace, signal) : [];
+      const liveChatForMem = this.db.item('chats', chatId);
+      const activeProject = liveChatForMem.projectId ? this.db.find('projects', liveChatForMem.projectId) : undefined;
+      const memScope = resolveChatEffectiveMemoryScope(liveChatForMem, activeProject);
+      const memory = readsMemory(liveChatForMem) && memScope.canRead && memScope.scope !== 'none'
+        ? await retrieve(this.db, text, chat.workspace, signal, false, {
+            projectId: liveChatForMem.projectId ?? null,
+            scope: memScope.scope === 'profile' ? undefined : memScope.scope,
+          })
+        : [];
       agentRun.dependencies = combineSources(this.db, history.map(message => message.dependencies), [], memory.map(item => item.id));
       persistRun();
-      space = chat.workspace ? (() => { try { return this.db.item('workspaces', chat.workspace); } catch { return undefined; } })() : undefined;
+      const rawSpace = chat.workspace ? (() => { try { return this.db.item('workspaces', chat.workspace); } catch { return undefined; } })() : undefined;
+      space = applyChatPermissionsToSpace(this.db.item('chats', chatId), rawSpace);
       const [capabilities, initialResources] = await Promise.all([
         inspectModelCapabilities(installed.name, false, signal).catch(() => null),
         inspectResourceSnapshot(signal).catch(() => null),
@@ -1548,10 +1602,11 @@ export class Runtime {
         return tools.filter(tool => !['browser_inspect', 'browser_tab', 'process_start', 'process_list', 'process_stop', 'image_analyze'].includes(tool.function.name));
       };
       let offer = getOffer(space,compactMode);
-      let projectInstructions = '';
-      if (space?.directory && hasPermission(space, 'read')) {
-        try { projectInstructions = readText(projectPath(space, 'AGENTS.md', 'read'), 32 * 1024).slice(0, 5000); } catch { projectInstructions = ''; }
-      }
+      const liveChatForInstructions = this.db.item('chats', chatId);
+      const builtInstructions = this.buildProjectContextInstructions(liveChatForInstructions, space);
+      const projectInstructions = builtInstructions.combined;
+      agentRun.projectId = liveChatForInstructions.projectId ?? null;
+      agentRun.projectInstructionsSnapshot = builtInstructions.snapshot || undefined;
       agentRun.adaptive = createAdaptiveStats(
         activeParams,
         capabilities,
@@ -1601,7 +1656,7 @@ export class Runtime {
         let latestToolError = '';
         const evaluateRun = () => {
           const currentChat = this.db.item('chats', chatId);
-          const currentSpace = space ? this.db.item('workspaces', space.id) : undefined;
+          const currentSpace = space ? applyChatPermissionsToSpace(currentChat, this.db.item('workspaces', space.id)) : undefined;
           const evalRes = evaluateExecutionCriteria(runCriteria, {
             space: currentSpace,
             operations: agentRun.operations,
@@ -1876,7 +1931,7 @@ export class Runtime {
         const unmetCriteria = () => {
           const evalRes = evaluateRun();
           const currentChat = this.db.item('chats', chatId);
-          const currentSpace = space ? this.db.item('workspaces', space.id) : undefined;
+          const currentSpace = space ? applyChatPermissionsToSpace(currentChat, this.db.item('workspaces', space.id)) : undefined;
           const browser = offer
             ? verifyBrowserCompletion({
                 text: executionText,
@@ -1973,7 +2028,7 @@ export class Runtime {
             entry.op.status = 'running';
             entry.op.startedAt = Date.now();
             persistRun(entry.op);
-            const currentSpace = space ? this.db.item('workspaces',space.id) : undefined;
+            const currentSpace = space ? applyChatPermissionsToSpace(this.db.item('chats', chatId), this.db.item('workspaces', space.id)) : undefined;
             const args = entry.call.function.arguments;
             const requestedCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : '.';
             const guardCheck = repeatGuard.checkBeforeRun(entry.call.function.name, args, currentSpace?.id ?? '', requestedCwd);
@@ -2083,7 +2138,7 @@ export class Runtime {
             agentRun.adaptive.currentParams = activeParams;
           }
 
-          const refreshedSpace = space ? this.db.item('workspaces',space.id) : undefined;
+          const refreshedSpace = space ? applyChatPermissionsToSpace(this.db.item('chats', chatId), this.db.item('workspaces', space.id)) : undefined;
           offer = round < maxChatIterations() ? getOffer(refreshedSpace,activeParams.contextWindow <= 4096) : undefined;
           let keepTools = offer && Date.now() < deadline && chatTokens < limit ? offer : undefined;
           const missingEvidence = unmetCriteria();
@@ -2229,11 +2284,15 @@ export class Runtime {
           });
         }
         const eligibleMessage = history.find(message => message.id === effectiveMessageId && !message.private);
-        if (eligibleMessage && options.remember && output.trim() && writesMemory(this.db.item('chats', chatId))) {
+        const currentChatAfter = this.db.item('chats', chatId);
+        const projectAfter = currentChatAfter.projectId ? this.db.find('projects', currentChatAfter.projectId) : undefined;
+        const afterMemScope = resolveChatEffectiveMemoryScope(currentChatAfter, projectAfter);
+        if (eligibleMessage && options.remember && output.trim() && writesMemory(currentChatAfter) && afterMemScope.canWrite && afterMemScope.scope !== 'none') {
           const request = redactSecrets(options.remember).replace(/\s+/gu, ' ').trim().slice(0, 360);
           if (request) addMemory(this.db, 'Епізодична', 'Запит користувача: ' + request, 'Попередня розмова', chat.workspace, chatId, {
             sourceChatId: chatId, sourceMessageId: effectiveMessageId, sourceRunId: runId, workspaceId: chat.workspace || undefined,
-          });
+            ...(currentChatAfter.projectId ? { projectId: currentChatAfter.projectId } : {}),
+          }, currentChatAfter.projectId ?? null);
         }
       }
     } catch (error) {
@@ -2316,13 +2375,15 @@ export class Runtime {
       }
     }
     const chat = this.db.item('chats', plan.chatId);
-    const space = this.db.item('workspaces', plan.workspaceId);
+    const space = applyChatPermissionsToSpace(chat, this.db.item('workspaces', plan.workspaceId))!;
     const settings = this.db.settings();
     const runId = randomUUID();
     const agentRun: AgentRun = {
       id: runId,
       taskId: plan.taskId ?? plan.id,
       chatId: plan.chatId,
+      projectId: plan.projectId ?? chat.projectId ?? null,
+      projectInstructionsSnapshot: plan.projectInstructionsSnapshot,
       dependencies: plan.dependencies,
       messageId: plan.messageId,
       correlationId: runId,
@@ -2418,7 +2479,7 @@ export class Runtime {
         modelName: installed.name,
         supportsTools,
         capabilities,
-        projectInstructions: this.readProjectInstructions(space),
+        projectInstructions: [this.readProjectInstructions(space), plan.projectInstructionsSnapshot ?? ''].filter(Boolean).join('\n\n---\n\n').slice(0, 6500),
         agentRun,
         tracker,
         readHashes,
@@ -2495,7 +2556,16 @@ export class Runtime {
   }
 
   private readProjectInstructions(space: Workspace) {
+    if (!space.directory || !hasPermission(space, 'read')) return '';
     try { return readText(projectPathFor(space, 'AGENTS.md', 'read'), 32 * 1024).slice(0, 5000); } catch { return ''; }
+  }
+
+  private buildProjectContextInstructions(chat: Chat, space: Workspace | undefined): { combined: string; snapshot: string } {
+    const agentsInstructions = space ? this.readProjectInstructions(space) : '';
+    const project = chat.projectId ? this.db.find('projects', chat.projectId) : undefined;
+    const snapshot = project?.instructions?.trim() ? project.instructions.trim().slice(0, 5000) : '';
+    const combined = [agentsInstructions, snapshot].filter(Boolean).join('\n\n---\n\n').slice(0, 6500);
+    return { combined, snapshot };
   }
 
   private beginPlanClock(plan: ExecutionPlan) {
@@ -2621,6 +2691,8 @@ export class Runtime {
     const plan: ExecutionPlan = {
       id: randomUUID(),
       chatId,
+      projectId: chat.projectId ?? null,
+      projectInstructionsSnapshot: agentRun.projectInstructionsSnapshot,
       messageId,
       runId: agentRun.id,
       originalRunId: agentRun.id,
@@ -3094,7 +3166,7 @@ export class Runtime {
           return this.formatPlanReport(plan);
         }
 
-        const depSpace = this.db.item('workspaces', space.id);
+        const depSpace = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
         const depCheck = checkStageDependencies(depSpace, plan, stage);
         if (!depCheck.ok) {
           const miss = depCheck.missing[0];
@@ -3123,7 +3195,7 @@ export class Runtime {
         stage.startedAt ??= Date.now();
         plan.currentStageId = stage.id;
 
-        let currentSpace = this.db.item('workspaces', space.id);
+        let currentSpace = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
         liveResources = await inspectResourceSnapshot(signal).catch(() => liveResources);
         const stack = detectWorkspaceTechProfile(currentSpace);
         const classified = classifyTaskProfile([stage.title, stage.objective, ...stage.acceptanceCriteria].join(' '), {
@@ -3263,8 +3335,8 @@ export class Runtime {
         let splitTriggered = false;
 
         const evaluatePlanCriteria = () => {
-          const curSpace = this.db.item('workspaces', space.id);
           const curChat = this.db.item('chats', plan.chatId);
+          const curSpace = applyChatPermissionsToSpace(curChat, this.db.item('workspaces', space.id))!;
           const res = evaluateExecutionCriteria(plan.criteria ?? [], {
             space: curSpace,
             operations: operations(),
@@ -3515,7 +3587,7 @@ export class Runtime {
           }
 
           if (!result.calls.length) {
-            currentSpace = this.db.item('workspaces', space.id);
+            currentSpace = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
             const currentChat = this.db.item('chats', plan.chatId);
             const quickCheck = verifyStageEvidence(currentSpace, stage, stageOps, readHashes, {
               hasBrowserTab: Boolean(this.browserSessions && currentChat.browserOrigins?.length),
@@ -3675,7 +3747,7 @@ export class Runtime {
             op.stageId = stage.id;
             stageOps.push(op);
             this.emitPlanUpdate(plan);
-            currentSpace = this.db.item('workspaces', space.id);
+            currentSpace = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
 
             const res = call.function.name === 'browser_tab'
               ? browserUnavailable
@@ -3996,6 +4068,7 @@ export class Runtime {
       agentRun.adaptive.currentParams = verifyParams;
     }
 
+    space = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', plan.workspaceId)) ?? space;
     const missingFiles: string[] = [];
     const fileContents: Array<{ path: string; content: string }> = [];
     const maxFileSlice = verifyParams.contextWindow <= 3072 ? 550 : 1200;
@@ -4207,14 +4280,16 @@ export class Runtime {
     const processOwner = context.chat ? this.db.profile + ':' + context.chat : undefined;
     try {
       signal.throwIfAborted();
-      if (context.chat) this.db.assertChatOpen(context.chat);
-      const space = policy.verify ? policy.verify() : this.db.item('workspaces', workspace);
+      const liveChat = context.chat ? this.db.assertChatOpen(context.chat) : undefined;
+      const rawSpace = policy.verify ? policy.verify() : this.db.item('workspaces', workspace);
+      const space = applyChatPermissionsToSpace(liveChat, rawSpace)!;
+      const mustConfirmWrite = policy.confirmWrite || liveChat?.permissionPolicy?.preset === 'ask';
       const isLegacyFull = policy.allowFull && space.mode === 'full' && Boolean(space.directory);
       const canUse = (perm: Parameters<typeof hasPermission>[1]) => {
         if (policy.verify) {
-          if (perm === 'read' || perm === 'search') return true;
-          if (perm === 'create' || perm === 'edit') return policy.allowWrite;
-          if (perm === 'mkdir' || perm === 'move' || perm === 'delete') return isLegacyFull;
+          if (perm === 'read' || perm === 'search') return hasPermission(space, perm);
+          if (perm === 'create' || perm === 'edit') return policy.allowWrite && hasPermission(space, perm);
+          if (perm === 'mkdir' || perm === 'move' || perm === 'delete') return isLegacyFull && hasPermission(space, perm);
           return false;
         }
         return hasPermission(space, perm);
@@ -4261,14 +4336,15 @@ export class Runtime {
         if (!canUse('create')) throw new Error('Немає дозволу на створення файлів.');
         const { path, text } = z.object({ path: z.string().max(500), text: z.string().max(128 * 1024) }).parse(args);
         const normalized = workspaceRelativePath(space, path);
-        if (policy.confirmWrite) {
+        if (mustConfirmWrite) {
           const destination = projectPathFor(space, normalized, 'create', true);
           policy.onAwaitingApproval?.(normalized);
           if (!(await this.approveWrite(destination, text))) throw new Error('Користувач не дозволив створення файлу.');
           policy.onApproved?.();
         }
         signal.throwIfAborted();
-        const latest = policy.verify ? policy.verify() : this.db.item('workspaces', workspace);
+        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        if (!hasPermission(latest, 'create')) throw new Error('Немає дозволу на створення файлів.');
         const created = createFile(this.db, latest, normalized, text);
         policy.readHashes?.set(normalized, created.hash);
         policy.onChange?.(normalized);
@@ -4284,7 +4360,7 @@ export class Runtime {
         }).parse(args);
         const normalized = workspaceRelativePath(space, path);
         const effectiveHash = policy.readHashes?.get(normalized) ?? (expectedHash?.trim() || undefined);
-        if (policy.confirmWrite) {
+        if (mustConfirmWrite) {
           const destination = projectPathFor(space, normalized, 'edit');
           policy.onAwaitingApproval?.(normalized);
           if (!(await this.approveWrite(destination, edits.map(e => '- ' + e.target + '\n+ ' + e.replacement).join('\n\n')))) {
@@ -4293,7 +4369,8 @@ export class Runtime {
           policy.onApproved?.();
         }
         signal.throwIfAborted();
-        const latest = policy.verify ? policy.verify() : this.db.item('workspaces', workspace);
+        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        if (!hasPermission(latest, 'edit')) throw new Error('Немає дозволу на редагування файлів.');
         const patched = applyPatch(this.db, latest, normalized, edits, effectiveHash);
         policy.readHashes?.set(normalized, patched.hash);
         if (patched.revision.before !== patched.revision.after) {
@@ -4302,11 +4379,11 @@ export class Runtime {
         }
         content = 'Оновлено ' + normalized + ' (+' + patched.added + '/-' + patched.removed + '). Версія ' + patched.revision.id;
         resultSummary = '+' + patched.added + ' / -' + patched.removed;
-      } else if (name === 'workspace_write' && policy.allowWrite) {
+      } else if (name === 'workspace_write' && canUse('edit')) {
         const { path, text, expectedHash } = z.object({ path: z.string().max(500), text: z.string().max(128 * 1024), expectedHash: z.string().max(128).optional() }).parse(args);
         const normalized = workspaceRelativePath(space, path);
         const effectiveHash = policy.readHashes?.get(normalized) ?? (expectedHash?.trim() || undefined);
-        if (!policy.confirmWrite) {
+        if (!mustConfirmWrite) {
           const revision = save(this.db, space, normalized, text, effectiveHash);
           const stats = computeLineDiff(revision.before, revision.after);
           policy.readHashes?.set(normalized, fileHash(text));
@@ -4322,7 +4399,8 @@ export class Runtime {
           if (!(await this.approveWrite(destination, text))) throw new Error('Користувач не дозволив запис.');
           policy.onApproved?.();
           signal.throwIfAborted();
-          const latest = policy.verify ? policy.verify() : this.db.item('workspaces', workspace);
+          const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+          if (!hasPermission(latest, 'edit')) throw new Error('Немає дозволу на редагування файлів.');
           const revision = save(this.db, latest, normalized, text, effectiveHash);
           const stats = computeLineDiff(revision.before, revision.after);
           policy.readHashes?.set(normalized, fileHash(text));
@@ -4336,9 +4414,18 @@ export class Runtime {
       } else if (name === 'workspace_mkdir' || name === 'workspace_create_directory') {
         if (!canUse('mkdir')) throw new Error('Немає дозволу на створення папок.');
         const rel = z.string().trim().min(1).max(500).parse(args.path);
-        makeDirectory(space, rel);
-        this.db.log('file.mkdir', { workspace: space.id, path: rel });
-        policy.onChange?.(workspaceRelativePath(space, rel));
+        if (mustConfirmWrite) {
+          policy.onAwaitingApproval?.(rel);
+          const ok = await this.approveDanger('Створення папки', rel, space.root);
+          if (!ok) throw new Error('Користувач не дозволив створення папки.');
+          policy.onApproved?.();
+          signal.throwIfAborted();
+        }
+        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        if (!hasPermission(latest, 'mkdir')) throw new Error('Немає дозволу на створення папок.');
+        makeDirectory(latest, rel);
+        this.db.log('file.mkdir', { workspace: latest.id, path: rel });
+        policy.onChange?.(workspaceRelativePath(latest, rel));
         content = 'Створено папку ' + rel;
         resultSummary = 'Папку створено';
       } else if (name === 'workspace_delete') {
@@ -4346,14 +4433,15 @@ export class Runtime {
         const rel = z.string().trim().min(1).max(500).parse(args.path);
         const normalized = workspaceRelativePath(space, rel);
         const targetCount = countDeleteTargets(space, normalized);
-        if (targetCount > 10) {
+        if (targetCount > 10 || mustConfirmWrite) {
           policy.onAwaitingApproval?.(normalized + ' (' + targetCount + ' файлів)');
-          const ok = await this.approveDanger('Масове видалення файлів', 'Видалити ' + normalized + ' (' + targetCount + ' файлів)?', space.root);
-          if (!ok) throw new Error('Користувач не підтвердив масове видалення.');
+          const ok = await this.approveDanger('Видалення файлів', 'Видалити ' + normalized + ' (' + targetCount + ' файлів)?', space.root);
+          if (!ok) throw new Error('Користувач не підтвердив видалення.');
           policy.onApproved?.();
         }
         signal.throwIfAborted();
-        const latest = policy.verify ? policy.verify() : this.db.item('workspaces', workspace);
+        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        if (!hasPermission(latest, 'delete')) throw new Error('Немає дозволу на видалення.');
         const removed = remove(this.db, latest, normalized);
         for (const item of removed) policy.onChange?.(item);
         change = { path: normalized, kind: 'delete', added: 0, removed: targetCount };
@@ -4364,7 +4452,16 @@ export class Runtime {
         const { from, to } = z.object({ from: z.string().trim().min(1).max(500), to: z.string().trim().min(1).max(500) }).parse(args);
         const normFrom = workspaceRelativePath(space, from);
         const normTo = workspaceRelativePath(space, to);
-        move(this.db, space, normFrom, normTo);
+        if (mustConfirmWrite) {
+          policy.onAwaitingApproval?.(normFrom + ' -> ' + normTo);
+          const ok = await this.approveDanger('Переміщення файлу', normFrom + ' -> ' + normTo, space.root);
+          if (!ok) throw new Error('Користувач не дозволив переміщення.');
+          policy.onApproved?.();
+          signal.throwIfAborted();
+        }
+        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        if (!hasPermission(latest, 'move')) throw new Error('Немає дозволу на переміщення або перейменування.');
+        move(this.db, latest, normFrom, normTo);
         policy.onChange?.(normFrom);
         policy.onChange?.(normTo);
         change = { path: normTo, previousPath: normFrom, kind: 'rename', added: 0, removed: 0 };
@@ -4388,16 +4485,17 @@ export class Runtime {
         }).parse(args);
         const cls = classifyCommand(spec.executable, spec.args);
         if (cls.blockedReason) throw new Error(cls.blockedReason);
-        if (!hasPermission(space, cls.permission)) throw new Error('Немає дозволу «' + cls.permission + '» для цієї команди.');
-        if (cls.dangerous) {
+        if (!canUse(cls.permission)) throw new Error('Немає дозволу «' + cls.permission + '» для цієї команди.');
+        if (cls.dangerous || mustConfirmWrite) {
           const label = [spec.executable, ...spec.args].join(' ');
           policy.onAwaitingApproval?.(label);
-          const approved = await this.approveDanger(cls.dangerousReason ?? 'Небезпечна або зовнішня команда', label, space.root);
-          if (!approved) throw new Error('Користувач не підтвердив небезпечну команду.');
+          const approved = await this.approveDanger(cls.dangerousReason ?? 'Виконання команди в терміналі', label, space.root);
+          if (!approved) throw new Error('Користувач не підтвердив команду.');
           policy.onApproved?.();
         }
         signal.throwIfAborted();
-        const latest = this.db.item('workspaces', workspace);
+        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, this.db.item('workspaces', workspace))!;
+        if (!hasPermission(latest, cls.permission)) throw new Error('Дозвіл «' + cls.permission + '» відкликано користувачем.');
         const res = await runProcess(latest, spec, signal);
         command = { cwd: res.workspaceCwd, exitCode: res.exitCode };
         this.db.log('terminal.run', { workspace: latest.id, command: res.commandLabel, ...command, durationMs: res.durationMs });
@@ -4420,15 +4518,25 @@ export class Runtime {
         }
         resultSummary = gitHeadEvidence(res.commandLabel, res.output) ?? ('Код 0 · ' + res.durationMs + ' мс');
       } else if (name === 'process_start' && !policy.verify) {
-        if (!canUse('devServer')) throw new Error('Робочий простір не має дозволу на керування dev-сервером.');
+        if (!canUse('devServer')) throw new Error('Робочий простір або чат не має дозволу на керування dev-сервером.');
         if (!this.processManager) throw new Error('Менеджер процесів недоступний.');
         const spec = z.object({
           executable: z.string().trim().min(1).max(120),
           args: z.array(z.string().max(1000)).max(24),
           cwd: z.string().max(500).optional(),
         }).parse(args);
-        const existingIds = new Set(this.processManager.list(space.id).map(process => process.id));
-        const started = this.processManager.start(space, spec, processOwner);
+        if (mustConfirmWrite) {
+          const label = [spec.executable, ...spec.args].join(' ');
+          policy.onAwaitingApproval?.(label);
+          const approved = await this.approveDanger('Запуск dev-сервера', label, space.root);
+          if (!approved) throw new Error('Користувач не підтвердив запуск процесу.');
+          policy.onApproved?.();
+          signal.throwIfAborted();
+        }
+        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, this.db.item('workspaces', workspace))!;
+        if (!hasPermission(latest, 'devServer')) throw new Error('Дозвіл на керування dev-сервером відкликано.');
+        const existingIds = new Set(this.processManager.list(latest.id).map(process => process.id));
+        const started = this.processManager.start(latest, spec, processOwner);
         const reused = existingIds.has(started.id);
         content = JSON.stringify({
           id: started.id, pid: started.pid, status: started.status, port: started.port, url: started.url, reused,
@@ -4466,7 +4574,7 @@ export class Runtime {
           const inspectScope = (sessionKey: string) => ({
             key:sessionKey,authorize:() => {
               signal.throwIfAborted();
-              if (this.db.profile !== profile || this.db.item('chats',chat.id).workspace !== workspace || !hasPermission(this.db.item('workspaces',workspace),'read')) {
+              if (this.db.profile !== profile || this.db.item('chats',chat.id).workspace !== workspace || !hasPermission(applyChatPermissionsToSpace(this.db.item('chats', chat.id), this.db.item('workspaces',workspace))!,'read')) {
                 throw new Error('Дозвіл на огляд вкладки змінився.');
               }
             },
@@ -4523,7 +4631,7 @@ export class Runtime {
         resultSummary = `${skill.slug}/${parsed.path}`;
       } else if (name === 'skill_run_script' && !policy.verify) {
         if (!this.skillsEngine) throw new Error('Система навичок недоступна.');
-        if (!hasPermission(space, 'terminal')) {
+        if (!canUse('terminal')) {
           throw new Error('Немає дозволу користувача на виконання команд термінала в робочому просторі.');
         }
         const parsed = z.object({
@@ -4542,13 +4650,14 @@ export class Runtime {
         const resolved = this.skillsEngine.resolveSafeScriptPath(skill.id, parsed.script);
         const cls = classifyCommand('node', [resolved.fullPath, ...parsed.args]);
         if (cls.blockedReason) throw new Error(cls.blockedReason);
-        if (!hasPermission(space, cls.permission)) throw new Error('Немає дозволу «' + cls.permission + '» для скрипту навички.');
+        if (!canUse(cls.permission)) throw new Error('Немає дозволу «' + cls.permission + '» для скрипту навички.');
         policy.onAwaitingApproval?.(`${skill.slug}/${resolved.relPath}`);
         const approved = await this.approveDanger('Запуск скрипту навички', `${skill.slug}/${resolved.relPath} ${parsed.args.join(' ')}`.trim(), space.root);
         if (!approved) throw new Error('Користувач не підтвердив запуск скрипту навички.');
         policy.onApproved?.();
         signal.throwIfAborted();
-        const latest = this.db.item('workspaces', workspace);
+        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, this.db.item('workspaces', workspace))!;
+        if (!hasPermission(latest, cls.permission)) throw new Error('Дозвіл «' + cls.permission + '» відкликано користувачем.');
         const res = await runProcess(latest, { executable: 'node', args: [resolved.fullPath, ...parsed.args] }, signal);
         this.db.log('skill.script.run', { skillId: skill.id, script: resolved.relPath, exitCode: res.exitCode, durationMs: res.durationMs });
         policy.onSkillResourceLoaded?.(skill.id, resolved.relPath);
@@ -4659,6 +4768,9 @@ export class Runtime {
           : 'Високе навантаження на ресурси системи (CPU або RAM)';
       const lastReport = this.db.journal(5).find(item => item.kind === 'cycle.report');
       const lastParsed = lastReport ? JSON.parse(lastReport.body) as Partial<CycleReport> : undefined;
+      if (this.active || higherPriorityQueued) {
+        this.scheduler.recordDeferred({ kind: 'background_autonomy', model: config.model, reason: skipReason });
+      }
       if (!this.active && (lastParsed?.action !== 'DEFERRED' || lastParsed.reason !== skipReason)) {
         this.logCycleReport({
           trigger,
@@ -4707,7 +4819,12 @@ export class Runtime {
 
     let delay = config.interval;
     let nextTrigger = 'Плановий інтервал';
-    await this.run(true, async signal => {
+    await this.scheduler.schedule({
+      kind: 'background_autonomy',
+      label: 'autonomy:tick',
+      model: config.model,
+      cancelPreemptible: () => this.cancelBackground(),
+      run: () => this.run(true, async signal => {
       const allTasks = this.schedulerTasks();
       const openTasks = allTasks.filter(item => item.status === 'open').slice(0, 12);
       const openTasksWithGrant = openTasks.filter(item => Boolean(item.grant));
@@ -4937,6 +5054,7 @@ export class Runtime {
         tokens: cycleTokens,
       });
       if (this.db.profile === profile) this.scheduleExact(plannedNext, nextTrigger);
+    }),
     }).catch(error => {
       const latest = this.db.settings();
       const plannedNext = !this.closed && this.db.profile === profile && latest.autonomous && !latest.gameMode

@@ -1,10 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { MessageSquare, MoreHorizontal } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  MessageSquare,
+  MoreHorizontal,
+  Plus,
+} from 'lucide-react';
 import { chatMemoryPolicies, chatRetentions } from '../contracts';
-import type { Chat, ChatConversion, ChatDeleteMode, ChatMemoryPolicy, ChatRetention, State } from '../contracts';
+import type { Chat, ChatConversion, ChatDeleteMode, ChatMemoryPolicy, ChatRetention, Project, State } from '../contracts';
 import { api, date } from './controls';
+import { OverlayMenu } from './OverlayMenu';
 
-type Modal = { chat: Chat; action: 'rename' | 'delete' | 'convert' };
+type ChatModal = { chat: Chat; action: 'rename' | 'delete' | 'convert' | 'move' };
 const labels: Record<ChatMemoryPolicy, string> = {
   normal: 'Читання й запис',
   'read-only': 'Лише читання',
@@ -29,72 +39,405 @@ const conversionLabels: Record<ChatConversion, string> = {
   consolidate: 'Зберегти історію та консолідувати корисні факти',
 };
 
-export function ChatLifecycle({ state, current, open, update }: { state?: State; current?: Chat; open: (chat: Chat) => void; update: (state: State, deletedId?: string) => void }) {
+function errorText(error: unknown) {
+  return (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '');
+}
+
+function ChatRow({
+  chat,
+  current,
+  archive,
+  menuOpen,
+  onToggleMenu,
+  onCloseMenu,
+  onOpen,
+  onShowModal,
+  run,
+  update,
+}: {
+  chat: Chat;
+  current?: Chat;
+  archive: boolean;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
+  onCloseMenu: () => void;
+  onOpen: (chat: Chat) => void;
+  onShowModal: (chat: Chat, action: ChatModal['action'], trigger: HTMLButtonElement | null) => void;
+  run: (action: () => Promise<unknown>) => Promise<void>;
+  update: (state: State, deletedId?: string) => void;
+}) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const act = (action: () => void) => {
+    onCloseMenu();
+    action();
+  };
+
+  return <div className="chat-history__row">
+    <button
+      type="button"
+      className={'navigation__item chat-history__title' + (current?.id === chat.id ? ' navigation__item--active' : '')}
+      title={chat.title}
+      disabled={chat.deleting}
+      onClick={() => onOpen(chat)}
+    >
+      <MessageSquare size={14} />
+      <span>
+        {chat.title}
+        {chat.temporary && <small className="chat-history__mark">Тимчасовий</small>}
+        {chat.deleting && <small className="chat-history__mark">Очищення</small>}
+      </span>
+      {!archive && chat.unread > 0 && <b className="navigation__count" aria-label={'Непрочитаних ' + chat.unread}>{chat.unread}</b>}
+    </button>
+    <button
+      ref={triggerRef}
+      type="button"
+      className="icon-button"
+      data-chat-menu={chat.id}
+      aria-label={'Дії чату ' + chat.title}
+      aria-haspopup="menu"
+      aria-expanded={menuOpen}
+      disabled={chat.deleting}
+      onClick={onToggleMenu}
+    >
+      <MoreHorizontal size={16} />
+    </button>
+    <OverlayMenu
+      open={menuOpen}
+      onClose={onCloseMenu}
+      anchorRef={triggerRef}
+      align="end"
+      minWidth={210}
+      ariaLabel={'Дії чату ' + chat.title}
+      anchorIdentity={chat.id}
+      className="chat-history__overlay"
+    >
+      <button type="button" role="menuitem" className="overlay-menu__item" onClick={() => act(() => onShowModal(chat, 'rename', triggerRef.current))}>
+        Перейменувати
+      </button>
+      {api.moveChat && (
+        <button type="button" role="menuitem" className="overlay-menu__item" onClick={() => act(() => onShowModal(chat, 'move', triggerRef.current))}>
+          Перенести в проєкт
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        className="overlay-menu__item"
+        onClick={() => act(() => void run(async () => update(await api.updateChat({ chat: chat.id, pinned: !chat.pinned }))))}
+      >
+        {chat.pinned ? 'Відкріпити' : 'Закріпити'}
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="overlay-menu__item"
+        onClick={() => act(() => void run(async () => update(await api.updateChat({ chat: chat.id, archived: !chat.archived }))))}
+      >
+        {archive ? 'Відновити з архіву' : 'Архівувати'}
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="overlay-menu__item"
+        onClick={() => act(() => void run(() => api.exportChat({ chat: chat.id, format: 'md' })))}
+      >
+        Експорт Markdown
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="overlay-menu__item"
+        onClick={() => act(() => void run(() => api.exportChat({ chat: chat.id, format: 'json' })))}
+      >
+        Експорт JSON
+      </button>
+      {chat.temporary && (
+        <button type="button" role="menuitem" className="overlay-menu__item" onClick={() => act(() => onShowModal(chat, 'convert', triggerRef.current))}>
+          Перетворити на звичайний чат
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        className="overlay-menu__item overlay-menu__item--danger chat-history__danger"
+        onClick={() => act(() => onShowModal(chat, 'delete', triggerRef.current))}
+      >
+        {chat.temporary ? 'Завершити тимчасовий чат' : 'Видалити'}
+      </button>
+    </OverlayMenu>
+  </div>;
+}
+
+function ProjectHeaderRow({
+  project,
+  active,
+  menuOpen,
+  onToggleCollapse,
+  onOpenProject,
+  onNewChat,
+  onToggleMenu,
+  onCloseMenu,
+  onUpdateProject,
+  onDeleteProject,
+}: {
+  project: Project;
+  active: boolean;
+  menuOpen: boolean;
+  onToggleCollapse: () => void;
+  onOpenProject: () => void;
+  onNewChat: () => void;
+  onToggleMenu: () => void;
+  onCloseMenu: () => void;
+  onUpdateProject: (patch: Parameters<NonNullable<typeof api.updateProject>>[0]) => Promise<void>;
+  onDeleteProject: (trigger: HTMLButtonElement | null) => void;
+}) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  return <div className="project-group__row">
+    <button
+      type="button"
+      className="icon-button project-group__chevron"
+      aria-label={(project.collapsed ? 'Розгорнути проєкт ' : 'Згорнути проєкт ') + project.name}
+      aria-expanded={!project.collapsed}
+      onClick={onToggleCollapse}
+    >
+      {project.collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+    </button>
+    <button
+      type="button"
+      className={'navigation__item project-group__title' + (active ? ' navigation__item--active' : '')}
+      title={project.name}
+      onClick={onOpenProject}
+    >
+      {project.collapsed ? <Folder size={14} /> : <FolderOpen size={14} />}
+      <span>{project.name}</span>
+      {project.pinned && <small className="chat-history__mark">Закріплено</small>}
+    </button>
+    {!project.archivedAt && (
+      <button
+        type="button"
+        className="icon-button"
+        data-project-new-chat={project.id}
+        aria-label={'Новий чат у проєкті ' + project.name}
+        title={'Новий чат у проєкті ' + project.name}
+        onClick={onNewChat}
+      >
+        <Plus size={15} />
+      </button>
+    )}
+    <button
+      ref={triggerRef}
+      type="button"
+      className="icon-button"
+      data-project-menu={project.id}
+      aria-label={'Дії проєкту ' + project.name}
+      aria-haspopup="menu"
+      aria-expanded={menuOpen}
+      onClick={onToggleMenu}
+    >
+      <MoreHorizontal size={15} />
+    </button>
+    <OverlayMenu
+      open={menuOpen}
+      onClose={onCloseMenu}
+      anchorRef={triggerRef}
+      align="end"
+      minWidth={210}
+      ariaLabel={'Дії проєкту ' + project.name}
+      anchorIdentity={'project:' + project.id}
+      className="chat-history__overlay"
+    >
+      <button type="button" role="menuitem" className="overlay-menu__item" onClick={() => { onCloseMenu(); onOpenProject(); }}>
+        Налаштування проєкту
+      </button>
+      {!project.archivedAt && (
+        <button type="button" role="menuitem" className="overlay-menu__item" onClick={() => { onCloseMenu(); onNewChat(); }}>
+          + Новий чат у проєкті
+        </button>
+      )}
+      <button type="button" role="menuitem" className="overlay-menu__item" onClick={() => { onCloseMenu(); void onUpdateProject({ id: project.id, pinned: !project.pinned }); }}>
+        {project.pinned ? 'Відкріпити проєкт' : 'Закріпити проєкт'}
+      </button>
+      <button type="button" role="menuitem" className="overlay-menu__item" onClick={() => { onCloseMenu(); void onUpdateProject({ id: project.id, archived: !project.archivedAt }); }}>
+        {project.archivedAt ? 'Відновити з архіву' : 'Архівувати проєкт'}
+      </button>
+      <button type="button" role="menuitem" className="overlay-menu__item overlay-menu__item--danger" onClick={() => { onCloseMenu(); onDeleteProject(triggerRef.current); }}>
+        Видалити проєкт
+      </button>
+    </OverlayMenu>
+  </div>;
+}
+
+export function ChatLifecycle({
+  state,
+  current,
+  selectedProjectId,
+  open,
+  openProject,
+  newChatInProject,
+  update,
+  deleteProjectRequest,
+  onClearDeleteProjectRequest,
+}: {
+  state?: State;
+  current?: Chat;
+  selectedProjectId?: string;
+  open: (chat: Chat) => void;
+  openProject?: (projectId: string) => void;
+  newChatInProject?: (projectId: string) => void;
+  update: (state: State, deletedId?: string) => void;
+  deleteProjectRequest?: Project | null;
+  onClearDeleteProjectRequest?: () => void;
+}) {
   const [archive, setArchive] = useState(false);
-  const [modal, setModal] = useState<Modal>();
+  const [modal, setModal] = useState<ChatModal>();
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const [error, setError] = useState('');
   const [menu, setMenu] = useState<string>();
   const history = useRef<HTMLDivElement>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
-  const items = state?.chats.filter(chat => Boolean(chat.archived) === archive) ?? [];
+
+  useEffect(() => {
+    if (deleteProjectRequest) {
+      setDeletingProject(deleteProjectRequest);
+    }
+  }, [deleteProjectRequest]);
+
+  const projects = (state?.projects ?? [])
+    .filter(project => Boolean(project.archivedAt) === archive)
+    .slice()
+    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
+
+  const allArchiveFilteredChats = (state?.chats ?? []).filter(chat => Boolean(chat.archived) === archive);
+  const independentChats = allArchiveFilteredChats.filter(chat => !chat.projectId);
+
   const run = async (action: () => Promise<unknown>) => {
     setError('');
     try { await action(); } catch (failure) { setError(errorText(failure)); }
   };
-  const show = (chat: Chat, action: Modal['action']) => {
-    restoreFocus.current = history.current?.querySelector<HTMLButtonElement>('[data-chat-menu="' + chat.id + '"]') ?? null;
+
+  const show = (chat: Chat, action: ChatModal['action'], trigger: HTMLButtonElement | null) => {
+    restoreFocus.current = trigger;
     setModal({ chat, action });
   };
-  useEffect(() => {
-    if (!menu) return;
-    const closeOutside = (event: PointerEvent) => {
-      if (event.target instanceof Element && !event.target.closest('.chat-history__row')) setMenu(undefined);
-    };
-    document.addEventListener('pointerdown', closeOutside);
-    return () => document.removeEventListener('pointerdown', closeOutside);
-  }, [menu]);
 
-  function row(chat: Chat) {
-    const act = (action: () => void) => {
-      history.current?.querySelector<HTMLButtonElement>('[data-chat-menu="' + chat.id + '"]')?.focus();
-      setMenu(undefined);
-      action();
-    };
-    return <div className="chat-history__row" key={chat.id} onKeyDown={event => {
-      if (event.key === 'Escape' && menu === chat.id) {
-        setMenu(undefined);
-        history.current?.querySelector<HTMLButtonElement>('[data-chat-menu="' + chat.id + '"]')?.focus();
-      }
-    }}>
-      <button type="button" className={'navigation__item chat-history__title' + (current?.id === chat.id ? ' navigation__item--active' : '')} title={chat.title} disabled={chat.deleting} onClick={() => open(chat)}>
-        <MessageSquare size={14} /><span>{chat.title}{chat.temporary && <small className="chat-history__mark">Тимчасовий</small>}{chat.deleting && <small className="chat-history__mark">Очищення</small>}</span>{!archive && chat.unread > 0 && <b className="navigation__count" aria-label={'Непрочитаних ' + chat.unread}>{chat.unread}</b>}
-      </button>
-      <button type="button" className="icon-button" data-chat-menu={chat.id} aria-label={'Дії чату ' + chat.title} aria-expanded={menu === chat.id} disabled={chat.deleting} onClick={() => setMenu(menu === chat.id ? undefined : chat.id)}><MoreHorizontal size={16} /></button>
-      {menu === chat.id && <div className="chat-history__actions" role="group" aria-label={'Дії чату ' + chat.title}>
-        <button type="button" onClick={() => act(() => show(chat, 'rename'))}>Перейменувати</button>
-        <button type="button" onClick={() => act(() => void run(async () => update(await api.updateChat({ chat: chat.id, pinned: !chat.pinned }))))}>{chat.pinned ? 'Відкріпити' : 'Закріпити'}</button>
-        <button type="button" onClick={() => act(() => void run(async () => update(await api.updateChat({ chat: chat.id, archived: !chat.archived }))))}>{archive ? 'Відновити з архіву' : 'Архівувати'}</button>
-        <button type="button" onClick={() => act(() => void run(() => api.exportChat({ chat: chat.id, format: 'md' })))}>Експорт Markdown</button>
-        <button type="button" onClick={() => act(() => void run(() => api.exportChat({ chat: chat.id, format: 'json' })))}>Експорт JSON</button>
-        {chat.temporary && <button type="button" onClick={() => act(() => show(chat, 'convert'))}>Перетворити на звичайний чат</button>}
-        <button type="button" className="chat-history__danger" onClick={() => act(() => show(chat, 'delete'))}>{chat.temporary ? 'Завершити тимчасовий чат' : 'Видалити'}</button>
-      </div>}
-    </div>;
-  }
+  const renderChatRow = (chat: Chat) => (
+    <ChatRow
+      key={chat.id}
+      chat={chat}
+      current={current}
+      archive={archive}
+      menuOpen={menu === 'chat:' + chat.id}
+      onToggleMenu={() => setMenu(prev => prev === 'chat:' + chat.id ? undefined : 'chat:' + chat.id)}
+      onCloseMenu={() => setMenu(undefined)}
+      onOpen={open}
+      onShowModal={show}
+      run={run}
+      update={update}
+    />
+  );
 
   return <div className="sidebar__history" ref={history}>
-    <button type="button" className="navigation__item" onClick={() => { setArchive(!archive); setMenu(undefined); }}>{archive ? 'Повернутися до історії' : 'Архів чатів'}</button>
+    <div className="sidebar__history-bar">
+      <button type="button" className="navigation__item" onClick={() => { setArchive(!archive); setMenu(undefined); }}>
+        {archive ? 'Повернутися до історії' : 'Архів'}
+      </button>
+      {api.createProject && !archive && (
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Новий проєкт"
+          title="Створити проєкт"
+          data-new-project
+          onClick={() => setCreateProjectOpen(true)}
+        >
+          <FolderPlus size={16} />
+        </button>
+      )}
+    </div>
+
     {error && <p className="chat-history__danger" role="alert">{error}</p>}
-    <h2>{archive ? 'Архівовані чати' : 'Історія чатів'}</h2>
-    {items.some(chat => chat.pinned) && <><h2>Закріплені</h2>{items.filter(chat => chat.pinned).map(row)}</>}
-    {items.filter(chat => !chat.pinned).map(row)}
-    {modal && <ChatDialog key={modal.chat.id + modal.action} modal={modal} state={state} update={update} close={() => {
-      setModal(undefined);
-      requestAnimationFrame(() => {
-        if (restoreFocus.current?.isConnected) restoreFocus.current.focus();
-        else history.current?.querySelector('button')?.focus();
-      });
-    }} />}
+
+    <div className="sidebar__group-header">
+      <h2>{archive ? 'Архів проєктів' : 'Проєкти'}</h2>
+    </div>
+    {projects.length === 0 && <p className="muted sidebar__empty">{archive ? 'Немає архівованих проєктів' : 'Ще немає проєктів'}</p>}
+    {projects.map(project => {
+      const projectChats = allArchiveFilteredChats.filter(chat => chat.projectId === project.id);
+      const pinnedChats = projectChats.filter(c => c.pinned);
+      const regularChats = projectChats.filter(c => !c.pinned);
+      return <div className="project-group" key={project.id} data-project-id={project.id}>
+        <ProjectHeaderRow
+          project={project}
+          active={selectedProjectId === project.id}
+          menuOpen={menu === 'project:' + project.id}
+          onToggleCollapse={() => {
+            if (!api.updateProject) return;
+            void run(async () => update(await api.updateProject!({ id: project.id, collapsed: !project.collapsed })));
+          }}
+          onOpenProject={() => openProject?.(project.id)}
+          onNewChat={() => newChatInProject?.(project.id)}
+          onToggleMenu={() => setMenu(prev => prev === 'project:' + project.id ? undefined : 'project:' + project.id)}
+          onCloseMenu={() => setMenu(undefined)}
+          onUpdateProject={async patch => {
+            if (!api.updateProject) return;
+            await run(async () => update(await api.updateProject!(patch)));
+          }}
+          onDeleteProject={trigger => {
+            restoreFocus.current = trigger;
+            setDeletingProject(project);
+          }}
+        />
+        {!project.collapsed && <div className="project-group__chats">
+          {pinnedChats.map(renderChatRow)}
+          {regularChats.map(renderChatRow)}
+          {projectChats.length === 0 && <p className="muted sidebar__empty">Поки немає чатів</p>}
+        </div>}
+      </div>;
+    })}
+
+    <h2>{archive ? 'Архівовані звичайні чати' : 'Звичайні чати'}</h2>
+    {independentChats.some(chat => chat.pinned) && <><h2>Закріплені</h2>{independentChats.filter(chat => chat.pinned).map(renderChatRow)}</>}
+    {independentChats.filter(chat => !chat.pinned).map(renderChatRow)}
+
+    {modal && <ChatDialog
+      key={modal.chat.id + modal.action}
+      modal={modal}
+      state={state}
+      update={update}
+      close={() => {
+        setModal(undefined);
+        requestAnimationFrame(() => {
+          if (restoreFocus.current?.isConnected) restoreFocus.current.focus();
+          else history.current?.querySelector('button')?.focus();
+        });
+      }}
+    />}
+
+    {createProjectOpen && <CreateProjectDialog
+      state={state}
+      onCreated={async project => {
+        setCreateProjectOpen(false);
+        const latest = await api.state();
+        update(latest);
+        openProject?.(project.id);
+      }}
+      close={() => setCreateProjectOpen(false)}
+    />}
+
+    {deletingProject && <DeleteProjectDialog
+      project={deletingProject}
+      update={update}
+      close={() => {
+        setDeletingProject(null);
+        onClearDeleteProjectRequest?.();
+        requestAnimationFrame(() => {
+          if (restoreFocus.current?.isConnected) restoreFocus.current.focus();
+        });
+      }}
+    />}
   </div>;
 }
 
@@ -126,11 +469,7 @@ export function ChatPrivacy({ chat, update }: { chat: Chat; update: (state: Stat
   </section>;
 }
 
-function errorText(error: unknown) {
-  return (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '');
-}
-
-function ChatDialog({ modal, state, update, close }: { modal: Modal; state?: State; update: (state: State, deletedId?: string) => void; close: () => void }) {
+function ChatDialog({ modal, state, update, close }: { modal: ChatModal; state?: State; update: (state: State, deletedId?: string) => void; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const initialFocus = useRef<HTMLInputElement | HTMLButtonElement | null>(null);
   const [title, setTitle] = useState(modal.chat.title);
@@ -140,9 +479,15 @@ function ChatDialog({ modal, state, update, close }: { modal: Modal; state?: Sta
   const [chosen, setChosen] = useState<string[]>([]);
   const [consolidate, setConsolidate] = useState(false);
   const [cancelActive, setCancelActive] = useState(false);
+  const [moveTargetId, setMoveTargetId] = useState<string>(modal.chat.projectId ?? '');
+  const [createInline, setCreateInline] = useState(false);
+  const [newProjectName, setNewProjectName] = useState('');
+  const [workspaceAction, setWorkspaceAction] = useState<'keep' | 'detach' | 'bind'>('keep');
+  const [bindWorkspaceId, setBindWorkspaceId] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const { id, temporary } = modal.chat;
+
   useEffect(() => {
     ref.current?.showModal();
     initialFocus.current?.focus();
@@ -150,27 +495,121 @@ function ChatDialog({ modal, state, update, close }: { modal: Modal; state?: Sta
     if (modal.action === 'delete') void api.previewChatDeletion(id).then(value => { if (live) setPreview(value); }).catch(error => { if (live) setError(errorText(error)); });
     return () => { live = false; };
   }, [id, modal.action]);
+
+  const activeProjects = (state?.projects ?? []).filter(p => !p.archivedAt);
+  const targetProject = !createInline && moveTargetId ? activeProjects.find(p => p.id === moveTargetId) : undefined;
+  const workspaceMismatch = Boolean(
+    modal.chat.workspace &&
+    targetProject &&
+    !targetProject.workspaceIds.includes(modal.chat.workspace),
+  );
+  const targetWorkspaces = targetProject
+    ? (state?.workspaces ?? []).filter(w => targetProject.workspaceIds.includes(w.id))
+    : [];
+
+  useEffect(() => {
+    if (workspaceAction === 'bind' && !bindWorkspaceId && targetWorkspaces.length > 0) {
+      setBindWorkspaceId(targetWorkspaces[0].id);
+    }
+  }, [workspaceAction, bindWorkspaceId, targetWorkspaces]);
+
   const confirmation = Boolean(preview?.active || preview?.unfinished);
   const canConsolidate = !temporary && !confirmation && !['isolated', 'read-only'].includes(modal.chat.memoryPolicy ?? 'normal');
   const kept = (entry: NonNullable<typeof preview>['entries'][number]) => chosen.includes(entry.id) || entry.independent;
   const selected = preview?.entries.filter(kept).length ?? 0;
   const review = preview?.entries.filter(entry => !kept(entry) && entry.requiresReview).length ?? 0;
+
   async function submit() {
     setPending(true);
     setError('');
     try {
       if (modal.action === 'rename') update(await api.updateChat({ chat: id, title }));
       else if (modal.action === 'convert') update(await api.convertChat({ chat: id, mode: conversion }));
-      else update(await api.deleteChat({ chat: id, mode, keepIds: mode === 'select' ? chosen : undefined, cancelActive, consolidate: mode === 'keep' && consolidate, preview: preview?.version }), id);
+      else if (modal.action === 'move') {
+        if (!api.moveChat) throw new Error('Перенесення чатів недоступне.');
+        update(await api.moveChat({
+          chatId: id,
+          projectId: createInline ? null : (moveTargetId || null),
+          ...(createInline ? { newProjectName: newProjectName.trim() } : {}),
+          ...(workspaceMismatch ? { workspaceAction, ...(workspaceAction === 'bind' ? { bindWorkspaceId } : {}) } : {}),
+        }));
+      } else {
+        update(await api.deleteChat({ chat: id, mode, keepIds: mode === 'select' ? chosen : undefined, cancelActive, consolidate: mode === 'keep' && consolidate, preview: preview?.version }), id);
+      }
       close();
     } catch (failure) {
       setError(errorText(failure));
     } finally { setPending(false); }
   }
+
   return <dialog className="chat-dialog" ref={ref} aria-labelledby="chat-dialog-title" onCancel={event => { event.preventDefault(); if (!pending) close(); }}>
     <form className="chat-dialog__form" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <h2 id="chat-dialog-title">{modal.action === 'rename' ? 'Перейменувати чат' : modal.action === 'convert' ? 'Перетворити тимчасовий чат' : temporary ? 'Завершити тимчасовий чат' : 'Видалити чат'}</h2>
-      {modal.action === 'rename' ? <label>Назва чату <input ref={element => { initialFocus.current = element; }} required maxLength={120} value={title} onChange={event => setTitle(event.target.value)} /></label> : <strong>{modal.chat.title}</strong>}
+      <h2 id="chat-dialog-title">
+        {modal.action === 'rename'
+          ? 'Перейменувати чат'
+          : modal.action === 'convert'
+            ? 'Перетворити тимчасовий чат'
+            : modal.action === 'move'
+              ? 'Перенести чат'
+              : temporary ? 'Завершити тимчасовий чат' : 'Видалити чат'}
+      </h2>
+      {modal.action === 'rename' ? (
+        <label>Назва чату <input ref={element => { initialFocus.current = element; }} required maxLength={120} value={title} onChange={event => setTitle(event.target.value)} /></label>
+      ) : (
+        <strong>{modal.chat.title}</strong>
+      )}
+      {modal.action === 'move' && <>
+        <fieldset disabled={pending}>
+          <legend>Цільовий проєкт</legend>
+          <label>
+            <input type="radio" name="move-kind" checked={!createInline} onChange={() => setCreateInline(false)} /> Обрати наявний проєкт або винести зі списку проєктів
+          </label>
+          {!createInline && (
+            <select aria-label="Цільовий проєкт" value={moveTargetId} onChange={event => setMoveTargetId(event.target.value)}>
+              <option value="">Без проєкту (Звичайні чати)</option>
+              {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          )}
+          <label>
+            <input type="radio" name="move-kind" checked={createInline} onChange={() => setCreateInline(true)} /> Створити новий проєкт
+          </label>
+          {createInline && (
+            <input
+              type="text"
+              required
+              maxLength={120}
+              placeholder="Назва нового проєкту"
+              value={newProjectName}
+              onChange={event => setNewProjectName(event.target.value)}
+            />
+          )}
+        </fieldset>
+        {workspaceMismatch && (
+          <fieldset disabled={pending}>
+            <legend>Невідповідність робочого простору</legend>
+            <p className="muted">Робочий простір цього чату не прив’язаний до вибраного проєкту. Continuum не розширює доступи автоматично.</p>
+            <label>
+              <input type="radio" name="ws-mismatch" checked={workspaceAction === 'keep'} onChange={() => setWorkspaceAction('keep')} />
+              Залишити поточний простір, але встановити права чату «Без доступу»
+            </label>
+            <label>
+              <input type="radio" name="ws-mismatch" checked={workspaceAction === 'detach'} onChange={() => setWorkspaceAction('detach')} />
+              Відв’язати робочий простір від чату
+            </label>
+            {targetWorkspaces.length > 0 && <>
+              <label>
+                <input type="radio" name="ws-mismatch" checked={workspaceAction === 'bind'} onChange={() => setWorkspaceAction('bind')} />
+                Прив’язати до робочого простору цільового проєкту
+              </label>
+              {workspaceAction === 'bind' && (
+                <select value={bindWorkspaceId} onChange={event => setBindWorkspaceId(event.target.value)}>
+                  {targetWorkspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              )}
+            </>}
+          </fieldset>
+        )}
+      </>}
       {modal.action === 'convert' && <fieldset disabled={pending}><legend>Що зберегти</legend>
         {Object.entries(conversionLabels).map(([value, label]) => <label key={value}><input name="conversion" type="radio" checked={conversion === value} onChange={() => setConversion(value as ChatConversion)} /> {label}</label>)}
         {conversion === 'consolidate' && <p>Continuum надішле доступні повідомлення локальній моделі для виділення фактів.</p>}
@@ -201,8 +640,168 @@ function ChatDialog({ modal, state, update, close }: { modal: Modal; state?: Sta
       {error && <p className="chat-history__danger" role="alert">{error}</p>}
       <div className="chat-dialog__actions">
         <button type="button" className="button" ref={element => { if (modal.action !== 'rename') initialFocus.current = element; }} disabled={pending} onClick={close}>Скасувати</button>
-        <button type="submit" className={'button ' + (modal.action === 'delete' ? 'chat-dialog__confirm' : 'button--primary')} disabled={pending || (modal.action === 'delete' && (!preview || confirmation && !cancelActive))}>
-          {pending ? 'Зачекайте…' : modal.action === 'delete' ? 'Підтвердити видалення' : 'Зберегти'}
+        <button
+          type="submit"
+          className={'button ' + (modal.action === 'delete' ? 'chat-dialog__confirm' : 'button--primary')}
+          disabled={pending || (modal.action === 'delete' && (!preview || confirmation && !cancelActive)) || (modal.action === 'move' && createInline && !newProjectName.trim())}
+        >
+          {pending ? 'Зачекайте…' : modal.action === 'delete' ? 'Підтвердити видалення' : modal.action === 'move' ? 'Перенести' : 'Зберегти'}
+        </button>
+      </div>
+    </form>
+  </dialog>;
+}
+
+function CreateProjectDialog({
+  state,
+  onCreated,
+  close,
+}: {
+  state?: State;
+  onCreated: (project: Project) => Promise<void>;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [workspaceId, setWorkspaceId] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    ref.current?.showModal();
+    inputRef.current?.focus();
+  }, []);
+
+  async function submit() {
+    if (!api.createProject) return;
+    setPending(true);
+    setError('');
+    try {
+      const created = await api.createProject({
+        name: name.trim(),
+        description: description.trim(),
+        instructions: instructions.trim(),
+        ...(workspaceId ? { workspaceId } : {}),
+      });
+      await onCreated(created);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <dialog className="chat-dialog" ref={ref} aria-labelledby="create-project-title" onCancel={event => { event.preventDefault(); if (!pending) close(); }}>
+    <form className="chat-dialog__form" onSubmit={event => { event.preventDefault(); void submit(); }}>
+      <h2 id="create-project-title">Створити проєкт</h2>
+      <label>
+        Назва проєкту
+        <input ref={inputRef} required maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="Напр., Мій веб-застосунок" />
+      </label>
+      <label>
+        Короткий опис
+        <input maxLength={1000} value={description} onChange={event => setDescription(event.target.value)} placeholder="Необов’язково" />
+      </label>
+      <label>
+        Інструкції проєкту
+        <textarea rows={3} maxLength={12000} value={instructions} onChange={event => setInstructions(event.target.value)} placeholder="Загальні орієнтири для чатів у цьому проєкті" />
+      </label>
+      <label>
+        Робочий простір (необов’язково)
+        <select value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
+          <option value="">Без папки (лише контекст проєкту)</option>
+          {(state?.workspaces ?? []).filter(ws => ws.origin !== 'attachment_legacy').map(ws => <option key={ws.id} value={ws.id}>{ws.name}</option>)}
+        </select>
+      </label>
+      {error && <p className="chat-history__danger" role="alert">{error}</p>}
+      <div className="chat-dialog__actions">
+        <button type="button" className="button" disabled={pending} onClick={close}>Скасувати</button>
+        <button type="submit" className="button button--primary" disabled={pending || !name.trim()}>
+          {pending ? 'Створення…' : 'Створити'}
+        </button>
+      </div>
+    </form>
+  </dialog>;
+}
+
+function DeleteProjectDialog({
+  project,
+  update,
+  close,
+}: {
+  project: Project;
+  update: (state: State) => void;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [mode, setMode] = useState<'keep_chats' | 'delete_chats'>('keep_chats');
+  const [memoryMode, setMemoryMode] = useState<'keep' | 'forget'>('keep');
+  const [cancelActive, setCancelActive] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+
+  async function submit() {
+    if (!api.deleteProject) return;
+    setPending(true);
+    setError('');
+    try {
+      const nextState = await api.deleteProject({
+        id: project.id,
+        mode,
+        memoryMode,
+        cancelActive,
+      });
+      update(nextState);
+      close();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <dialog className="chat-dialog" ref={ref} aria-labelledby="delete-project-title" onCancel={event => { event.preventDefault(); if (!pending) close(); }}>
+    <form className="chat-dialog__form" onSubmit={event => { event.preventDefault(); void submit(); }}>
+      <h2 id="delete-project-title">Видалити проєкт</h2>
+      <strong>{project.name}</strong>
+      <fieldset disabled={pending}>
+        <legend>Доля чатів проєкту</legend>
+        <label>
+          <input type="radio" name="delete-project-mode" checked={mode === 'keep_chats'} onChange={() => setMode('keep_chats')} />
+          Видалити проєкт, але зберегти чати як «Звичайні чати»
+        </label>
+        <label>
+          <input type="radio" name="delete-project-mode" checked={mode === 'delete_chats'} onChange={() => setMode('delete_chats')} />
+          Видалити проєкт і всі чати всередині
+        </label>
+      </fieldset>
+      <fieldset disabled={pending}>
+        <legend>Пам’ять проєкту</legend>
+        <label>
+          <input type="radio" name="delete-project-mem" checked={memoryMode === 'keep'} onChange={() => setMemoryMode('keep')} />
+          Зберегти незалежну пам’ять
+        </label>
+        <label>
+          <input type="radio" name="delete-project-mem" checked={memoryMode === 'forget'} onChange={() => setMemoryMode('forget')} />
+          Видалити пам’ять цього проєкту
+        </label>
+      </fieldset>
+      <label>
+        <input type="checkbox" checked={cancelActive} disabled={pending} onChange={event => setCancelActive(event.target.checked)} />
+        Скасувати активні запуски та плани проєкту (якщо є)
+      </label>
+      {error && <p className="chat-history__danger" role="alert">{error}</p>}
+      <div className="chat-dialog__actions">
+        <button type="button" className="button" disabled={pending} onClick={close}>Скасувати</button>
+        <button type="submit" className="button chat-dialog__confirm" disabled={pending}>
+          {pending ? 'Видалення…' : 'Підтвердити видалення'}
         </button>
       </div>
     </form>

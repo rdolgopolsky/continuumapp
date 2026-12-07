@@ -154,6 +154,18 @@ const CATEGORIES: CategoryMeta[] = [
     emptyReason: 'У цій категорії ще немає окремих тестів безпеки.',
   },
   {
+    id: 'project-management',
+    name: 'Project Management & UX',
+    description: 'Проєкти, групування і перенесення чатів, проєктна пам’ять, вкладення та портальні меню.',
+    emptyReason: 'У цій категорії ще немає тестів проєктів.',
+  },
+  {
+    id: 'background-isolation',
+    name: 'Background Isolation',
+    description: 'Пріоритет інтерактивних викликів, ізоляція фонової автономності, консолідації та миттєве відкликання прав.',
+    emptyReason: 'У цій категорії ще немає тестів фонової ізоляції.',
+  },
+  {
     id: 'desktop-e2e',
     name: 'Desktop E2E',
     description: 'Наскрізні сценарії Electron у звичайному сеансі Windows.',

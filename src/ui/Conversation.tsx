@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
-import { AlertTriangle, Check, ArrowUp, Atom, CircleStop, Copy, File, Folder, Lock, Paperclip, RotateCcw, Settings2, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, Check, ArrowUp, Atom, CircleStop, Copy, File, Folder, Lock, Paperclip, RotateCcw, Settings2, Shield, Sparkles, X } from 'lucide-react';
+import { chatPermissionPresets } from '../contracts';
 import type {
   AgentRun,
   Chat,
+  ChatPermissionPreset,
   ExecutionPlan,
   Message,
   Model,
@@ -15,10 +17,23 @@ import type {
   Settings,
   SkillRecord,
   Workspace,
+  WorkspacePermissions,
 } from '../contracts';
 import { ActivityBlock } from './ActivityBlock';
+import { OverlayMenu } from './OverlayMenu';
 import { PlanBlock } from './PlanBlock';
-import { api, date, IconButton, imageSource } from './controls';
+import {
+  api,
+  chatPresetLabels,
+  date,
+  IconButton,
+  imageSource,
+  permissionLabels,
+  requestedUiExceedsWorkspace,
+  resolveUiEffectivePermissions,
+  resolveUiPresetPermissions,
+  workspaceBasePermissions,
+} from './controls';
 
 export type Capture = 'off' | 'page' | 'image';
 export type PastedImage = { id: string; name: string; data: string };
@@ -52,6 +67,8 @@ type Props = {
   onPastedImages: (items: PastedImage[]) => void;
   onCapture: (capture: Capture) => void;
   onPick: (folder: boolean) => void;
+  onPickAttachments?: () => void;
+  onChangePermissions?: (input: { preset: ChatPermissionPreset; permissions?: WorkspacePermissions; grantWorkspace?: boolean }) => Promise<void>;
   onRetry: () => void;
   onRetryMessage: (message: Message) => void;
   onBindWorkspace: (workspaceId: string) => void;
@@ -315,7 +332,7 @@ export function Conversation(props: Props) {
         nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
       }}
     >
-      {!messages.length && !pending && <div className="welcome"><div className="welcome__mark"><Atom size={37} /></div><h1>Чим займемося?</h1><p>Постав запитання, відкрий проєкт або додай файл для аналізу.</p><div className="toolbar"><button type="button" className="button" onClick={() => props.onPick(true)}><Folder size={17} />Відкрити папку</button><button type="button" className="button" onClick={() => props.onPick(false)}><Paperclip size={17} />Додати файл</button></div></div>}
+      {!messages.length && !pending && <div className="welcome"><div className="welcome__mark"><Atom size={37} /></div><h1>Чим займемося?</h1><p>Постав запитання, відкрий проєкт або додай файл для аналізу.</p><div className="toolbar"><button type="button" className="button" onClick={() => props.onPick(true)}><Folder size={17} />Відкрити папку</button><button type="button" className="button" onClick={() => props.onPickAttachments ? props.onPickAttachments() : props.onPick(false)}><Paperclip size={17} />Додати файл</button></div></div>}
 
       {messages.map(item => {
         const isAutonomous = Boolean(item.autonomous || (chat?.autonomous && item.role === 'assistant' && item.autonomous !== false));
@@ -398,7 +415,14 @@ export function Conversation(props: Props) {
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); }
       }} />
       <div className="composer__controls">
-        <IconButton label="Додати вкладення" onClick={() => props.onPick(false)}><Paperclip size={18} /></IconButton>
+        <IconButton label="Додати вкладення" onClick={() => props.onPickAttachments ? props.onPickAttachments() : props.onPick(false)}><Paperclip size={18} /></IconButton>
+        {props.onChangePermissions && (
+          <ChatPermissionPicker
+            chat={chat}
+            space={space}
+            onApply={props.onChangePermissions}
+          />
+        )}
         <div className="model-picker">
           <select
             className="model-picker__select"
@@ -422,5 +446,185 @@ export function Conversation(props: Props) {
         {pending ? <IconButton label="Зупинити генерацію" onClick={() => void api.stop()}><CircleStop size={19} /></IconButton> : <button className="composer__send" type="submit" aria-label="Надіслати" disabled={!text.trim() && !attachments.length && !pastedImages.length && capture === 'off'}><ArrowUp size={20} /></button>}
       </div>
     </form>}
+  </div>;
+}
+
+function ChatPermissionPicker({
+  chat,
+  space,
+  onApply,
+}: {
+  chat?: Chat;
+  space?: Workspace;
+  onApply: (input: { preset: ChatPermissionPreset; permissions?: WorkspacePermissions; grantWorkspace?: boolean }) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [customPerms, setCustomPerms] = useState<WorkspacePermissions>(() => resolveUiEffectivePermissions(chat, space));
+  const [pendingGrant, setPendingGrant] = useState<{
+    preset: ChatPermissionPreset;
+    permissions?: WorkspacePermissions;
+    missingKeys: string[];
+  } | null>(null);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+
+  const currentPreset: ChatPermissionPreset = chat?.permissionPolicy?.preset ?? (space ? 'full' : 'none');
+  const effective = resolveUiEffectivePermissions(chat, space);
+  const granted = workspaceBasePermissions(space);
+
+  useEffect(() => {
+    setCustomPerms(resolveUiEffectivePermissions(chat, space));
+    setPendingGrant(null);
+  }, [chat?.id, chat?.permissionPolicy?.updatedAt, space?.id, space?.mode, space?.permissions]);
+
+  const handleSelectPreset = async (preset: ChatPermissionPreset) => {
+    if (!space) return;
+    if (preset === 'none' || preset === 'read_only') {
+      setPendingGrant(null);
+      await onApply({ preset });
+      setOpen(false);
+      return;
+    }
+    const targetPerms = preset === 'custom'
+      ? customPerms
+      : resolveUiPresetPermissions(preset, Boolean(space.directory), customPerms);
+    const missing = requestedUiExceedsWorkspace(targetPerms, granted);
+    if (missing.length > 0 && preset !== 'ask') {
+      setPendingGrant({
+        preset,
+        permissions: preset === 'custom' ? targetPerms : undefined,
+        missingKeys: missing,
+      });
+      return;
+    }
+    setPendingGrant(null);
+    await onApply({ preset, permissions: preset === 'custom' ? targetPerms : undefined });
+    if (preset !== 'custom') setOpen(false);
+  };
+
+  return <div className="permission-picker">
+    <button
+      ref={anchorRef}
+      type="button"
+      className="button permission-picker__trigger"
+      data-chat-permissions-trigger
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      title="Дозволи цього чату"
+      onClick={() => setOpen(prev => !prev)}
+    >
+      <Shield size={14} />
+      <span>{space ? chatPresetLabels[currentPreset] : 'Без простору'}</span>
+    </button>
+    <OverlayMenu
+      open={open}
+      onClose={() => { setOpen(false); setPendingGrant(null); }}
+      anchorRef={anchorRef}
+      role="dialog"
+      preferredSide="top"
+      align="start"
+      minWidth={320}
+      maxWidth={400}
+      ariaLabel="Дозволи чату"
+      anchorIdentity={chat?.id ?? 'new'}
+      className="permission-picker__menu"
+    >
+      <div className="permission-picker__header">
+        <strong>Дозволи чату</strong>
+        {space ? <small>Простір: {space.name}</small> : <small>Спочатку прив’яжіть робочий простір у верхній панелі чату.</small>}
+      </div>
+      {space && <>
+        <div className="permission-picker__summary">
+          <span>Ефективні права:</span>
+          <b>
+            {[
+              effective.read && 'читання',
+              (effective.create || effective.edit) && 'зміни',
+              (effective.terminal || effective.git || effective.testBuild) && 'команди',
+              effective.delete && 'видалення',
+            ].filter(Boolean).join(', ') || 'лише спілкування'}
+          </b>
+        </div>
+        <div className="permission-picker__presets">
+          {chatPermissionPresets.map(preset => (
+            <button
+              key={preset}
+              type="button"
+              data-permission-preset={preset}
+              className={'overlay-menu__item' + (currentPreset === preset ? ' permission-picker__item--active' : '')}
+              onClick={() => {
+                if (preset === 'custom') {
+                  void onApply({ preset: 'custom', permissions: customPerms });
+                } else {
+                  void handleSelectPreset(preset);
+                }
+              }}
+            >
+              <span>{chatPresetLabels[preset]}</span>
+              {currentPreset === preset && <Check size={14} />}
+            </button>
+          ))}
+        </div>
+        {currentPreset === 'custom' && (
+          <div className="permission-picker__custom">
+            <div className="permissions-grid">
+              {permissionLabels.map(([key, label, dirOnly]) => {
+                if (dirOnly && !space.directory) return null;
+                return (
+                  <label className="card--row" key={key}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(customPerms[key])}
+                      onChange={event => {
+                        const next = { ...customPerms, [key]: event.target.checked };
+                        setCustomPerms(next);
+                      }}
+                    />
+                    <span>{label}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              className="button button--primary"
+              onClick={() => void handleSelectPreset('custom')}
+            >
+              Застосувати користувацькі права
+            </button>
+          </div>
+        )}
+        {pendingGrant && (
+          <div className="permission-picker__confirm" role="alertdialog" aria-label="Підтвердження розширення прав простору">
+            <p>Вибраний режим перевищує поточні права робочого простору ({pendingGrant.missingKeys.join(', ')}). Розширити дозвіл простору?</p>
+            <div className="toolbar">
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => {
+                  const next = pendingGrant;
+                  setPendingGrant(null);
+                  void onApply({ preset: next.preset, permissions: next.permissions, grantWorkspace: true }).then(() => setOpen(false));
+                }}
+              >
+                Підтвердити розширення
+              </button>
+              <button type="button" className="button" onClick={() => setPendingGrant(null)}>
+                Скасувати
+              </button>
+            </div>
+          </div>
+        )}
+        <p className="permission-picker__notice">
+          У Windows команди термінала виконуються без ОС-пісочниці з правами поточного користувача. Зниження або відкликання прав діє миттєво.
+        </p>
+        <button
+          type="button"
+          className="overlay-menu__item overlay-menu__item--danger"
+          onClick={() => void onApply({ preset: 'none' }).then(() => setOpen(false))}
+        >
+          Відкликати доступ до простору
+        </button>
+      </>}
+    </OverlayMenu>
   </div>;
 }

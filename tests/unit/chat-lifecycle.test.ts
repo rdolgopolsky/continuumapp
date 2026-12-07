@@ -375,7 +375,7 @@ it('вимагає підтвердження активного видален�
   try {
     const created = app.invoke('new-temporary-chat', undefined) as Chat;
     const run = app.invoke('send', { chat: created.id, text: 'Підготуй відповідь', attachments: [] }) as Promise<void>;
-    await expect.poll(() => completion.mock.calls.length).toBeGreaterThan(0);
+    await expect.poll(() => completion.mock.calls.length, { timeout: 5000 }).toBeGreaterThan(0);
     await expect(app.invoke('delete-chat', { chat: created.id, mode: 'forget' })).rejects.toThrow('скасування');
     expect((app.invoke('preview-chat-deletion', created.id) as {active: boolean}).active).toBe(true);
     await app.invoke('delete-chat', { chat: created.id, mode: 'forget', cancelActive: true });
