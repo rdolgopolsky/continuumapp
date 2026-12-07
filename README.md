@@ -89,12 +89,16 @@ npm.cmd run test-center:fingerprint
 
 | Профіль | Що перевіряє |
 |---|---|
-| **Workspace Architecture — Deterministic** | Контекст чатів, проєктні зв’язки, вкладення, дозволи, пам’ять, TypeScript і виробничу збірку. Основний рекомендований профіль. |
+| **Continuum UI 2.0 — Core Integration Deterministic** | Спільний шар `shared/ui/`, TypeScript strict, виробнича збірка renderer/main, інтеграція Core UI 2.0 (`AppShell`, `Sidebar`, `ChatHeader`, `StatusBar`, `Splitter`, `FileExplorer`, `Editor`, `Diff`, `Terminal`, `Overlay`), ізоляція контексту та існуючі E2E регресії без Ollama. Основний рекомендований профіль. |
+| **Continuum UI 2.0 — Visual Parity** | Парне порівняння еталонного прототипу UI 2.0 (`tools/ui-prototype/`) та production-інтерфейсу: геометрія заголовка і статус-бару, темна й світла теми, скриншоти станів. |
+| **Continuum UI 2.0 — Windows Native Integration** | Windows Electron + ConPTY PowerShell термінал в оновленому інтерфейсі, multi-tab сесії, `Ctrl+C`, UTF-8 кирилиця, конфлікти збереження та виробничий ZIP-пакет. |
+| **Continuum UI 2.0 — Prototype Deterministic** | Ізольована перевірка прототипу `tools/ui-prototype/` без production-сервісів. |
+| **Continuum UI 2.0 — Prototype Visual Acceptance** | Візуальне приймання прототипу (27+ станів + 13 скриншотів налаштувань). |
+| **Workspace Architecture — Deterministic** | Контекст чатів, проєктні зв’язки, вкладення, дозволи, пам’ять, TypeScript і виробничу збірку. |
 | **Integrated Development Environment — Deterministic** | Керування сесіями з контрольованим PTY, редактор, SHA-256, автозбереження, Git, перемикання контексту й інтерфейс. |
 | **Integrated Terminal — Windows Live** | PowerShell і ConPTY у Windows, включно із запуском нативного модуля з виробничого ZIP. |
-| **Workspace IDE — Visual Acceptance** | Наскрізний сценарій із двома проєктами, станами редактора, терміналами, темами й скриншотами. |
 
-Усі чотири профілі працюють без вимоги до Ollama. Окремо доступні попередні профілі Hybrid UI/UX, Background Isolation, порівняння моделей і практичні бенчмарки.
+Усі детерміновані профілі UI 2.0 працюють без вимоги до Ollama. Інтерактивний прототип запускається окремо через `npm run ui:prototype` або `start-ui-prototype.cmd`. Окремо доступні попередні профілі Hybrid UI/UX, Background Isolation, порівняння моделей і практичні бенчмарки.
 
 Перед стартом Test Center показує стан Ollama, моделі, EmbeddingGemma, Electron і Chromium та вимоги вибраних сценаріїв. Якщо частина перевірок заблокована залежностями, можна скасувати запуск або виконати доступні сценарії. Для повного приймання кожен сценарій рекомендованого профілю та обидві перевірки збірки мають пройти. EmbeddingGemma перевіряється в Ollama на порту 11434 або на порту 11735, якщо ввімкнено окремий сервер embeddings.
 

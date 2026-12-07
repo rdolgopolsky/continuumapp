@@ -1,6 +1,10 @@
-# Continuum UI 2.0 — Дизайн-система (Phase 1)
+# Continuum UI 2.0 — Дизайн-система (Phase 2 Active)
 
-## 1. Принципи проєктування
+## 1. Принципи проєктування та єдине джерело примітивів
+
+У Phase 2 дизайн-система перенесена до нейтрального спільного шару `shared/ui/`:
+- Стилі: `shared/ui/styles/` (`tokens.scss`, `base.scss`, `components.scss`, `layout.scss`, `chat.scss`, `workspace.scss`, `screens.scss`, `settings.scss`, `index.scss`) підключаються одночасно production-інтерфейсом (`src/ui/styles/index.scss` + `legacy.scss`) та ізольованим прототипом (`tools/ui-prototype/src/styles/index.scss`).
+- Базові доступні примітиви: `shared/ui/components/` (`Button`, `Input`, `Overlay`, `Tabs`, `TreeItem`, `ListItem`, `Feedback`, `Controls`, `Splitter`, `Breadcrumbs`, `ScrollPanel`) з нульовими залежностями від backend або демо-даних.
 
 1. **Content First** — максимальний корисний простір належить діалогу, вихідному коду, термінальному виводу, браузеру та результатам роботи агента. Службові статуси не конкурують із контентом.
 2. **Progressive Disclosure** — вторинні й технічні параметри (`num_ctx`, `temperature`, `num_predict`, розширені права проєкту, довідкові матеріали, параметри розробника) відкриваються лише за потреби через popover, діалоги, розгортання деталей або контекстні меню.
@@ -17,7 +21,7 @@
 
 ## 2. Семантичні кольори та теми
 
-Темна та світла теми використовують однакові семантичні ролі CSS-змінних у `tools/ui-prototype/src/styles/tokens.scss`. Фірмовий фіолетовий акцент Continuum збережено.
+Темна та світла теми використовують однакові семантичні ролі CSS-змінних у `shared/ui/styles/tokens.scss`. Фірмовий фіолетовий акцент Continuum збережено.
 
 | Токен | Призначення | Dark (`[data-theme="dark"]`) | Light (`[data-theme="light"]`) |
 |---|---|---|---|

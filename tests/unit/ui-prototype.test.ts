@@ -80,7 +80,24 @@ test('Гарантує ізоляцію від production-сервісів, ві
     }
   }
 
-  const tokensScss = readFileSync(resolve(protoSrc, 'styles/tokens.scss'), 'utf8');
+  const sharedSrc = resolve(process.cwd(), 'shared/ui');
+  const sharedFiles = walkFiles(sharedSrc);
+  expect(sharedFiles.length).toBeGreaterThan(15);
+  for (const file of sharedFiles) {
+    const text = readFileSync(file, 'utf8');
+    expect(text).not.toMatch(/from\s+['"](?:\.\.\/)+src\//u);
+    expect(text).not.toMatch(/from\s+['"](?:\.\.\/)+tools\//u);
+    expect(text).not.toMatch(/\bnode-pty\b|\belectron\b/u);
+    expect(text).not.toMatch(/continuum-inspector-width|continuum-files:|continuum-terminal:/u);
+    expect(text).not.toMatch(/type=["']range["']/u);
+    expect(text).not.toMatch(/:\s*any\b|\bas\s+any\b/u);
+    if (file.endsWith('.ts') || file.endsWith('.tsx') || file.endsWith('.scss')) {
+      expect(text).not.toMatch(/^\s*\/\//mu);
+      expect(text).not.toMatch(/\/\*[\s\S]*?\*\//u);
+    }
+  }
+
+  const tokensScss = readFileSync(resolve(sharedSrc, 'styles/tokens.scss'), 'utf8');
   const darkBlock = tokensScss.split('.c2-shell[data-theme="light"]')[0] ?? '';
   const lightBlock = tokensScss.split('.c2-shell[data-theme="light"]')[1] ?? '';
   const darkColorVars = darkBlock.match(/--c2-(?:bg|text|border|focus|accent|success|warning|danger|info|diff|shadow|backdrop)[\w-]*/gu) ?? [];

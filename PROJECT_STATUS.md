@@ -1,5 +1,85 @@
 # Стан Continuum
 
+## 7 грудня 2026 — Приймання Continuum UI 2.0 — Phase 2: Core Production UI Integration (`Прийнято та затверджено користувачем`)
+
+Користувач завершив ручне та автоматизоване приймання **Phase 2 — Core Production UI Integration**. Зовнішній вигляд production-інтерфейсу UI 2.0 затверджено, Phase 2 завершено та прийнято.
+
+### Результати ручного приймання (22/22)
+- Візуальна відповідність: **5/5**
+- Чати та проєкти: **5/5**
+- Робочі інструменти: **7/7**
+- Робота агента: **5/5**
+
+### Звірка прогонів Continuum Test Center (22/22 passed)
+Оригінальні звіти перевірено у `.cache/test-center/ports/32152/runs/<RunID>/reports/TEST_REPORT.json` — без `failed`, `skipped`, `blocked`, `timeout` і `cancelled`. Усі три прогони виконано на базовому `HEAD: c369309` зі збігом початкового та кінцевого відбитка (`sha256:a014d92b9952c6d3a5718085577d413d3b502e03f643a1ef6f4bfd81b844ab1c`) і поточним `npm run test-center:fingerprint`:
+
+| Профіль | Run ID | Результат | Git HEAD | Початковий / кінцевий fingerprint |
+|---|---|---|---|---|
+| **Continuum UI 2.0 — Core Integration Deterministic** | `run-2026-12-07T21-48-25-832Z-76f642` | **17/17 passed** (`49076 ms`) | `c369309` | `sha256:a014d92b9952c6d3a5718085577d413d3b502e03f643a1ef6f4bfd81b844ab1c` |
+| **Continuum UI 2.0 — Windows Native Integration** | `run-2026-12-07T21-49-20-278Z-345f81` | **3/3 passed** (`47992 ms`) | `c369309` | `sha256:a014d92b9952c6d3a5718085577d413d3b502e03f643a1ef6f4bfd81b844ab1c` |
+| **Continuum UI 2.0 — Visual Parity** | `run-2026-12-07T21-50-12-356Z-eb9ffd` | **2/2 passed** (`11343 ms`) | `c369309` | `sha256:a014d92b9952c6d3a5718085577d413d3b502e03f643a1ef6f4bfd81b844ab1c` |
+
+### Фактично інтегровані production-компоненти та збережені legacy-екрани
+- **Інтегровано (Core UI 2.0):** канонічний шар [shared/ui/](shared/ui/), [App.tsx](src/ui/App.tsx), [ChatLifecycle.tsx](src/ui/ChatLifecycle.tsx), [StatusBar.tsx](src/ui/components/StatusBar.tsx), [Conversation.tsx](src/ui/Conversation.tsx), [ModelSelector.tsx](src/ui/ModelSelector.tsx), [ChatSettingsPopover.tsx](src/ui/ChatSettingsPopover.tsx), [ActivityBlock.tsx](src/ui/ActivityBlock.tsx), [PlanBlock.tsx](src/ui/PlanBlock.tsx), [OverlayMenu.tsx](src/ui/OverlayMenu.tsx), [WorkspaceInspector.tsx](src/ui/WorkspaceInspector.tsx), [WorkspaceFiles.tsx](src/ui/WorkspaceFiles.tsx), [Editor.tsx](src/ui/Editor.tsx), [BrowserView.tsx](src/ui/BrowserView.tsx), [TerminalPanel.tsx](src/ui/TerminalPanel.tsx) та [index.scss](src/ui/styles/index.scss).
+- **Збережені legacy-екрани (для Phase 3):** `Preferences`, `Inbox`, `Tasks`, `MemoryPage`, `Autonomy`, `Experiment` ([Pages.tsx](src/ui/Pages.tsx)), [SkillsPage.tsx](src/ui/SkillsPage.tsx), [WorkspaceView.tsx](src/ui/WorkspaceView.tsx), [ProjectView.tsx](src/ui/ProjectView.tsx) і `Timeline` ([controls.tsx](src/ui/controls.tsx)), адаптовані в [legacy.scss](src/ui/styles/legacy.scss).
+
+### Відомі обмеження
+- Глобальні налаштування та другорядні розділи (`Вхідні`, `Завдання`, `Пам’ять`, `Навички`, `Автономність`, `Експеримент`, `Журнал активності`, `Простір / Проєкт`) залишаються на збереженій legacy-розмітці (`legacy.scss`) і заплановані на **Phase 3 — Secondary Screens Integration**.
+- На екранах поза чатом (зокрема у `Налаштуваннях`) права робоча область може залишатися видимою, а в лівій навігації зберігається дублюючий перехід до `Налаштувань` у підвалі сайдбара (заплановано до уніфікації у Phase 3).
+- Невирішені live Ollama сценарії попередніх етапів не закриваються результатами детермінованого та візуального приймання Phase 2; весь застосунок не позначається як повністю стабільний або готовий до релізу.
+- Історичну різницю відбитків між двома прогонами Phase 1 (`dce966c4` і `520e5c2c`) неможливо незалежно відновити з історії Git після консолідації у коміт `c3693095`.
+
+- **Наступний етап:** `Continuum UI 2.0 — Phase 3: Secondary Screens Integration`.
+
+## 7 грудня 2026 — Розбір звітів Phase 2 Test Center і виправлення ролі елементів File Explorer (`готова до повторного локального тестування`)
+
+Проаналізовано три прогони користувача в Test Center на базі відбитка `sha256:945446d9661e3f1086e199cd2d128b249c7433b0cec4d027b80340aa57608185` (`HEAD: c369309`):
+
+| Профіль | Run ID | Результат | Причина / стан |
+|---|---|---|---|
+| **Continuum UI 2.0 — Visual Parity** | `run-2026-12-07T21-45-31-860Z-d3ccc1` | **2/2 passed** | Production build і парне порівняння геометрії/тем/6 скриншотів успішні |
+| **Continuum UI 2.0 — Core Integration Deterministic** | `run-2026-12-07T21-38-18-560Z-b5273a` | **14/17 passed** (1 failed, 2 timeout) | Спільна першопричина: у [TreeItem.tsx](shared/ui/components/TreeItem.tsx) передане `itemRole={undefined}` активувало значення за замовчуванням `role="treeitem"`, що перекривало роль `button` для `getByRole('button', { name: 'alpha.txt' / 'beta.txt' / 'src' })` |
+| **Continuum UI 2.0 — Windows Native Integration** | `run-2026-12-07T21-43-52-215Z-54e06e` | **2/3 passed** (1 failed) | Та сама причина `role="treeitem"` блокувала `getByRole('button', { name: 'alpha.txt', exact: true })`; одночасно на скриншоті виявлено перекриття іконки пошуку в компактному інпуті File Explorer |
+
+### Внесені виправлення
+1. [TreeItem.tsx](shared/ui/components/TreeItem.tsx) та [WorkspaceFiles.tsx](src/ui/WorkspaceFiles.tsx): додано режим `itemRole?: 'treeitem' | 'button'`, у production-провіднику передається `itemRole="button"` (не встановлює `role="treeitem"` і зберігає неявну роль `<button>` + `aria-pressed`), у прототипі без змін зберігається `role="treeitem"`.
+2. [components.scss](shared/ui/styles/components.scss): додано `.c2-input--sm.c2-input--with-icon { padding-left: 28px; }`, що усуває накладання іконки лупи на placeholder у компактному полі пошуку файлів.
+
+### Фактичні статичні перевірки після виправлення (тести не запускалися)
+- `npx tsc --noEmit` — **exit 0**; `npx tsc --noEmit -p tools/ui-prototype/tsconfig.json` — **exit 0**.
+- `npx sass --no-source-map src/ui/styles/index.scss` та `tools/ui-prototype/src/styles/index.scss` — **exit 0**.
+- `npm run test-center:registry` — **exit 0** (`totalFiles: 56`, `totalTests: 224`, `issues: []`, `uncategorized: 0`).
+- `git diff --check` — **exit 0**.
+- **Актуальний відбиток коду (`npm run test-center:fingerprint`):** `sha256:a014d92b9952c6d3a5718085577d413d3b502e03f643a1ef6f4bfd81b844ab1c`.
+- **Поточний статус:** готова до локального тестування (потрібен повторний прогін **Continuum UI 2.0 — Core Integration Deterministic**, **Continuum UI 2.0 — Windows Native Integration** та **Continuum UI 2.0 — Visual Parity** на актуальному відбитку).
+
+## 7 грудня 2026 — Continuum UI 2.0 — Phase 2: Core Production UI Integration (`Continuum UI 2.0 — Phase 2 Core Integration completed — awaiting deterministic validation, Windows integration validation and user visual acceptance.`)
+
+Базова контрольна точка: `c3693095d8a1ca82421d3e4c1d243470fb2cdc57` у гілці `main`; сторонній файл `-` збережено.
+
+### Перевірка історичного обмеження відбитків (між прогонами Phase 1)
+Між прогоном **Prototype Visual Acceptance** (`run-2026-12-07T19-51-04-129Z-7defd4`, `sha256:dce966c410a369513813aa7b70e52ec14c5b6c8efd3ad7b6f8fc1d5f9b2e695f`) і **Prototype Deterministic** (`run-2026-12-07T19-53-51-454Z-b55017`, `sha256:520e5c2cfd52054799353c3a24eeb041babb171f8036683c360c7cbce5272975`) усі зміни Phase 1/1.1 були об’єднані у фінальному коміті `c3693095`, а локальні артефакти `TEST_REPORT.*` у робочій директорії були очищені до старту Phase 2. Через це проміжний diff між двома відбитками неможливо незалежно відновити з історії Git; це обмеження зафіксовано, і перевірку парного візуального паритету винесено у новий набір **Continuum UI 2.0 — Visual Parity**.
+
+### Що інтегровано у Phase 2
+- **Єдиний спільний шар [shared/ui/](shared/ui/):** канонічні плоскі BEM-стилі ([tokens.scss](shared/ui/styles/tokens.scss), [base.scss](shared/ui/styles/base.scss), [components.scss](shared/ui/styles/components.scss), [layout.scss](shared/ui/styles/layout.scss), [chat.scss](shared/ui/styles/chat.scss), [workspace.scss](shared/ui/styles/workspace.scss), [screens.scss](shared/ui/styles/screens.scss), [settings.scss](shared/ui/styles/settings.scss)) і доступні примітиви (`Button`, `Input`, `OverlayPopover`/`ContextMenu`/`Dialog`/`Tooltip`, `Tabs`, `TreeItem`, `ListItem`, `Feedback`, `Controls`, `Splitter`, `Breadcrumbs`, `ScrollPanel`), що використовуються і production ([src/ui/styles/index.scss](src/ui/styles/index.scss)), і ізольованим прототипом ([tools/ui-prototype/](tools/ui-prototype/)).
+- **Application Shell та навігація ([App.tsx](src/ui/App.tsx), [ChatLifecycle.tsx](src/ui/ChatLifecycle.tsx), [StatusBar.tsx](src/ui/components/StatusBar.tsx)):** `AppShell`, `Sidebar` із вкладеними проєктами/чатами й ПКМ-меню, `44 px` `ChatHeader`, `24 px` `StatusBar` виключно на реальних даних (Git, активний простір, рядок/колонка редактора, RAM, модель, адаптивний режим, Ollama), 4 `Splitter` (ліва панель, права панель, термінал, внутрішній спліттер дерева й редактора) без жодного `<input type="range">` і без ослаблення Electron CSP / context isolation / sandbox.
+- **Chat, Composer, Activity & ExecutionPlan ([Conversation.tsx](src/ui/Conversation.tsx), [ModelSelector.tsx](src/ui/ModelSelector.tsx), [ChatSettingsPopover.tsx](src/ui/ChatSettingsPopover.tsx), [ActivityBlock.tsx](src/ui/ActivityBlock.tsx), [PlanBlock.tsx](src/ui/PlanBlock.tsx)):** центрований діалог зі smart auto-scroll і кнопкою «Донизу», `MessageComposer` без дублювання контролів, портальні меню без зміщення, блокування `ModelExecutionBinding` та миттєве відкликання дозволів; технічні параметри інференсу й метрик плану згорнуто в `<details>`.
+- **Right Workspace IDE & Integrated Terminal ([WorkspaceInspector.tsx](src/ui/WorkspaceInspector.tsx), [WorkspaceFiles.tsx](src/ui/WorkspaceFiles.tsx), [Editor.tsx](src/ui/Editor.tsx), [BrowserView.tsx](src/ui/BrowserView.tsx), [TerminalPanel.tsx](src/ui/TerminalPanel.tsx)):** однорядковий icon toolbar File Explorer, `F2`/`Delete` `Dialog`, ПКМ `ContextMenu`, видалення постійних кнопок під деревом, side-by-side дерево+редактор на ширині `>=580 px`, SHA-256 конфлікти, Diff (`Операції агента` / `Зміни Git`), компактний `BrowserView` та `34 px` toolbar термінала з горизонтальним `Splitter` і реальним ConPTY PowerShell.
+- **Сумісність Phase 3 ([legacy.scss](src/ui/styles/legacy.scss)):** глобальні налаштування, пам’ять, навички, вхідні, завдання, автономність, експеримент, журнал і налаштування проєктів збережені та працюють усередині нового `AppShell`.
+- **Тести та Test Center ([ui2-core-integration.test.ts](tests/unit/ui2-core-integration.test.ts), [ui2-core-integration.spec.ts](tests/e2e/ui2-core-integration.spec.ts), [ui2-visual-parity.spec.ts](tests/e2e/ui2-visual-parity.spec.ts)):** зареєстровано метадані у [test-metadata.json](tools/test-center/test-metadata.json), збережено [ui-prototype-deterministic-tests.json](tools/test-center/ui-prototype-deterministic-tests.json) і додано/оновлено 3 профілі: **`Continuum UI 2.0 — Core Integration Deterministic`** ([recommended-tests.json](tools/test-center/recommended-tests.json)), **`Continuum UI 2.0 — Visual Parity`** ([ui2-visual-parity-tests.json](tools/test-center/ui2-visual-parity-tests.json)) та **`Continuum UI 2.0 — Windows Native Integration`** ([ui2-windows-native-tests.json](tools/test-center/ui2-windows-native-tests.json)).
+
+### Фактичні статичні перевірки (автоматизовані тести агентом не запускалися)
+- `npx tsc --noEmit` — **exit 0**.
+- `npx tsc --noEmit -p tools/ui-prototype/tsconfig.json` — **exit 0**.
+- `npx tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- Компіляція `src/ui/styles/index.scss` і `tools/ui-prototype/src/styles/index.scss` через `sass` — **exit 0**.
+- Статичний аудит 48 файлів (`shared/ui/`, `src/ui/`, нові тести) — **0 коментарів, 0 `any`, 0 `<input type="range">`, 0 витоків прототипу, 0 `!important` у `legacy.scss`**.
+- `npm run test-center:build` — **exit 0**.
+- `npm run test-center:registry` — **exit 0** (`totalFiles: 56`, `totalTests: 224`, `issues: []`, `uncategorized: 0`, `recommended`: `17`, `ui2-visual-parity`: `2`, `ui2-windows-native`: `3`).
+- `git diff --check` — **exit 0**.
+- **Актуальний відбиток коду (`npm run test-center:fingerprint`):** `sha256:945446d9661e3f1086e199cd2d128b249c7433b0cec4d027b80340aa57608185`.
+- **Поточний статус:** `Continuum UI 2.0 — Phase 2 Core Integration completed — awaiting deterministic validation, Windows integration validation and user visual acceptance.`
+
 ## 7 грудня 2026 — Приймання Continuum UI 2.0 — Phase 1 + Phase 1.1 (`Прийнято та затверджено користувачем`)
 
 Користувач особисто перевірив інтерактивний прототип Continuum UI 2.0 (усі 15 критеріїв, включно з переробленими глобальними налаштуваннями) та виконав контрольні прогони в Test Center:

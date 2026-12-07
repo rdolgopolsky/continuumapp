@@ -1045,5 +1045,48 @@
         "categories": ["visual-acceptance", "design-system", "responsive-layout", "ui-prototype"]
       }
     }
+  },
+  "tests/unit/ui2-core-integration.test.ts": {
+    "testType": "unit",
+    "categories": ["design-system", "ui-ux", "security"],
+    "requiredRegression": true,
+    "cases": {
+      "Перевіряє спільний шар shared/ui/, паритет темної й світлої тем та відсутність витоків демо у production": {
+        "categories": ["design-system", "ui-ux"]
+      },
+      "Гарантує відсутність range-повзунків, any, коментарів та збереження безпеки Electron в інтегрованому UI 2.0": {
+        "categories": ["design-system", "security", "accessibility"]
+      }
+    }
+  },
+  "tests/e2e/ui2-core-integration.spec.ts": {
+    "testType": "web-e2e",
+    "dependencies": ["chromium"],
+    "categories": ["application-shell", "ui-ux", "workspace-inspector"],
+    "requiredRegression": true,
+    "cases": {
+      "Сценарій A (Core UI 2.0): проєкт, File Explorer, редактор Monaco, автозбереження при втраті фокуса та Git Diff": {
+        "categories": ["project-management", "file-explorer", "editor-ui", "git"]
+      },
+      "Сценарій B (Core UI 2.0): сувора контекстна ізоляція між проєктами та незалежним чатом": {
+        "categories": ["project-management", "workspace-inspector", "ui-ux"]
+      },
+      "Сценарій C (Core UI 2.0): живий запуск, Composer, ModelSelector, PermissionSelector, ActivityBlock і миттєве відкликання прав": {
+        "categories": ["agent-execution", "overlay-positioning", "security", "ui-ux"]
+      },
+      "Сценарій D (Core UI 2.0): одночасні панелі, Splitters без range-повзунків, теми dark/light, responsive та екрани Phase 3": {
+        "categories": ["application-shell", "terminal-ui", "responsive-layout", "accessibility"]
+      }
+    }
+  },
+  "tests/e2e/ui2-visual-parity.spec.ts": {
+    "testType": "web-e2e",
+    "dependencies": ["chromium"],
+    "categories": ["visual-acceptance", "design-system", "application-shell"],
+    "cases": {
+      "Візуальний паритет UI 2.0 (Прототип vs Production): геометрія, токени, теми та ключові стани": {
+        "categories": ["visual-acceptance", "design-system", "application-shell", "responsive-layout"]
+      }
+    }
   }
 }

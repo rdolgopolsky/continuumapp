@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Archive,
+  ArrowLeft,
   ChevronDown,
   ChevronRight,
   Folder,
   FolderOpen,
   FolderPlus,
   MessageSquare,
+  MessageSquareDashed,
   MoreHorizontal,
   Plus,
 } from 'lucide-react';
@@ -13,6 +16,8 @@ import { chatMemoryPolicies, chatPermissionPresets, chatRetentions } from '../co
 import type { Chat, ChatConversion, ChatDeleteMode, ChatMemoryPolicy, ChatPermissionPreset, ChatRetention, PickedFolderPreview, Project, State, WorkspacePermissions } from '../contracts';
 import { api, chatPresetLabels, date, permissionLabels, resolveUiPresetPermissions } from './controls';
 import { OverlayMenu } from './OverlayMenu';
+import { ContextMenu } from '../../shared/ui/components/Overlay';
+import type { CursorPoint } from '../../shared/ui/components/Overlay';
 
 type ChatModal = { chat: Chat; action: 'rename' | 'delete' | 'convert' | 'move' };
 const labels: Record<ChatMemoryPolicy, string> = {
@@ -50,6 +55,7 @@ function ChatRow({
   menuOpen,
   onToggleMenu,
   onCloseMenu,
+  onContextMenu,
   onOpen,
   onShowModal,
   run,
@@ -61,47 +67,59 @@ function ChatRow({
   menuOpen: boolean;
   onToggleMenu: () => void;
   onCloseMenu: () => void;
+  onContextMenu: (point: CursorPoint) => void;
   onOpen: (chat: Chat) => void;
   onShowModal: (chat: Chat, action: ChatModal['action'], trigger: HTMLButtonElement | null) => void;
   run: (action: () => Promise<unknown>) => Promise<void>;
   update: (state: State, deletedId?: string) => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const selected = current?.id === chat.id;
 
   const act = (action: () => void) => {
     onCloseMenu();
     action();
   };
 
-  return <div className="chat-history__row">
+  return <div
+    className={'c2-list-item chat-history__row' + (selected ? ' c2-list-item--selected' : '')}
+    onContextMenu={event => {
+      if (chat.deleting) return;
+      event.preventDefault();
+      onContextMenu({ x: event.clientX, y: event.clientY });
+    }}
+  >
     <button
       type="button"
-      className={'navigation__item chat-history__title' + (current?.id === chat.id ? ' navigation__item--active' : '')}
+      className={'c2-list-item__body chat-history__title' + (selected ? ' chat-history__title--active' : '')}
       title={chat.title}
       disabled={chat.deleting}
       onClick={() => onOpen(chat)}
+      style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1, textAlign: 'left' }}
     >
-      <MessageSquare size={14} />
-      <span>
+      {chat.temporary ? <MessageSquareDashed size={14} aria-hidden="true" /> : <MessageSquare size={14} aria-hidden="true" />}
+      <span className="c2-list-item__title">
         {chat.title}
         {chat.temporary && <small className="chat-history__mark">Тимчасовий</small>}
         {chat.deleting && <small className="chat-history__mark">Очищення</small>}
       </span>
-      {!archive && chat.unread > 0 && <b className="navigation__count" aria-label={'Непрочитаних ' + chat.unread}>{chat.unread}</b>}
+      {!archive && chat.unread > 0 && <b className="c2-nav-item__count" aria-label={'Непрочитаних ' + chat.unread}>{chat.unread}</b>}
     </button>
-    <button
-      ref={triggerRef}
-      type="button"
-      className="icon-button"
-      data-chat-menu={chat.id}
-      aria-label={'Дії чату ' + chat.title}
-      aria-haspopup="menu"
-      aria-expanded={menuOpen}
-      disabled={chat.deleting}
-      onClick={onToggleMenu}
-    >
-      <MoreHorizontal size={16} />
-    </button>
+    <span className="c2-list-item__actions">
+      <button
+        ref={triggerRef}
+        type="button"
+        className="c2-btn c2-btn--icon c2-btn--sm"
+        data-chat-menu={chat.id}
+        aria-label={'Дії чату ' + chat.title}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        disabled={chat.deleting}
+        onClick={onToggleMenu}
+      >
+        <MoreHorizontal size={14} />
+      </button>
+    </span>
     <OverlayMenu
       open={menuOpen}
       onClose={onCloseMenu}
@@ -179,6 +197,7 @@ function ProjectHeaderRow({
   onNewChat,
   onToggleMenu,
   onCloseMenu,
+  onContextMenu,
   onUpdateProject,
   onDeleteProject,
 }: {
@@ -191,55 +210,65 @@ function ProjectHeaderRow({
   onNewChat: () => void;
   onToggleMenu: () => void;
   onCloseMenu: () => void;
+  onContextMenu: (point: CursorPoint) => void;
   onUpdateProject: (patch: Parameters<NonNullable<typeof api.updateProject>>[0]) => Promise<void>;
   onDeleteProject: (trigger: HTMLButtonElement | null) => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
 
-  return <div className="project-group__row">
+  return <div
+    className={'c2-list-item project-group__row' + (active ? ' c2-list-item--selected' : '')}
+    onContextMenu={event => {
+      event.preventDefault();
+      onContextMenu({ x: event.clientX, y: event.clientY });
+    }}
+  >
     <button
       type="button"
-      className="icon-button project-group__chevron"
+      className="c2-btn c2-btn--icon c2-btn--sm project-group__chevron"
       aria-label={(project.collapsed ? 'Розгорнути проєкт ' : 'Згорнути проєкт ') + project.name}
       aria-expanded={!project.collapsed}
       onClick={onToggleCollapse}
     >
-      {project.collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+      {project.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
     </button>
     <button
       type="button"
-      className={'navigation__item project-group__title' + (active ? ' navigation__item--active' : '')}
+      className={'c2-list-item__body project-group__title' + (active ? ' project-group__title--active' : '')}
       title={project.name}
       onClick={onOpenProject}
+      style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1, textAlign: 'left' }}
     >
-      {project.collapsed ? <Folder size={14} /> : <FolderOpen size={14} />}
-      <span>{project.name}</span>
+      {project.collapsed ? <Folder size={14} aria-hidden="true" /> : <FolderOpen size={14} aria-hidden="true" />}
+      <span className="c2-list-item__title">{project.name}</span>
       {project.pinned && <small className="chat-history__mark">Закріплено</small>}
     </button>
-    {!project.archivedAt && (
+    <span className="c2-list-item__actions">
+      {!project.archivedAt && (
+        <button
+          type="button"
+          className="c2-btn c2-btn--icon c2-btn--sm"
+          data-project-new-chat={project.id}
+          aria-label={'Новий чат у проєкті ' + project.name}
+          title={'Новий чат у проєкті ' + project.name}
+          onClick={onNewChat}
+        >
+          <Plus size={13} />
+        </button>
+      )}
       <button
+        ref={triggerRef}
         type="button"
-        className="icon-button"
-        data-project-new-chat={project.id}
-        aria-label={'Новий чат у проєкті ' + project.name}
-        title={'Новий чат у проєкті ' + project.name}
-        onClick={onNewChat}
+        className="c2-btn c2-btn--icon c2-btn--sm"
+        data-project-menu={project.id}
+        aria-label={'Дії проєкту ' + project.name}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={onToggleMenu}
       >
-        <Plus size={15} />
+        <MoreHorizontal size={13} />
       </button>
-    )}
-    <button
-      ref={triggerRef}
-      type="button"
-      className="icon-button"
-      data-project-menu={project.id}
-      aria-label={'Дії проєкту ' + project.name}
-      aria-haspopup="menu"
-      aria-expanded={menuOpen}
-      onClick={onToggleMenu}
-    >
-      <MoreHorizontal size={15} />
-    </button>
+    </span>
     <OverlayMenu
       open={menuOpen}
       onClose={onCloseMenu}
@@ -302,6 +331,8 @@ export function ChatLifecycle({
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const [error, setError] = useState('');
   const [menu, setMenu] = useState<string>();
+  const [contextChatMenu, setContextChatMenu] = useState<{ chat: Chat; point: CursorPoint } | null>(null);
+  const [contextProjectMenu, setContextProjectMenu] = useState<{ project: Project; point: CursorPoint } | null>(null);
   const history = useRef<HTMLDivElement>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
 
@@ -338,6 +369,7 @@ export function ChatLifecycle({
       menuOpen={menu === 'chat:' + chat.id}
       onToggleMenu={() => setMenu(prev => prev === 'chat:' + chat.id ? undefined : 'chat:' + chat.id)}
       onCloseMenu={() => setMenu(undefined)}
+      onContextMenu={point => { setMenu(undefined); setContextProjectMenu(null); setContextChatMenu({ chat, point }); }}
       onOpen={open}
       onShowModal={show}
       run={run}
@@ -345,69 +377,118 @@ export function ChatLifecycle({
     />
   );
 
-  return <div className="sidebar__history" ref={history}>
-    <div className="sidebar__history-bar">
-      <button type="button" className="navigation__item" onClick={() => { setArchive(!archive); setMenu(undefined); }}>
-        {archive ? 'Повернутися до історії' : 'Архів'}
-      </button>
-      {api.createProject && !archive && (
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Новий проєкт"
-          title="Створити проєкт"
-          data-new-project
-          onClick={() => setCreateProjectOpen(true)}
-        >
-          <FolderPlus size={16} />
-        </button>
+  return <div className="c2-sidebar__lists c2-scroll sidebar__history" ref={history}>
+    <div className="c2-sidebar__section">
+      <div className="c2-sidebar__heading">
+        <span>{archive ? 'Архів проєктів' : 'Проєкти'}</span>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+          <button
+            type="button"
+            className="c2-btn c2-btn--icon c2-btn--sm"
+            aria-label={archive ? 'Повернутися до історії' : 'Архів'}
+            title={archive ? 'Повернутися до історії' : 'Архів'}
+            onClick={() => { setArchive(!archive); setMenu(undefined); }}
+          >
+            {archive ? <ArrowLeft size={13} /> : <Archive size={13} />}
+          </button>
+          {api.createProject && !archive && (
+            <button
+              type="button"
+              className="c2-btn c2-btn--icon c2-btn--sm"
+              aria-label="Новий проєкт"
+              title="Створити проєкт"
+              data-new-project
+              onClick={() => setCreateProjectOpen(true)}
+            >
+              <FolderPlus size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {error && <p className="chat-history__danger" role="alert">{error}</p>}
+
+      {projects.length === 0 && <p className="muted" style={{ padding: '2px 8px' }}>{archive ? 'Немає архівованих проєктів' : 'Ще немає проєктів'}</p>}
+      {projects.map(project => {
+        const projectChats = allArchiveFilteredChats.filter(chat => chat.projectId === project.id);
+        const pinnedChats = projectChats.filter(c => c.pinned);
+        const regularChats = projectChats.filter(c => !c.pinned);
+        return <div className="project-group" key={project.id} data-project-id={project.id} style={{ display: 'grid', gap: '1px' }}>
+          <ProjectHeaderRow
+            project={project}
+            active={selectedProjectId === project.id}
+            menuOpen={menu === 'project:' + project.id}
+            onToggleCollapse={() => {
+              if (!api.updateProject) return;
+              void run(async () => update(await api.updateProject!({ id: project.id, collapsed: !project.collapsed })));
+            }}
+            onOpenProject={() => openProject?.(project.id)}
+            onOpenSettings={() => openProjectSettings?.(project.id)}
+            onNewChat={() => newChatInProject?.(project.id)}
+            onToggleMenu={() => setMenu(prev => prev === 'project:' + project.id ? undefined : 'project:' + project.id)}
+            onCloseMenu={() => setMenu(undefined)}
+            onContextMenu={point => { setMenu(undefined); setContextChatMenu(null); setContextProjectMenu({ project, point }); }}
+            onUpdateProject={async patch => {
+              if (!api.updateProject) return;
+              await run(async () => update(await api.updateProject!(patch)));
+            }}
+            onDeleteProject={trigger => {
+              restoreFocus.current = trigger;
+              setDeletingProject(project);
+            }}
+          />
+          {!project.collapsed && <div className="c2-sidebar__project-chats project-group__chats">
+            {pinnedChats.map(renderChatRow)}
+            {regularChats.map(renderChatRow)}
+            {projectChats.length === 0 && <p className="muted" style={{ padding: '2px 8px' }}>Поки немає чатів</p>}
+          </div>}
+        </div>;
+      })}
+    </div>
+
+    <div className="c2-sidebar__section">
+      <div className="c2-sidebar__heading">
+        <span>{archive ? 'Архівовані звичайні чати' : 'Звичайні чати'}</span>
+      </div>
+      {independentChats.some(chat => chat.pinned) && (
+        <>
+          <div className="c2-sidebar__heading"><span>Закріплені</span></div>
+          {independentChats.filter(chat => chat.pinned).map(renderChatRow)}
+        </>
       )}
+      {independentChats.filter(chat => !chat.pinned).map(renderChatRow)}
     </div>
 
-    {error && <p className="chat-history__danger" role="alert">{error}</p>}
+    <ContextMenu
+      open={Boolean(contextChatMenu)}
+      onClose={() => setContextChatMenu(null)}
+      cursorPoint={contextChatMenu?.point}
+      ariaLabel={contextChatMenu ? `Дії чату ${contextChatMenu.chat.title}` : 'Дії чату'}
+      items={contextChatMenu ? [
+        { id: 'rename', label: 'Перейменувати', onSelect: () => show(contextChatMenu.chat, 'rename', null) },
+        ...(api.moveChat ? [{ id: 'move', label: 'Перенести в проєкт', onSelect: () => show(contextChatMenu.chat, 'move', null) }] : []),
+        { id: 'pin', label: contextChatMenu.chat.pinned ? 'Відкріпити' : 'Закріпити', onSelect: () => void run(async () => update(await api.updateChat({ chat: contextChatMenu.chat.id, pinned: !contextChatMenu.chat.pinned }))) },
+        { id: 'archive', label: archive ? 'Відновити з архіву' : 'Архівувати', onSelect: () => void run(async () => update(await api.updateChat({ chat: contextChatMenu.chat.id, archived: !contextChatMenu.chat.archived }))) },
+        { id: 'export-md', label: 'Експорт Markdown', onSelect: () => void run(() => api.exportChat({ chat: contextChatMenu.chat.id, format: 'md' })) },
+        { id: 'export-json', label: 'Експорт JSON', onSelect: () => void run(() => api.exportChat({ chat: contextChatMenu.chat.id, format: 'json' })) },
+        ...(contextChatMenu.chat.temporary ? [{ id: 'convert', label: 'Перетворити на звичайний чат', onSelect: () => show(contextChatMenu.chat, 'convert', null) }] : []),
+        { id: 'delete', label: contextChatMenu.chat.temporary ? 'Завершити тимчасовий чат' : 'Видалити', danger: true, separatorBefore: true, onSelect: () => show(contextChatMenu.chat, 'delete', null) },
+      ] : []}
+    />
 
-    <div className="sidebar__group-header">
-      <h2>{archive ? 'Архів проєктів' : 'Проєкти'}</h2>
-    </div>
-    {projects.length === 0 && <p className="muted sidebar__empty">{archive ? 'Немає архівованих проєктів' : 'Ще немає проєктів'}</p>}
-    {projects.map(project => {
-      const projectChats = allArchiveFilteredChats.filter(chat => chat.projectId === project.id);
-      const pinnedChats = projectChats.filter(c => c.pinned);
-      const regularChats = projectChats.filter(c => !c.pinned);
-      return <div className="project-group" key={project.id} data-project-id={project.id}>
-        <ProjectHeaderRow
-          project={project}
-          active={selectedProjectId === project.id}
-          menuOpen={menu === 'project:' + project.id}
-          onToggleCollapse={() => {
-            if (!api.updateProject) return;
-            void run(async () => update(await api.updateProject!({ id: project.id, collapsed: !project.collapsed })));
-          }}
-          onOpenProject={() => openProject?.(project.id)}
-          onOpenSettings={() => openProjectSettings?.(project.id)}
-          onNewChat={() => newChatInProject?.(project.id)}
-          onToggleMenu={() => setMenu(prev => prev === 'project:' + project.id ? undefined : 'project:' + project.id)}
-          onCloseMenu={() => setMenu(undefined)}
-          onUpdateProject={async patch => {
-            if (!api.updateProject) return;
-            await run(async () => update(await api.updateProject!(patch)));
-          }}
-          onDeleteProject={trigger => {
-            restoreFocus.current = trigger;
-            setDeletingProject(project);
-          }}
-        />
-        {!project.collapsed && <div className="project-group__chats">
-          {pinnedChats.map(renderChatRow)}
-          {regularChats.map(renderChatRow)}
-          {projectChats.length === 0 && <p className="muted sidebar__empty">Поки немає чатів</p>}
-        </div>}
-      </div>;
-    })}
-
-    <h2>{archive ? 'Архівовані звичайні чати' : 'Звичайні чати'}</h2>
-    {independentChats.some(chat => chat.pinned) && <><h2>Закріплені</h2>{independentChats.filter(chat => chat.pinned).map(renderChatRow)}</>}
-    {independentChats.filter(chat => !chat.pinned).map(renderChatRow)}
+    <ContextMenu
+      open={Boolean(contextProjectMenu)}
+      onClose={() => setContextProjectMenu(null)}
+      cursorPoint={contextProjectMenu?.point}
+      ariaLabel={contextProjectMenu ? `Дії проєкту ${contextProjectMenu.project.name}` : 'Дії проєкту'}
+      items={contextProjectMenu ? [
+        { id: 'settings', label: 'Налаштування проєкту', onSelect: () => openProjectSettings?.(contextProjectMenu.project.id) },
+        ...(!contextProjectMenu.project.archivedAt ? [{ id: 'new-chat', label: '+ Новий чат у проєкті', onSelect: () => newChatInProject?.(contextProjectMenu.project.id) }] : []),
+        { id: 'pin', label: contextProjectMenu.project.pinned ? 'Відкріпити проєкт' : 'Закріпити проєкт', onSelect: () => { if (api.updateProject) void run(async () => update(await api.updateProject!({ id: contextProjectMenu.project.id, pinned: !contextProjectMenu.project.pinned }))); } },
+        { id: 'archive', label: contextProjectMenu.project.archivedAt ? 'Відновити з архіву' : 'Архівувати проєкт', onSelect: () => { if (api.updateProject) void run(async () => update(await api.updateProject!({ id: contextProjectMenu.project.id, archived: !contextProjectMenu.project.archivedAt }))); } },
+        { id: 'delete', label: 'Видалити проєкт', danger: true, separatorBefore: true, onSelect: () => setDeletingProject(contextProjectMenu.project) },
+      ] : []}
+    />
 
     {modal && <ChatDialog
       key={modal.chat.id + modal.action}

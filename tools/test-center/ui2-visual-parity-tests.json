@@ -1,0 +1,8 @@
+{
+  "name": "Continuum UI 2.0 — Visual Parity",
+  "description": "Порівняння еталонного прототипу UI 2.0 та інтегрованого production-інтерфейсу: збірка renderer, геометрія заголовка і статус-бару, темна та світла теми, 6 парних скриншотів.",
+  "include": [
+    { "file": "package.json" },
+    { "file": "tests/e2e/ui2-visual-parity.spec.ts" }
+  ]
+}

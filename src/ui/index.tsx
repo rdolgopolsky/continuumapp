@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { connectWeb } from './web-api';
-import './style.scss';
+import './styles/index.scss';
 import 'highlight.js/styles/github-dark.css';
 
 async function mount() {

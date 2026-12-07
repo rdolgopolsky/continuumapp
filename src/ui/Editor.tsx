@@ -87,8 +87,8 @@ export default function Editor({text,original,filename,theme,readOnly,onChange,o
   },[text]);
   return <>
     {original !== undefined && <div className="editor__diff-actions" aria-label="Навігація змінами">
-      <button className="button" type="button" onClick={() => diffEditor.current?.goToDiff('previous')}>Попередня зміна</button>
-      <button className="button" type="button" onClick={() => diffEditor.current?.goToDiff('next')}>Наступна зміна</button>
+      <button className="c2-btn c2-btn--ghost c2-btn--sm" type="button" onClick={() => diffEditor.current?.goToDiff('previous')}>Попередня зміна</button>
+      <button className="c2-btn c2-btn--ghost c2-btn--sm" type="button" onClick={() => diffEditor.current?.goToDiff('next')}>Наступна зміна</button>
     </div>}
     <div className="editor__monaco" ref={element} onFocus={() => { focused.current = true; }} onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) finishFocus();

@@ -130,34 +130,72 @@ export function ActivityBlock({
     summaryText = 'Виконано ' + totalOps + ' ' + plural(totalOps, 'операцію', 'операції', 'операцій') + ' за ' + formatSeconds(elapsedMs);
   }
 
-  return <section className={'activity activity--' + run.status} aria-label="Активність агента">
+  return <section className={'c2-activity activity activity--' + run.status} aria-label="Активність агента" data-testid="agent-activity">
     <button
       type="button"
-      className="activity__header"
+      className="c2-activity__summary activity__header"
       aria-expanded={expanded}
       onClick={() => setManualOpen(!expanded)}
     >
-      <span className="activity__chevron">{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>
+      <span className="activity__chevron">{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
       {run.status === 'running' && <span className="activity__pulse" aria-hidden="true" />}
-      <span className="activity__summary">{summaryText}</span>
+      <span className="c2-activity__label activity__summary">{summaryText}</span>
       {run.stopReason && run.stopReason !== 'completed' && (
-        <span className="activity__adaptive-badge">{stopReasonLabels[run.stopReason]}</span>
+        <span className="c2-badge activity__adaptive-badge">{stopReasonLabels[run.stopReason]}</span>
       )}
-      <span className="activity__meta">{run.changes.length > 0 ? run.changes.length + ' ' + plural(run.changes.length, 'зміна', 'зміни', 'змін') : ''}</span>
+      <span className="c2-activity__time activity__meta">{run.changes.length > 0 ? run.changes.length + ' ' + plural(run.changes.length, 'зміна', 'зміни', 'змін') : ''}</span>
     </button>
 
-      {expanded && <div className="activity__body">
-      {run.adaptive && <div className="activity__adaptive" aria-label="Адаптивні параметри генерації">
-        <div className="activity__adaptive-top">
-          <span className="activity__adaptive-badge">
-            {run.adaptive.mode === 'economy' ? 'Економний' : run.adaptive.mode === 'performance' ? 'Макс. продуктивність' : run.adaptive.mode === 'auto' ? 'Збалансований' : 'Ручний'}
+      {expanded && <div className="c2-activity__body activity__body">
+      <div className="c2-activity__ops activity__list">
+        {run.operations.map((op: AgentOperation) => <div className={'c2-activity__op activity__item activity__item--' + op.status + (op.status === 'running' ? ' c2-activity__op--running' : op.status === 'failed' ? ' c2-activity__op--failed' : '')} key={op.operationId}>
+          <StatusIcon status={op.status} />
+          <span className="c2-activity__op-title">
+            <strong className="activity__label">{op.label}</strong>
+            {op.target ? <code className="activity__target"> {op.target}</code> : null}
+            {op.result ? <span className="muted"> — {op.result}</span> : null}
+            {op.error ? <span className="chat-history__danger"> — {op.error}</span> : null}
           </span>
-          {run.modelBinding && <span className="activity__adaptive-badge">{run.modelBinding.modelName}</span>}
-          <strong>{profileLabels[run.adaptive.currentProfile]}</strong>
-          {run.adaptive.currentStageTitle && <span className="activity__adaptive-stage">· {run.adaptive.currentStageTitle}</span>}
-          {run.adaptive.escalations > 0 && <span className="activity__adaptive-badge">Ескалацій: {run.adaptive.escalations}</span>}
-        </div>
-        <div className="activity__adaptive-grid">
+          <span className="c2-badge">{statusLabels[op.status]}</span>
+          <span className="c2-activity__time">{date(op.startedAt)}{op.durationMs !== undefined ? ' · ' + op.durationMs + ' мс' : ''}</span>
+          {op.imageAttachment && <button type="button" className="c2-btn c2-btn--ghost c2-btn--sm activity__btn" onClick={() => {
+            if (!op.imageAttachment) return;
+            if (preview?.attachmentId === op.imageAttachment.attachmentId) setPreview(undefined);
+            else void openImage(op.imageAttachment);
+          }}>{preview?.attachmentId === op.imageAttachment.attachmentId ? 'Приховати скриншот' : 'Відкрити скриншот'}</button>}
+          {preview && preview.attachmentId === op.imageAttachment?.attachmentId && (preview.image
+            ? <img className="browser__screenshot" src={imageSource(preview.image)} alt="Зображення операції" />
+            : <p role="alert">Скриншот недоступний.</p>)}
+        </div>)}
+      </div>
+
+      {run.changes.length > 0 && <div className="activity__files" style={{ display: 'grid', gap: '6px' }}>
+        <div className="c2-sidebar__heading" style={{ padding: 0 }}>Змінені файли</div>
+        {run.changes.map((change, index) => <div className="c2-activity__op activity__file" key={change.path + ':' + index}>
+          <span className={'c2-badge activity__badge activity__badge--' + change.kind}>{changeLabels[change.kind]}</span>
+          <code className="c2-activity__op-title activity__file-path">{change.previousPath ? change.previousPath + ' -> ' + change.path : change.path}</code>
+          {(change.added > 0 || change.removed > 0) && <span className="c2-diff__counts"><span className="c2-diff__added">+{change.added}</span><span className="c2-diff__removed">-{change.removed}</span></span>}
+          {onOpenFile && run.workspaceId && change.kind !== 'delete' && <div className="c2-pane-toolbar__actions activity__file-actions">
+            <button type="button" className="c2-btn c2-btn--ghost c2-btn--sm activity__btn" onClick={() => onOpenFile(run.workspaceId, change.path, undefined, false)}><FileCode2 size={13} />Відкрити</button>
+            {change.revisionId && <button type="button" className="c2-btn c2-btn--ghost c2-btn--sm activity__btn" onClick={() => onOpenFile(run.workspaceId, change.path, change.revisionId, true)}><GitCompare size={13} />Diff</button>}
+          </div>}
+        </div>)}
+      </div>}
+
+      {Boolean(run.activatedSkills?.length) && <div className="c2-composer__attachments activity__skills">
+        <span className="c2-input-hint activity__skills-label">Активовані навички:</span>
+        {run.activatedSkills?.map(sk => <span className="c2-badge c2-badge--accent activity__skill-chip" key={sk.skillId}>
+          <b>${sk.slug}</b>
+          <small>{sk.reason} · ~{sk.estimatedTokens} ткн</small>
+        </span>)}
+      </div>}
+
+      {run.adaptive && <details className="c2-activity__details activity__adaptive" aria-label="Адаптивні параметри генерації">
+        <summary style={{ cursor: 'pointer' }}>
+          Технічні параметри: {profileLabels[run.adaptive.currentProfile]} · {run.adaptive.mode === 'economy' ? 'Економний' : run.adaptive.mode === 'performance' ? 'Макс. продуктивність' : run.adaptive.mode === 'auto' ? 'Збалансований' : 'Ручний'}
+          {run.modelBinding ? ` · ${run.modelBinding.modelName}` : ''}
+        </summary>
+        <div className="c2-activity__params activity__adaptive-grid">
           <span>Контекст: <b>{run.adaptive.currentParams.contextWindow}</b></span>
           <span>Генерація: <b>{run.adaptive.currentParams.maxOutputTokens}</b></span>
           <span>Темп.: <b>{run.adaptive.currentParams.temperature}</b></span>
@@ -179,60 +217,10 @@ export function ActivityBlock({
             </li>)}
           </ul>}
         </div>}
-      </div>}
-      {Boolean(run.activatedSkills?.length) && <div className="activity__skills">
-        <span className="activity__skills-label">Активовані навички:</span>
-        {run.activatedSkills?.map(sk => <span className="activity__skill-chip" key={sk.skillId}>
-          <b>${sk.slug}</b>
-          <small>{sk.reason} · ~{sk.estimatedTokens} ткн</small>
-          {sk.resourcesLoaded.length > 0 && <small>· ресурси: {sk.resourcesLoaded.join(', ')}</small>}
-        </span>)}
-      </div>}
-      <div className="activity__list">
-        {run.operations.map((op: AgentOperation) => <div className={'activity__item activity__item--' + op.status} key={op.operationId}>
-          <div className="activity__item-top">
-            <span className="activity__status"><StatusIcon status={op.status} /><span>{statusLabels[op.status]}</span></span>
-            <strong className="activity__label">{op.label}</strong>
-            {op.target && <code className="activity__target">{op.target}</code>}
-            <span className="activity__tool">{op.tool}</span>
-            <span className="activity__time">{date(op.startedAt)}{op.durationMs !== undefined ? ' · ' + op.durationMs + ' мс' : ''}</span>
-          </div>
-          {op.result && <div className="activity__detail">{op.result}</div>}
-          {op.error && <div className="activity__error">{op.error}</div>}
-          {op.imageAttachment && <button type="button" className="button activity__btn" onClick={() => {
-            if (!op.imageAttachment) return;
-            if (preview?.attachmentId === op.imageAttachment.attachmentId) setPreview(undefined);
-            else void openImage(op.imageAttachment);
-          }}>{preview?.attachmentId === op.imageAttachment.attachmentId ? 'Приховати скриншот' : 'Відкрити скриншот'}</button>}
-          {preview && preview.attachmentId === op.imageAttachment?.attachmentId && (preview.image
-            ? <img className="browser__screenshot" src={imageSource(preview.image)} alt="Зображення операції" />
-            : <p role="alert">Скриншот недоступний.</p>)}
-        </div>)}
-      </div>
-
-      {run.changes.length > 0 && <div className="activity__files">
-        <div className="activity__files-title">Змінені файли</div>
-        {run.changes.map((change, index) => <div className="activity__file" key={change.path + ':' + index}>
-          <span className={'activity__badge activity__badge--' + change.kind}>{changeLabels[change.kind]}</span>
-          <code className="activity__file-path">{change.previousPath ? change.previousPath + ' -> ' + change.path : change.path}</code>
-          {(change.added > 0 || change.removed > 0) && <span className="activity__diff-stats">+{change.added} / -{change.removed}</span>}
-          {onOpenFile && run.workspaceId && change.kind !== 'delete' && <div className="activity__file-actions">
-            <button type="button" className="button activity__btn" onClick={() => onOpenFile(run.workspaceId, change.path, undefined, false)}><FileCode2 size={13} />Відкрити</button>
-            {change.revisionId && <button type="button" className="button activity__btn" onClick={() => onOpenFile(run.workspaceId, change.path, change.revisionId, true)}><GitCompare size={13} />Diff</button>}
-          </div>}
-        </div>)}
-      </div>}
+      </details>}
     </div>}
 
-    {!expanded && run.status !== 'running' && (run.changes.length > 0 || Boolean(run.activatedSkills?.length) || Boolean(run.adaptive)) && <div className="activity__compact-files">
-      {run.adaptive && <span className="activity__skill-chip">
-        <b>{profileLabels[run.adaptive.currentProfile]}</b>
-        <small>ctx {run.adaptive.currentParams.contextWindow} · gen {run.adaptive.currentParams.maxOutputTokens} · t={run.adaptive.currentParams.temperature}{run.adaptive.vramUsedMb !== null ? ' · ' + run.adaptive.vramUsedMb + ' МБ' : ''}</small>
-      </span>}
-      {run.activatedSkills?.map(sk => <span className="activity__skill-chip" key={'c:' + sk.skillId}>
-        <b>${sk.slug}</b>
-        <small>{sk.reason}</small>
-      </span>)}
+    {!expanded && run.status !== 'running' && run.changes.length > 0 && <div className="c2-activity__body activity__compact-files" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
       {run.changes.map((change, index) => <span className="activity__file-chip" key={change.path + ':c:' + index}>
         <span>{changeLabels[change.kind]}: {change.path}</span>
         {(change.added > 0 || change.removed > 0) && <b>+{change.added}/-{change.removed}</b>}

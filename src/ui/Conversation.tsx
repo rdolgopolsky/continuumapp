@@ -4,6 +4,7 @@ import Markdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowUp,
   Atom,
   Check,
@@ -15,6 +16,7 @@ import {
   Paperclip,
   RotateCcw,
   Shield,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { chatPermissionPresets } from '../contracts';
@@ -152,10 +154,12 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   }
 
   return (
-    <div className="message__code">
-      <IconButton label={copied ? 'Скопійовано' : 'Скопіювати код'} onClick={copy}>
-        {copied ? <Check size={14} /> : <Copy size={14} />}
-      </IconButton>
+    <div className="c2-codeblock message__code">
+      <div className="c2-codeblock__copy">
+        <IconButton label={copied ? 'Скопійовано' : 'Скопіювати код'} onClick={copy}>
+          {copied ? <Check size={14} /> : <Copy size={14} />}
+        </IconButton>
+      </div>
       <pre>{children}</pre>
     </div>
   );
@@ -166,6 +170,7 @@ export function Conversation(props: Props) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const nearBottom = useRef(true);
   const prevCount = useRef(0);
+  const [showScrollJump, setShowScrollJump] = useState(false);
   const { messages, runs, plans, activeRun, stream, thinking, pending, chat, project, space, text, attachments, pastedImages, capture } = props;
   const readOnly = Boolean(chat?.archived || chat?.deleting);
 
@@ -248,6 +253,9 @@ export function Conversation(props: Props) {
     prevCount.current = messages.length;
     if (addedMessage || nearBottom.current) {
       el.scrollTop = el.scrollHeight;
+      setShowScrollJump(false);
+    } else if (el.scrollHeight - el.scrollTop - el.clientHeight > 140) {
+      setShowScrollJump(true);
     }
   }, [messages, stream, pending, activeRun?.operations.length, plans]);
 
@@ -256,28 +264,30 @@ export function Conversation(props: Props) {
     : null;
 
   return (
-    <div className="conversation">
+    <section className="c2-chat conversation" aria-label="Область розмови">
       <div
-        className="conversation__scroll"
+        className="c2-chat__scroll c2-scroll conversation__scroll"
         ref={scroller}
         onScroll={event => {
           const el = event.currentTarget;
-          nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          const isNear = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          nearBottom.current = isNear;
+          setShowScrollJump(!isNear && el.scrollHeight > el.clientHeight + 80);
         }}
       >
         {!messages.length && !pending && (
-          <div className="welcome">
-            <div className="welcome__mark"><Atom size={34} /></div>
-            <h1>Чим займемося?</h1>
-            <p>Постав запитання, обговори ідею або працюй із кодом у підключеному просторі.</p>
+          <div className="c2-welcome welcome">
+            <div className="c2-welcome__mark welcome__mark"><Sparkles size={24} /></div>
+            <h1 className="c2-welcome__title">Чим займемося?</h1>
+            <p className="c2-welcome__sub">Постав запитання, обговори ідею або працюй із кодом у підключеному просторі.</p>
             {activeFolderLabel ? (
-              <div className="welcome__context" title={space?.root}>
+              <div className="c2-welcome__pill welcome__context" title={space?.root}>
                 <Folder size={14} />
                 <span>{activeFolderLabel}</span>
               </div>
             ) : (
               <div className="toolbar">
-                <button type="button" className="button" onClick={props.onPickFolder}>
+                <button type="button" className="c2-btn c2-btn--secondary button" onClick={props.onPickFolder}>
                   <Folder size={16} />Вибрати папку
                 </button>
               </div>
@@ -285,200 +295,225 @@ export function Conversation(props: Props) {
           </div>
         )}
 
-        {messages.map(item => {
-          const isAutonomous = Boolean(item.autonomous || (chat?.autonomous && item.role === 'assistant' && item.autonomous !== false));
-          const cls = item.role === 'user'
-            ? (item.status === 'failed' ? 'message message--user message--failed' : 'message message--user')
-            : isAutonomous
-              ? 'message message--autonomous'
-              : 'message';
+        <div className="c2-chat__stream">
+          {messages.map(item => {
+            const isAutonomous = Boolean(item.autonomous || (chat?.autonomous && item.role === 'assistant' && item.autonomous !== false));
+            const cls = item.role === 'user'
+              ? (item.status === 'failed' ? 'c2-msg c2-msg--user message message--user message--failed' : 'c2-msg c2-msg--user message message--user')
+              : isAutonomous
+                ? 'c2-msg c2-msg--agent message message--autonomous'
+                : 'c2-msg c2-msg--agent message';
 
-          let preRun: AgentRun | undefined;
-          if (item.role === 'assistant' && item.runId) {
-            const found = allRuns.find(r => r.id === item.runId);
-            if (found && !renderedRunIds.has(found.id)) {
-              renderedRunIds.add(found.id);
-              preRun = found;
-            }
-          }
-
-          const postRuns: AgentRun[] = [];
-          const postPlans: ExecutionPlan[] = [];
-          if (item.role === 'user') {
-            for (const candidate of allRuns) {
-              if (candidate.messageId === item.id && !assistantRunIds.has(candidate.id) && !renderedRunIds.has(candidate.id)) {
-                renderedRunIds.add(candidate.id);
-                postRuns.push(candidate);
+            let preRun: AgentRun | undefined;
+            if (item.role === 'assistant' && item.runId) {
+              const found = allRuns.find(r => r.id === item.runId);
+              if (found && !renderedRunIds.has(found.id)) {
+                renderedRunIds.add(found.id);
+                preRun = found;
               }
             }
-            for (const candidate of plans) {
-              if (candidate.messageId === item.id && !renderedPlanIds.has(candidate.id)) {
-                renderedPlanIds.add(candidate.id);
-                postPlans.push(candidate);
+
+            const postRuns: AgentRun[] = [];
+            const postPlans: ExecutionPlan[] = [];
+            if (item.role === 'user') {
+              for (const candidate of allRuns) {
+                if (candidate.messageId === item.id && !assistantRunIds.has(candidate.id) && !renderedRunIds.has(candidate.id)) {
+                  renderedRunIds.add(candidate.id);
+                  postRuns.push(candidate);
+                }
+              }
+              for (const candidate of plans) {
+                if (candidate.messageId === item.id && !renderedPlanIds.has(candidate.id)) {
+                  renderedPlanIds.add(candidate.id);
+                  postPlans.push(candidate);
+                }
               }
             }
-          }
 
-          return (
-            <div key={item.id}>
-              {preRun && <ActivityBlock run={preRun} onOpenFile={props.onOpenFile} />}
-              <article className={cls}>
-                <div className="message__meta">
-                  <span className="message__author">{item.role === 'user' ? 'Ти' : isAutonomous ? 'Автономне повідомлення' : 'Continuum'}</span>
-                  <span className="message__meta-right">
-                    {item.status === 'sending' && <small className="message__status">Надсилається…</small>}
-                    {item.status === 'failed' && <small className="message__status message__status--error">Помилка надсилання</small>}
-                    <time className="message__time">{date(item.created)}</time>
-                  </span>
-                </div>
-                <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock> }}>{item.content}</Markdown>
-                {Boolean(item.images?.length) && <div className="message__images">{item.images?.map((image, index) => <img key={item.attachments?.[index]?.attachmentId ?? index} src={imageSource(image)} alt={'Вкладення ' + (index + 1)} />)}</div>}
-                {item.status === 'failed' && !readOnly && (
-                  <div className="message__retry-row">
-                    {item.error && <small className="message__status--error">{item.error}</small>}
-                    <button type="button" className="button" onClick={() => props.onRetryMessage(item)}><RotateCcw size={14} />Повторити</button>
+            return (
+              <div key={item.id} style={{ display: 'grid', gap: 'var(--c2-space-2)' }}>
+                {preRun && <ActivityBlock run={preRun} onOpenFile={props.onOpenFile} />}
+                <article className={cls}>
+                  <div className="c2-msg__meta message__meta">
+                    <span className="message__author">{item.role === 'user' ? 'Ти' : isAutonomous ? 'Автономне повідомлення' : 'Continuum'}</span>
+                    <span className="message__meta-right">
+                      {item.status === 'sending' && <small className="message__status">Надсилається…</small>}
+                      {item.status === 'failed' && <small className="message__status message__status--error">Помилка надсилання</small>}
+                      <time className="message__time">{date(item.created)}</time>
+                    </span>
                   </div>
-                )}
-              </article>
-              {postPlans.map(plan => <PlanBlock key={plan.id} plan={plan} onPause={readOnly ? undefined : props.onPausePlan} onResume={readOnly ? undefined : props.onResumePlan} onUpdateBudget={readOnly ? undefined : props.onUpdatePlanBudget} onCancel={readOnly ? undefined : props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
-              {postRuns.map(run => <ActivityBlock key={run.id} run={run} onOpenFile={props.onOpenFile} />)}
-            </div>
-          );
-        })}
+                  <div className="c2-msg__body">
+                    <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock>, table: ({ children }) => <table className="c2-msg__table">{children}</table> }}>{item.content}</Markdown>
+                  </div>
+                  {Boolean(item.images?.length) && <div className="message__images">{item.images?.map((image, index) => <img key={item.attachments?.[index]?.attachmentId ?? index} src={imageSource(image)} alt={'Вкладення ' + (index + 1)} />)}</div>}
+                  {item.status === 'failed' && !readOnly && (
+                    <div className="message__retry-row">
+                      {item.error && <small className="message__status--error">{item.error}</small>}
+                      <button type="button" className="c2-btn c2-btn--secondary c2-btn--sm button" onClick={() => props.onRetryMessage(item)}><RotateCcw size={14} />Повторити</button>
+                    </div>
+                  )}
+                </article>
+                {postPlans.map(plan => <PlanBlock key={plan.id} plan={plan} onPause={readOnly ? undefined : props.onPausePlan} onResume={readOnly ? undefined : props.onResumePlan} onUpdateBudget={readOnly ? undefined : props.onUpdatePlanBudget} onCancel={readOnly ? undefined : props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
+                {postRuns.map(run => <ActivityBlock key={run.id} run={run} onOpenFile={props.onOpenFile} />)}
+              </div>
+            );
+          })}
 
-        {plans.filter(plan => !renderedPlanIds.has(plan.id)).map(plan => <PlanBlock key={plan.id} plan={plan} onPause={readOnly ? undefined : props.onPausePlan} onResume={readOnly ? undefined : props.onResumePlan} onUpdateBudget={readOnly ? undefined : props.onUpdatePlanBudget} onCancel={readOnly ? undefined : props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
-        {activeRun && !renderedRunIds.has(activeRun.id) && <ActivityBlock run={activeRun} onOpenFile={props.onOpenFile} />}
-        {thinking && <details className="message__thinking"><summary>Технічний потік thinking</summary><pre>{thinking}</pre></details>}
-        {pending && <article className="message"><div className="message__meta"><span className="message__author">Continuum</span></div>{stream ? <Markdown rehypePlugins={[rehypeHighlight]}>{stream}</Markdown> : <span className="muted">Обробляю запит…</span>}</article>}
-        {!readOnly && chat && messages.some(item => item.role === 'user') && !pending && <IconButton label="Повторити відповідь" onClick={props.onRetry}><RotateCcw size={16} /></IconButton>}
+          {plans.filter(plan => !renderedPlanIds.has(plan.id)).map(plan => <PlanBlock key={plan.id} plan={plan} onPause={readOnly ? undefined : props.onPausePlan} onResume={readOnly ? undefined : props.onResumePlan} onUpdateBudget={readOnly ? undefined : props.onUpdatePlanBudget} onCancel={readOnly ? undefined : props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
+          {activeRun && !renderedRunIds.has(activeRun.id) && <ActivityBlock run={activeRun} onOpenFile={props.onOpenFile} />}
+          {thinking && <details className="message__thinking"><summary>Технічний потік thinking</summary><pre>{thinking}</pre></details>}
+          {pending && <article className="c2-msg c2-msg--agent message"><div className="c2-msg__meta message__meta"><span className="message__author">Continuum</span></div><div className="c2-msg__body">{stream ? <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock>, table: ({ children }) => <table className="c2-msg__table">{children}</table> }}>{stream}</Markdown> : <span className="muted">Обробляю запит…</span>}</div></article>}
+          {!readOnly && chat && messages.some(item => item.role === 'user') && !pending && <div style={{ justifySelf: 'start' }}><IconButton label="Повторити відповідь" onClick={props.onRetry}><RotateCcw size={16} /></IconButton></div>}
+        </div>
       </div>
 
-      {!readOnly && (
-        <form
-          className="composer"
-          onSubmit={props.onSubmit}
-          onDragOver={event => event.preventDefault()}
-          onDrop={event => {
-            event.preventDefault();
-            props.onAttachments([...new Set([...attachments, ...Array.from(event.dataTransfer.files).map(api.attachmentPath).filter(Boolean)])].slice(0, 6));
+      {showScrollJump && (
+        <button
+          type="button"
+          className="c2-btn c2-btn--secondary c2-btn--sm conversation__jump"
+          aria-label="Прокрутити донизу"
+          onClick={() => {
+            if (scroller.current) {
+              scroller.current.scrollTop = scroller.current.scrollHeight;
+              nearBottom.current = true;
+              setShowScrollJump(false);
+            }
           }}
         >
-          {(attachments.length > 0 || pastedImages.length > 0 || capture !== 'off') && (
-            <div className="composer__attachments">
-              {attachments.map(path => {
-                const fileName = path.split(/[\\/]/u).at(-1) ?? path;
-                return (
+          <ArrowDown size={14} />
+          <span>Донизу</span>
+        </button>
+      )}
+
+      {!readOnly && (
+        <div className="c2-composer-wrap">
+          <form
+            className="c2-composer composer"
+            onSubmit={props.onSubmit}
+            onDragOver={event => event.preventDefault()}
+            onDrop={event => {
+              event.preventDefault();
+              props.onAttachments([...new Set([...attachments, ...Array.from(event.dataTransfer.files).map(api.attachmentPath).filter(Boolean)])].slice(0, 6));
+            }}
+          >
+            {(attachments.length > 0 || pastedImages.length > 0 || capture !== 'off') && (
+              <div className="c2-composer__attachments composer__attachments">
+                {attachments.map(path => {
+                  const fileName = path.split(/[\\/]/u).at(-1) ?? path;
+                  return (
+                    <button
+                      type="button"
+                      key={path}
+                      className="c2-composer__chip chip composer__chip"
+                      title={path}
+                      onClick={() => props.onAttachments(attachments.filter(item => item !== path))}
+                    >
+                      <File size={13} />
+                      <span className="c2-composer__chip-name composer__chip-name">{fileName}</span>
+                      <X size={12} />
+                    </button>
+                  );
+                })}
+                {pastedImages.map(item => (
                   <button
                     type="button"
-                    key={path}
-                    className="chip composer__chip"
-                    title={path}
-                    onClick={() => props.onAttachments(attachments.filter(item => item !== path))}
+                    key={item.id}
+                    className="c2-composer__chip chip composer__chip"
+                    title={item.name}
+                    onClick={() => props.onPastedImages(pastedImages.filter(entry => entry.id !== item.id))}
                   >
-                    <File size={13} />
-                    <span className="composer__chip-name">{fileName}</span>
+                    <img className="composer__thumb" src={imageSource(item.data)} alt={item.name} />
+                    <span className="c2-composer__chip-name composer__chip-name">{item.name}</span>
                     <X size={12} />
                   </button>
-                );
-              })}
-              {pastedImages.map(item => (
+                ))}
+                {capture !== 'off' && (
+                  <button type="button" className="c2-composer__chip chip composer__chip" onClick={() => props.onCapture('off')}>
+                    <span className="c2-composer__chip-name composer__chip-name">{capture === 'image' ? 'Скриншот браузера' : 'Дані сторінки'}</span>
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {visionUnsupported && (
+              <div className="capability-warning" role="status">
+                <AlertTriangle size={14} />
+                <span>Модель <strong>{props.model}</strong> не підтвердила підтримку зображень (Vision). Оберіть сумісну модель перед відправленням або надішліть текстовий запит.</span>
+              </div>
+            )}
+
+            <textarea
+              ref={textareaRef}
+              className="c2-composer__textarea"
+              rows={2}
+              aria-label="Повідомлення"
+              placeholder="Напиши повідомлення або перетягни файл…"
+              value={text}
+              onChange={event => props.onText(event.target.value)}
+              onPaste={event => void handlePaste(event)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+            />
+
+            <div className="c2-composer__bar composer__controls">
+              <IconButton
+                label="Додати вкладення"
+                dataAttr="composer-attach"
+                onClick={() => props.onPickAttachments ? props.onPickAttachments() : undefined}
+              >
+                <Paperclip size={17} />
+              </IconButton>
+
+              <ModelSelector
+                model={props.model}
+                models={props.models}
+                inventory={props.inventory}
+                compatibilities={props.compatibilities}
+                profiles={props.profiles}
+                online={props.online}
+                locked={lockActive}
+                chatId={chat?.id}
+                onSelectModel={nextModel => props.onChangeModel?.(nextModel)}
+                onOpenModelSettings={props.onOpenModelSettings}
+              />
+
+              {props.onChangePermissions && (
+                <ChatPermissionPicker
+                  chat={chat}
+                  space={space}
+                  onApply={props.onChangePermissions}
+                  onOpenWorkspace={props.onOpenWorkspace}
+                  onPickFolder={props.onPickFolder}
+                />
+              )}
+
+              <div className="c2-composer__spacer composer__spacer" />
+
+              {pending ? (
+                <IconButton label="Зупинити генерацію" dataAttr="composer-stop" onClick={() => void api.stop()}>
+                  <CircleStop size={18} />
+                </IconButton>
+              ) : (
                 <button
-                  type="button"
-                  key={item.id}
-                  className="chip composer__chip"
-                  title={item.name}
-                  onClick={() => props.onPastedImages(pastedImages.filter(entry => entry.id !== item.id))}
+                  className="c2-composer__send composer__send"
+                  type="submit"
+                  aria-label="Надіслати"
+                  title="Надіслати повідомлення"
+                  disabled={!text.trim() && !attachments.length && !pastedImages.length && capture === 'off'}
                 >
-                  <img className="composer__thumb" src={imageSource(item.data)} alt={item.name} />
-                  <span className="composer__chip-name">{item.name}</span>
-                  <X size={12} />
-                </button>
-              ))}
-              {capture !== 'off' && (
-                <button type="button" className="chip composer__chip" onClick={() => props.onCapture('off')}>
-                  <span className="composer__chip-name">{capture === 'image' ? 'Скриншот браузера' : 'Дані сторінки'}</span>
-                  <X size={12} />
+                  <ArrowUp size={18} />
                 </button>
               )}
             </div>
-          )}
-
-          {visionUnsupported && (
-            <div className="capability-warning" role="status">
-              <AlertTriangle size={14} />
-              <span>Модель <strong>{props.model}</strong> не підтвердила підтримку зображень (Vision). Оберіть сумісну модель перед відправленням або надішліть текстовий запит.</span>
-            </div>
-          )}
-
-          <textarea
-            ref={textareaRef}
-            rows={2}
-            aria-label="Повідомлення"
-            placeholder="Напиши повідомлення або перетягни файл…"
-            value={text}
-            onChange={event => props.onText(event.target.value)}
-            onPaste={event => void handlePaste(event)}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-
-          <div className="composer__controls">
-            <IconButton
-              label="Додати вкладення"
-              dataAttr="composer-attach"
-              onClick={() => props.onPickAttachments ? props.onPickAttachments() : undefined}
-            >
-              <Paperclip size={17} />
-            </IconButton>
-
-            <ModelSelector
-              model={props.model}
-              models={props.models}
-              inventory={props.inventory}
-              compatibilities={props.compatibilities}
-              profiles={props.profiles}
-              online={props.online}
-              locked={lockActive}
-              chatId={chat?.id}
-              onSelectModel={nextModel => props.onChangeModel?.(nextModel)}
-              onOpenModelSettings={props.onOpenModelSettings}
-            />
-
-            {props.onChangePermissions && (
-              <ChatPermissionPicker
-                chat={chat}
-                space={space}
-                onApply={props.onChangePermissions}
-                onOpenWorkspace={props.onOpenWorkspace}
-                onPickFolder={props.onPickFolder}
-              />
-            )}
-
-            <div className="composer__spacer" />
-
-            {pending ? (
-              <IconButton label="Зупинити генерацію" dataAttr="composer-stop" onClick={() => void api.stop()}>
-                <CircleStop size={18} />
-              </IconButton>
-            ) : (
-              <button
-                className="composer__send"
-                type="submit"
-                aria-label="Надіслати"
-                title="Надіслати повідомлення"
-                disabled={!text.trim() && !attachments.length && !pastedImages.length && capture === 'off'}
-              >
-                <ArrowUp size={18} />
-              </button>
-            )}
-          </div>
-        </form>
+          </form>
+        </div>
       )}
-    </div>
+    </section>
   );
 }
 

@@ -1,0 +1,9 @@
+{
+  "name": "Continuum UI 2.0 — Prototype Deterministic",
+  "description": "TypeScript strict, ізольована збірка прототипу, перевірка компонентів, layout, splitters, File Explorer, Editor, Terminal, Overlay, Responsive, Accessibility та ізоляції від production без Ollama.",
+  "include": [
+    { "file": "tsconfig.json" },
+    { "file": "tests/unit/ui-prototype.test.ts" },
+    { "file": "tests/e2e/ui-prototype.spec.ts" }
+  ]
+}

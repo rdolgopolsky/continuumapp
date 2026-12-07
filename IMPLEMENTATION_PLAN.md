@@ -1,5 +1,31 @@
 # План реалізації Continuum
 
+# Continuum UI 2.0 — Phase 2: Core Production UI Integration
+
+Статус Phase 2: **Завершено та прийнято** (ручне приймання **22/22**, Test Center **22/22 passed** на `sha256:a014d92b9952c6d3a5718085577d413d3b502e03f643a1ef6f4bfd81b844ab1c`; Run IDs: `run-2026-12-07T21-48-25-832Z-76f642`, `run-2026-12-07T21-49-20-278Z-345f81`, `run-2026-12-07T21-50-12-356Z-eb9ffd`). Наступний етап: **Continuum UI 2.0 — Phase 3: Secondary Screens Integration**.
+
+База: коміт `c3693095d8a1ca82421d3e4c1d243470fb2cdc57` у гілці `main` (`Continuum UI 2.0 — Phase 1` та `Phase 1.1` прийняті користувачем: 15/15 ручного приймання, Prototype Deterministic 15/15, Prototype Visual Acceptance 3/3; сторонній файл `-` збережено).
+
+Мета: інтегрувати затверджений еталонний інтерфейс UI 2.0 у production-застосунок Continuum (`src/ui/`) із підключенням усіх реальних сервісів, Electron IPC, Web API/SSE, SQLite, Monaco Editor, ConPTY PowerShell, Playwright Browser Engine, Permission Engine та Plan/Runtime потоків, без зміни другорядних екранів Phase 3 (Глобальні налаштування, Пам’ять, Навички, Вхідні, Завдання, Автономність, Експеримент, Журнал активності).
+
+| Етап | Мета | Залежності | Файли | Критерії завершення | Поточний статус |
+|---|---|---|---|---|---|
+| 2.A. Планування Phase 2 | Задокументувати послідовність інтеграції Phase 2 у `IMPLEMENTATION_PLAN.md` | Коміт `c3693095` | `IMPLEMENTATION_PLAN.md` | Таблиця етапів Phase 2 зафіксована з обмеженнями Phase 3 | Виконано |
+| 2.B. Спільний шар `shared/ui/` | Винести канонічні UI 2.0 примітиви та плоскі BEM стилі у нейтральний каталог `shared/ui/` для обох застосунків | Етап 2.A | `shared/ui/components/*`, `shared/ui/styles/*`, `tools/ui-prototype/*`, `src/ui/styles/*`, `tsconfig.json` | Жодних дубльованих стилів/компонентів, `tokens.scss` з dark/light паритетом, прототип працює без регресій | Виконано |
+| 2.C. Shell, Sidebar, Header, StatusBar | Інтегрувати `AppShell`, навігацію проєктів/чатів, 4 реальні `Splitter`, `ChatHeader`, `StatusBar` і контекстну ізоляцію | Етап 2.B | `src/ui/App.tsx`, `src/ui/ChatLifecycle.tsx`, `src/ui/ProjectView.tsx`, `src/ui/components/StatusBar.tsx` | 0 `<input type="range">`, незалежні чати без спадкування проєкту, responsive 900..2560 без overflow | Виконано |
+| 2.D. Chat Screen & Composer | Оновити `Conversation.tsx`, `ModelSelector.tsx`, `ChatSettingsPopover.tsx`, smart auto-scroll і `OverlayPopover` | Етапи 2.B–2.C | `src/ui/Conversation.tsx`, `src/ui/ModelSelector.tsx`, `src/ui/ChatSettingsPopover.tsx` | Реальний стрімінг, Vision перевірка, блокування моделі, миттєве відкликання дозволів | Виконано |
+| 2.E. Activity та ExecutionPlan | Оновити `ActivityBlock.tsx` і `PlanBlock.tsx` під візуальну мову UI 2.0 зі згорнутими технічними деталями | Етапи 2.B, 2.D | `src/ui/ActivityBlock.tsx`, `src/ui/PlanBlock.tsx` | Зрозумілі статуси українською, пауза/продовження/скасування, прогрес етапів і технічні параметри в `<details>` | Виконано |
+| 2.F. Right Workspace IDE | Оновити `WorkspaceInspector`, `WorkspaceFiles`, `Editor` і `BrowserView` під 6 режимів UI 2.0 із реальними API | Етапи 2.B–2.C | `src/ui/WorkspaceInspector.tsx`, `src/ui/WorkspaceFiles.tsx`, `src/ui/Editor.tsx`, `src/ui/BrowserView.tsx` | Side-by-side дерево+редактор при ширині `>=580px`, `F2`/`Del`, `ContextMenu`, SHA-256 конфлікти, Diff і реальний браузер | Виконано |
+| 2.G. Інтегрований термінал | Замінити range-повзунок на горизонтальний `Splitter` та 34px toolbar зі збереженням реального ConPTY PowerShell | Етап 2.C | `src/ui/TerminalPanel.tsx` | Повна ConPTY інтеграція в Electron, чесний статус у Web, 0 `<input type="range">` | Виконано |
+| 2.H. Адаптер другорядних екранів | Зберегти всі екрани Phase 3 працездатними всередині нового `AppShell` через `legacy.scss` без переписування їхньої логіки | Етап 2.B | `src/ui/styles/legacy.scss`, `src/ui/App.tsx` | `Налаштування`, `Пам’ять`, `Навички`, `Вхідні`, `Завдання`, `Автономність`, `Експеримент`, `Журнал` працюють без деградації | Виконано |
+| 2.I. Автоматизовані тести | Додати unit, deterministic E2E, Visual Parity (Prototype vs Production) і перевірити існуючі регресійні тести | Етапи 2.C–2.H | `tests/unit/ui2-core-integration.test.ts`, `tests/e2e/ui2-core-integration.spec.ts`, `tests/e2e/ui2-visual-parity.spec.ts` | Статичні імена тестів для AST, 0 залежностей від live Ollama у deterministic | Виконано |
+| 2.J. Профілі Test Center | Оновити `test-metadata.json`, зберегти профілі прототипу й додати 3 набори перевірки Phase 2 | Етап 2.I | `tools/test-center/test-metadata.json`, `tools/test-center/*.json`, `tools/test-center/server/*` | `issues: []`, `uncategorized: 0`, усі 3 набори зареєстровані | Виконано |
+| 2.K. Документація | Оновити `COMPONENT_MAPPING.md`, `DESIGN_SYSTEM.md`, `INTEGRATION_PLAN.md`, `README.md`, `PROJECT_STATUS.md` | Етапи 2.B–2.J | `docs/ui-2.0/*`, `README.md`, `PROJECT_STATUS.md` | Повна відповідність фактичному стану і чесна фіксація історичного обмеження відбитків | Виконано |
+| 2.L. Статичні перевірки | Виконати `tsc`, `sass`, статичний аудит, `test-center:build/registry/fingerprint`, `git diff --check` | Етапи 2.A–2.K | Увесь репозиторій | Усі статичні перевірки пройдені, тестові прогони передані користувачу | Виконано |
+| 2.M. Приймання Phase 2 | Звірити 3 прогони Test Center (`22/22 passed`), ручне приймання (`22/22`), оновити документацію, створити коміт і push | Етапи 2.A–2.L | `PROJECT_STATUS.md`, `IMPLEMENTATION_PLAN.md`, `docs/ui-2.0/*` | Fingerprint `sha256:a014d92b9952c6d3a5718085577d413d3b502e03f643a1ef6f4bfd81b844ab1c`, Phase 2 прийнято, підготовка до Phase 3 | Прийнято |
+
+---
+
 # Continuum UI 2.0 — Phase 1.1: Global Settings Redesign
 
 База: прототип `tools/ui-prototype/` після ручного візуального приймання користувача (14 з 15 критеріїв затверджено; перероблено виключно глобальні налаштування).

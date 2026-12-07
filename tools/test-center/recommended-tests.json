@@ -1,9 +1,14 @@
 {
-  "name": "Continuum UI 2.0 — Prototype Deterministic",
-  "description": "TypeScript strict, ізольована збірка прототипу, перевірка компонентів, layout, splitters, File Explorer, Editor, Terminal, Overlay, Responsive, Accessibility та ізоляції від production без Ollama.",
+  "name": "Continuum UI 2.0 — Core Integration Deterministic",
+  "description": "TypeScript strict, production build, перевірка спільного шару shared/ui/, прототипу та production Core UI 2.0 інтеграції (сценарії A–D, overlay, IDE, ізоляція) без Ollama.",
   "include": [
     { "file": "tsconfig.json" },
+    { "file": "package.json" },
     { "file": "tests/unit/ui-prototype.test.ts" },
-    { "file": "tests/e2e/ui-prototype.spec.ts" }
+    { "file": "tests/unit/ui2-core-integration.test.ts" },
+    { "file": "tests/e2e/ui2-core-integration.spec.ts" },
+    { "file": "tests/e2e/hybrid-ui-ux.spec.ts" },
+    { "file": "tests/e2e/project-ux-overlay.spec.ts" },
+    { "file": "tests/e2e/workspace-ide.spec.ts", "scenario": "Web: відкидає застаріле дерево проєкту A та ізолює редактор, Git і незалежний чат" }
   ]
 }

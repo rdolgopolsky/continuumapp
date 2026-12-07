@@ -137,6 +137,10 @@
   border-radius: var(--c2-radius-xs);
 }
 
+.c2-input--sm.c2-input--with-icon {
+  padding-left: 28px;
+}
+
 .c2-input--invalid,
 .c2-textarea--invalid {
   border-color: var(--c2-danger);

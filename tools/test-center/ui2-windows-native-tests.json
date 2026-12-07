@@ -1,0 +1,9 @@
+{
+  "name": "Continuum UI 2.0 — Windows Native Integration",
+  "description": "Windows Electron + ConPTY PowerShell інтеграція оновленого UI 2.0 інтерфейсу: multi-tab термінал, Ctrl+C, кирилиця UTF-8, конфлікти диска та виробничий ZIP-пакет.",
+  "include": [
+    { "file": "package.json" },
+    { "file": "tests/e2e/workspace-ide.spec.ts", "scenario": "Windows: наскрізний сценарій проєктів, PowerShell, конфлікту та візуальних станів IDE" },
+    { "file": "tests/e2e/workspace-ide.spec.ts", "scenario": "Windows: виробничий ZIP містить native ConPTY та завантажує node-pty з Electron" }
+  ]
+}

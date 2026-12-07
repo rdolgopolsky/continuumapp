@@ -14,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ExecutionPlan, ExecutionStopReason, PlanStage, PlanStageStatus, PlanStatus, TaskProfileKind } from '../contracts';
+import { ProgressBar } from '../../shared/ui/components/Feedback';
 
 const stopReasonLabels: Record<ExecutionStopReason, string> = {
   completed: 'Завершено',
@@ -114,45 +115,46 @@ export function PlanBlock({
   const nextBudget = Number(budgetInput);
 
   return (
-    <section className={'plan plan--' + plan.status} aria-label="План виконання завдання">
-      <div className="plan__top">
+    <section className={'c2-plan plan plan--' + plan.status} aria-label="План виконання завдання">
+      <div className="c2-plan__head plan__top">
         <button
           type="button"
-          className="plan__header"
+          className="c2-activity__summary plan__header"
+          style={{ padding: 0, width: 'auto', flex: 1 }}
           aria-expanded={expanded}
           onClick={() => setManualOpen(!expanded)}
         >
-          <span className="plan__chevron">{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>
+          <span className="plan__chevron">{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
           {isActive && <span className="activity__pulse" aria-hidden="true" />}
-          <span className="plan__status">{planStatusLabels[plan.status]}</span>
-          {plan.modelBinding && <span className="plan__status">{plan.modelBinding.modelName}</span>}
+          <span className="c2-badge plan__status">{planStatusLabels[plan.status]}</span>
+          {plan.modelBinding && <span className="c2-badge plan__status">{plan.modelBinding.modelName}</span>}
           {plan.stopReason && plan.stopReason !== 'completed' && (
-            <span className="plan__status">{stopReasonLabels[plan.stopReason]}</span>
+            <span className="c2-badge c2-badge--warning plan__status">{stopReasonLabels[plan.stopReason]}</span>
           )}
-          <span className="plan__title">
+          <span className="c2-activity__label plan__title">
             {totalStages > 0
               ? `Етап ${Math.min(totalStages, completedStages + (activeStage ? 1 : 0))} з ${totalStages} (${progressPercent}%)` +
                 (activeStage ? ' · ' + activeStage.title : '')
               : 'Підготовка плану виконання'}
           </span>
-          <span className="plan__elapsed">{formatDuration(elapsedMs)}</span>
+          <span className="c2-activity__time plan__elapsed">{formatDuration(elapsedMs)}</span>
         </button>
 
-        <div className="plan__actions">
+        <div className="c2-pane-toolbar__actions plan__actions">
           {isActive && onPause && (
-            <button type="button" className="button plan__btn" onClick={() => onPause(plan.id)}>
+            <button type="button" className="c2-btn c2-btn--secondary c2-btn--sm plan__btn" onClick={() => onPause(plan.id)}>
               <Pause size={13} />
               Призупинити
             </button>
           )}
           {plan.status === 'paused' && onResume && (
-            <button type="button" className="button button--primary plan__btn" onClick={() => onResume(plan.id)}>
+            <button type="button" className="c2-btn c2-btn--primary c2-btn--sm plan__btn" onClick={() => onResume(plan.id)}>
               <Play size={13} />
               Продовжити
             </button>
           )}
           {(isActive || plan.status === 'paused') && onCancel && (
-            <button type="button" className="button plan__btn" onClick={() => onCancel(plan.id)}>
+            <button type="button" className="c2-btn c2-btn--ghost c2-btn--sm plan__btn" onClick={() => onCancel(plan.id)}>
               <XCircle size={13} />
               Скасувати
             </button>
@@ -161,87 +163,19 @@ export function PlanBlock({
       </div>
 
       {totalStages > 0 && (
-        <div className="plan__bar" aria-hidden="true">
-          <div className="plan__bar-fill" style={{ width: progressPercent + '%' }} />
-        </div>
+        <ProgressBar
+          value={progressPercent}
+          tone={plan.status === 'failed' ? 'danger' : plan.status === 'completed' ? 'success' : 'accent'}
+          ariaLabel="Прогрес плану виконання"
+        />
       )}
 
       {expanded && (
-        <div className="plan__body">
-          <div className="plan__metrics">
-            <div className="plan__metric">
-              <small>{plan.metrics.unreportedTokens ? 'Враховані токени' : 'Фактично використані токени'}</small>
-              <strong>{plan.metrics.totalTokens} / {plan.budgets.mode === 'unlimited' ? 'без ліміту' : plan.budgets.maxTaskTokens}</strong>
-            </div>
-            {plan.budgets.mode === 'adaptive' && <div className="plan__metric">
-              <small>Адаптивний бюджет / резерв перевірки</small>
-              <strong>{plan.budgets.allocatedTokens ?? '…'} / {plan.budgets.finalReserve ?? '…'}</strong>
-            </div>}
-            <div className="plan__metric">
-              <small>Останній контекст</small>
-              <strong>{plan.metrics.lastPromptTokens} / {plan.metrics.lastContextWindow}</strong>
-            </div>
-            {plan.metrics.lastMaxOutputTokens !== undefined && <div className="plan__metric">
-              <small>Ліміт генерації останнього виклику</small>
-              <strong>{plan.metrics.lastMaxOutputTokens}</strong>
-            </div>}
-            <div className="plan__metric">
-              <small>Інструменти</small>
-              <strong>{plan.metrics.toolCalls} / {plan.budgets.maxToolCalls}</strong>
-            </div>
-            <div className="plan__metric">
-              <small>Стискань контексту</small>
-              <strong>{plan.metrics.compactions}</strong>
-            </div>
-            <div className="plan__metric">
-              <small>Контрольні точки</small>
-              <strong>{plan.checkpoints.length}</strong>
-            </div>
-          </div>
-
-          {plan.metrics.lastEstimatedPromptTokens !== undefined && <p className="muted">
-            Останній промпт — оцінка {plan.metrics.lastEstimatedPromptTokens}, враховано {plan.metrics.lastPromptTokens}.
-            {Boolean(plan.metrics.unreportedTokens) && ' Фактично повідомлено Ollama: ' +
-              (plan.metrics.totalTokens - (plan.metrics.unreportedTokens ?? 0)) + ', оцінено або зарезервовано: ' + plan.metrics.unreportedTokens + '.'}
-          </p>}
-          {plan.budgets.reason && <p className="muted">{plan.budgets.reason}</p>}
-          {onUpdateBudget && (isActive || plan.status === 'paused') && plan.budgets.mode !== 'unlimited' &&
-            plan.budgets.maxTaskTokens < taskBudgetLimits.tokens && (
-              <form className="plan__budget" onSubmit={event => {
-                event.preventDefault();
-                onUpdateBudget(plan.id, nextBudget);
-                setBudgetInput('');
-              }}>
-                <label className="field">Новий жорсткий ліміт токенів
-                  <input type="number" required min={plan.budgets.maxTaskTokens + 1} max={taskBudgetLimits.tokens}
-                    value={budgetInput} onChange={event => setBudgetInput(event.target.value)} />
-                </label>
-                <button className="button" disabled={!Number.isInteger(nextBudget) || nextBudget <= plan.budgets.maxTaskTokens || nextBudget > taskBudgetLimits.tokens}>Збільшити бюджет</button>
-              </form>
-            )}
-
-          {plan.adaptiveSummary && (
-            <div className="plan__adaptive">
-              <div className="plan__adaptive-head">
-                <strong>Адаптивний профіль: {adaptiveProfileNames[plan.adaptiveSummary.currentProfile]}</strong>
-                <span>{{ auto: 'Автоматичний', manual: 'Ручний', economy: 'Економний', performance: 'Продуктивний' }[plan.adaptiveSummary.mode]}</span>
-                <span>ctx {plan.adaptiveSummary.currentParams.contextWindow}</span>
-                <span>gen {plan.adaptiveSummary.currentParams.maxOutputTokens}</span>
-                <span>t={plan.adaptiveSummary.currentParams.temperature}</span>
-                <span>{plan.adaptiveSummary.currentParams.thinking ? 'Thinking увімк.' : 'Thinking вимк.'}</span>
-                {plan.adaptiveSummary.vramUsedMb !== null && <span>VRAM {plan.adaptiveSummary.vramUsedMb} МБ</span>}
-              </div>
-              <div className="plan__adaptive-reason">{plan.adaptiveSummary.currentParams.reason}</div>
-              {Boolean(plan.adaptiveChanges?.length) && (
-                <div className="plan__adaptive-reason">Змін параметрів: {plan.adaptiveChanges?.length} ({plan.adaptiveChanges?.at(-1)?.reason})</div>
-              )}
-            </div>
-          )}
-
+        <div className="plan__body" style={{ display: 'grid', gap: 'var(--c2-space-2)' }}>
           {plan.requirements.length > 0 && (
             <div className="plan__requirements">
-              <div className="plan__section-title">Виділені вимоги ({plan.requirements.length})</div>
-              <ul className="plan__req-list">
+              <div className="c2-sidebar__heading" style={{ padding: 0 }}>Виділені вимоги ({plan.requirements.length})</div>
+              <ul className="plan__req-list" style={{ paddingLeft: '18px', fontSize: 'var(--c2-fs-secondary)' }}>
                 {plan.requirements.map((req, index) => (
                   <li key={index}>{req}</li>
                 ))}
@@ -249,47 +183,26 @@ export function PlanBlock({
             </div>
           )}
 
-          <div className="plan__stages">
+          <div className="c2-plan__stages plan__stages">
             {plan.stages.map((stage: PlanStage) => (
-              <div className={'plan__stage plan__stage--' + stage.status} key={stage.id}>
-                <div className="plan__stage-top">
-                  <span className="plan__stage-status">
-                    <StageIcon status={stage.status} />
-                    <span>{stageStatusLabels[stage.status]}</span>
-                  </span>
-                  <strong className="plan__stage-title">
-                    {stage.index + 1}. {stage.title}
-                  </strong>
+              <div className={'c2-plan__stage plan__stage plan__stage--' + stage.status} key={stage.id} style={{ flexDirection: 'column', alignItems: 'stretch', gap: '2px', padding: '4px 6px', borderRadius: 'var(--c2-radius-xs)', background: stage.status === 'running' ? 'var(--c2-accent-soft)' : 'transparent' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <StageIcon status={stage.status} />
+                  <strong style={{ flex: 1, minWidth: 0 }}>{stage.index + 1}. {stage.title}</strong>
+                  <span className="c2-badge">{stageStatusLabels[stage.status]}</span>
                   {stage.verified && (
-                    <span className="plan__verified">
+                    <span className="c2-badge c2-badge--success">
                       <ShieldCheck size={12} />
                       Перевірено
                     </span>
                   )}
-                  {stage.attempts > 1 && <span className="plan__attempts">Спроба {stage.attempts}</span>}
+                  {stage.attempts > 1 && <span className="c2-badge">Спроба {stage.attempts}</span>}
                 </div>
-                <div className="plan__stage-objective">{stage.objective}</div>
-                {stage.resolvedParams && (
-                  <div className="plan__stage-params">
-                    <span>{adaptiveProfileNames[stage.resolvedParams.profile]}</span>
-                    <span>ctx {stage.resolvedParams.contextWindow}</span>
-                    <span>gen {stage.resolvedParams.maxOutputTokens}</span>
-                    <span>t={stage.resolvedParams.temperature}</span>
-                    <span>{stage.resolvedParams.thinking ? 'think' : 'fast'}</span>
-                    <small>{stage.resolvedParams.reason}</small>
-                  </div>
-                )}
-                {Boolean(stage.activatedSkills?.length) && <div className="activity__skills">
-                  <span className="activity__skills-label">Навички етапу:</span>
-                  {stage.activatedSkills?.map(sk => <span className="activity__skill-chip" key={sk.skillId}>
-                    <b>${sk.slug}</b>
-                    <small>{sk.reason}</small>
-                  </span>)}
-                </div>}
-                {stage.verificationResult && <div className="plan__stage-result">{stage.verificationResult}</div>}
-                {stage.errors.length > 0 && <div className="plan__stage-error">{stage.errors.at(-1)}</div>}
+                {stage.objective && <div className="c2-input-hint">{stage.objective}</div>}
+                {stage.verificationResult && <div className="c2-input-hint">{stage.verificationResult}</div>}
+                {stage.errors.length > 0 && <div className="c2-input-error">{stage.errors.at(-1)}</div>}
                 {stage.modifiedFiles.length > 0 && (
-                  <div className="plan__stage-files">
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '2px' }}>
                     {stage.modifiedFiles.map(file => (
                       <span className="activity__file-chip" key={file}>
                         <FileCode2 size={12} />
@@ -308,14 +221,14 @@ export function PlanBlock({
           </div>
 
           {plan.finalVerification && (
-            <div className={'plan__verification ' + (plan.finalVerification.passed ? 'plan__verification--passed' : 'plan__verification--failed')}>
-              <div className="plan__verification-title">
+            <div className={'c2-state-box' + (plan.finalVerification.passed ? '' : ' c2-state-box--error')} style={{ justifyItems: 'start', textAlign: 'left', padding: 'var(--c2-space-2)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <ShieldCheck size={15} />
                 <strong>Незалежна фінальна перевірка: {plan.finalVerification.passed ? 'Пройдено' : 'Не пройдено'}</strong>
               </div>
-              <p>{plan.finalVerification.summary}</p>
+              <p className="c2-input-hint">{plan.finalVerification.summary}</p>
               {plan.finalVerification.missingRequirements.length > 0 && (
-                <ul className="plan__req-list">
+                <ul style={{ paddingLeft: '18px' }}>
                   {plan.finalVerification.missingRequirements.map((item, idx) => (
                     <li key={idx}>{item}</li>
                   ))}
@@ -324,7 +237,36 @@ export function PlanBlock({
             </div>
           )}
 
-          {plan.error && !plan.finalVerification && <div className="plan__stage-error">{plan.error}</div>}
+          {plan.error && !plan.finalVerification && <div className="c2-input-error">{plan.error}</div>}
+
+          {onUpdateBudget && (isActive || plan.status === 'paused') && plan.budgets.mode !== 'unlimited' &&
+            plan.budgets.maxTaskTokens < taskBudgetLimits.tokens && (
+              <form className="toolbar" onSubmit={event => {
+                event.preventDefault();
+                onUpdateBudget(plan.id, nextBudget);
+                setBudgetInput('');
+              }}>
+                <label className="field" style={{ flex: 1 }}>Новий ліміт токенів
+                  <input type="number" required min={plan.budgets.maxTaskTokens + 1} max={taskBudgetLimits.tokens}
+                    value={budgetInput} onChange={event => setBudgetInput(event.target.value)} />
+                </label>
+                <button className="c2-btn c2-btn--secondary c2-btn--sm" disabled={!Number.isInteger(nextBudget) || nextBudget <= plan.budgets.maxTaskTokens || nextBudget > taskBudgetLimits.tokens}>Збільшити бюджет</button>
+              </form>
+            )}
+
+          <details className="c2-activity__details">
+            <summary style={{ cursor: 'pointer' }}>Технічні метрики плану ({plan.metrics.totalTokens} / {plan.budgets.mode === 'unlimited' ? 'без ліміту' : plan.budgets.maxTaskTokens} токенів)</summary>
+            <div className="c2-activity__params">
+              <span>Контекст: <b>{plan.metrics.lastPromptTokens} / {plan.metrics.lastContextWindow}</b></span>
+              <span>Інструменти: <b>{plan.metrics.toolCalls} / {plan.budgets.maxToolCalls}</b></span>
+              <span>Стискань: <b>{plan.metrics.compactions}</b></span>
+              <span>Контрольні точки: <b>{plan.checkpoints.length}</b></span>
+              {plan.adaptiveSummary && (
+                <span>Профіль: <b>{adaptiveProfileNames[plan.adaptiveSummary.currentProfile]} · ctx {plan.adaptiveSummary.currentParams.contextWindow}</b></span>
+              )}
+            </div>
+            {plan.budgets.reason && <div className="muted" style={{ marginTop: '4px' }}>{plan.budgets.reason}</div>}
+          </details>
         </div>
       )}
     </section>
