@@ -9,9 +9,9 @@ import {
   MoreHorizontal,
   Plus,
 } from 'lucide-react';
-import { chatMemoryPolicies, chatRetentions } from '../contracts';
-import type { Chat, ChatConversion, ChatDeleteMode, ChatMemoryPolicy, ChatRetention, Project, State } from '../contracts';
-import { api, date } from './controls';
+import { chatMemoryPolicies, chatPermissionPresets, chatRetentions } from '../contracts';
+import type { Chat, ChatConversion, ChatDeleteMode, ChatMemoryPolicy, ChatPermissionPreset, ChatRetention, PickedFolderPreview, Project, State, WorkspacePermissions } from '../contracts';
+import { api, chatPresetLabels, date, permissionLabels, resolveUiPresetPermissions } from './controls';
 import { OverlayMenu } from './OverlayMenu';
 
 type ChatModal = { chat: Chat; action: 'rename' | 'delete' | 'convert' | 'move' };
@@ -175,6 +175,7 @@ function ProjectHeaderRow({
   menuOpen,
   onToggleCollapse,
   onOpenProject,
+  onOpenSettings,
   onNewChat,
   onToggleMenu,
   onCloseMenu,
@@ -186,6 +187,7 @@ function ProjectHeaderRow({
   menuOpen: boolean;
   onToggleCollapse: () => void;
   onOpenProject: () => void;
+  onOpenSettings: () => void;
   onNewChat: () => void;
   onToggleMenu: () => void;
   onCloseMenu: () => void;
@@ -248,7 +250,7 @@ function ProjectHeaderRow({
       anchorIdentity={'project:' + project.id}
       className="chat-history__overlay"
     >
-      <button type="button" role="menuitem" className="overlay-menu__item" onClick={() => { onCloseMenu(); onOpenProject(); }}>
+      <button type="button" role="menuitem" className="overlay-menu__item" onClick={() => { onCloseMenu(); onOpenSettings(); }}>
         Налаштування проєкту
       </button>
       {!project.archivedAt && (
@@ -275,6 +277,8 @@ export function ChatLifecycle({
   selectedProjectId,
   open,
   openProject,
+  openProjectSettings,
+  confirmDirty,
   newChatInProject,
   update,
   deleteProjectRequest,
@@ -285,6 +289,8 @@ export function ChatLifecycle({
   selectedProjectId?: string;
   open: (chat: Chat) => void;
   openProject?: (projectId: string) => void;
+  openProjectSettings?: (projectId: string) => void;
+  confirmDirty?: (chatIds: string[]) => boolean;
   newChatInProject?: (projectId: string) => void;
   update: (state: State, deletedId?: string) => void;
   deleteProjectRequest?: Project | null;
@@ -378,6 +384,7 @@ export function ChatLifecycle({
             void run(async () => update(await api.updateProject!({ id: project.id, collapsed: !project.collapsed })));
           }}
           onOpenProject={() => openProject?.(project.id)}
+          onOpenSettings={() => openProjectSettings?.(project.id)}
           onNewChat={() => newChatInProject?.(project.id)}
           onToggleMenu={() => setMenu(prev => prev === 'project:' + project.id ? undefined : 'project:' + project.id)}
           onCloseMenu={() => setMenu(undefined)}
@@ -417,7 +424,6 @@ export function ChatLifecycle({
     />}
 
     {createProjectOpen && <CreateProjectDialog
-      state={state}
       onCreated={async project => {
         setCreateProjectOpen(false);
         const latest = await api.state();
@@ -429,6 +435,7 @@ export function ChatLifecycle({
 
     {deletingProject && <DeleteProjectDialog
       project={deletingProject}
+      confirmDirty={() => confirmDirty?.(state?.chats.filter(chat => chat.projectId === deletingProject.id).map(chat => chat.id) ?? []) ?? true}
       update={update}
       close={() => {
         setDeletingProject(null);
@@ -554,7 +561,7 @@ function ChatDialog({ modal, state, update, close }: { modal: ChatModal; state?:
               : temporary ? 'Завершити тимчасовий чат' : 'Видалити чат'}
       </h2>
       {modal.action === 'rename' ? (
-        <label>Назва чату <input ref={element => { initialFocus.current = element; }} required maxLength={120} value={title} onChange={event => setTitle(event.target.value)} /></label>
+        <label className="chat-dialog__field">Назва чату <input ref={element => { initialFocus.current = element; }} required maxLength={120} value={title} onChange={event => setTitle(event.target.value)} /></label>
       ) : (
         <strong>{modal.chat.title}</strong>
       )}
@@ -653,38 +660,90 @@ function ChatDialog({ modal, state, update, close }: { modal: ChatModal; state?:
 }
 
 function CreateProjectDialog({
-  state,
   onCreated,
   close,
 }: {
-  state?: State;
   onCreated: (project: Project) => Promise<void>;
   close: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [instructions, setInstructions] = useState('');
-  const [workspaceId, setWorkspaceId] = useState('');
+  const [nameEdited, setNameEdited] = useState(false);
+  const [folderMode, setFolderMode] = useState<'none' | 'pick'>('none');
+  const [folderInput, setFolderInput] = useState('');
+  const [pickedPreview, setPickedPreview] = useState<PickedFolderPreview | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [permissionPreset, setPermissionPreset] = useState<ChatPermissionPreset>('read_only');
+  const [customPermissions, setCustomPermissions] = useState<WorkspacePermissions>(() => resolveUiPresetPermissions('read_only', true));
+  const [confirmFullAccess, setConfirmFullAccess] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+
+  const hasFolderSelected = folderMode === 'pick' && Boolean(pickedPreview);
 
   useEffect(() => {
     ref.current?.showModal();
     inputRef.current?.focus();
   }, []);
 
+  async function pickFolder() {
+    if (!api.pickProjectFolder) return;
+    setPicking(true);
+    setError('');
+    try {
+      const preview = await api.pickProjectFolder();
+      if (preview) {
+        setPickedPreview(preview);
+        setFolderInput(preview.path);
+        if (!nameEdited) setName(preview.name);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  async function inspectFolder() {
+    if (!api.inspectProjectFolder || !folderInput.trim()) return;
+    setPicking(true);
+    setError('');
+    try {
+      const preview = await api.inspectProjectFolder(folderInput.trim());
+      setPickedPreview(preview);
+      setFolderInput(preview.path);
+      if (!nameEdited) setName(preview.name);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setPicking(false);
+    }
+  }
+
   async function submit() {
     if (!api.createProject) return;
+    if (folderMode === 'pick' && !pickedPreview) {
+      setError('Спочатку виберіть локальну папку або оберіть інший режим.');
+      return;
+    }
+    if (hasFolderSelected && permissionPreset === 'full' && !confirmFullAccess) {
+      setError('Підтвердіть надання повного доступу до вибраної папки.');
+      return;
+    }
     setPending(true);
     setError('');
     try {
       const created = await api.createProject({
         name: name.trim(),
-        description: description.trim(),
-        instructions: instructions.trim(),
-        ...(workspaceId ? { workspaceId } : {}),
+        ...(folderMode === 'pick' && pickedPreview
+          ? {
+              folderPath: pickedPreview.path,
+              defaultPermissionPreset: permissionPreset,
+              ...(permissionPreset === 'custom' ? { defaultPermissions: customPermissions } : {}),
+              ...(permissionPreset === 'full' ? { confirmFullAccess } : {}),
+            }
+          : {}),
       });
       await onCreated(created);
     } catch (failure) {
@@ -694,32 +753,112 @@ function CreateProjectDialog({
     }
   }
 
-  return <dialog className="chat-dialog" ref={ref} aria-labelledby="create-project-title" onCancel={event => { event.preventDefault(); if (!pending) close(); }}>
+  return <dialog className="chat-dialog" ref={ref} aria-labelledby="create-project-title" onCancel={event => { event.preventDefault(); if (!pending && !picking) close(); }}>
     <form className="chat-dialog__form" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <h2 id="create-project-title">Створити проєкт</h2>
-      <label>
+      <label className="chat-dialog__field">
         Назва проєкту
-        <input ref={inputRef} required maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="Напр., Мій веб-застосунок" />
+        <input ref={inputRef} required maxLength={120} value={name} onChange={event => {setNameEdited(true); setName(event.target.value);}} placeholder="Напр., Мій веб-застосунок" />
       </label>
-      <label>
-        Короткий опис
-        <input maxLength={1000} value={description} onChange={event => setDescription(event.target.value)} placeholder="Необов’язково" />
-      </label>
-      <label>
-        Інструкції проєкту
-        <textarea rows={3} maxLength={12000} value={instructions} onChange={event => setInstructions(event.target.value)} placeholder="Загальні орієнтири для чатів у цьому проєкті" />
-      </label>
-      <label>
-        Робочий простір (необов’язково)
-        <select value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
-          <option value="">Без папки (лише контекст проєкту)</option>
-          {(state?.workspaces ?? []).filter(ws => ws.origin !== 'attachment_legacy').map(ws => <option key={ws.id} value={ws.id}>{ws.name}</option>)}
-        </select>
-      </label>
+      <fieldset className="chat-dialog__field create-project__mode">
+        <legend>Робоча папка проєкту</legend>
+        <label className="chat-dialog__check">
+          <input type="radio" name="create-project-folder-mode" checked={folderMode === 'none'} onChange={() => { setFolderMode('none'); setError(''); }} />
+          Без папки (лише контекст проєкту)
+        </label>
+        <label className="chat-dialog__check">
+          <input type="radio" name="create-project-folder-mode" checked={folderMode === 'pick'} onChange={() => { setFolderMode('pick'); setError(''); }} />
+          Вибрати папку на комп’ютері
+        </label>
+      </fieldset>
+      {folderMode === 'pick' && (
+        <div className="create-project__folder-card">
+          {api.desktop ? (
+            <div className="toolbar">
+              <button type="button" className="button" disabled={picking || pending} onClick={() => void pickFolder()}>
+                {picking ? 'Відкриття…' : pickedPreview ? 'Змінити папку…' : 'Вибрати папку…'}
+              </button>
+              {pickedPreview && (
+                <button type="button" className="button" disabled={picking || pending} onClick={() => { setPickedPreview(null); setFolderInput(''); }}>
+                  Скасувати вибір
+                </button>
+              )}
+            </div>
+          ) : <>
+            <p className="create-project__notice">У вебрежимі браузер не відкриває системний вибір каталогу диска напряму — вкажіть локальний шлях папки нижче або скористайтеся десктопним застосунком.</p>
+            <div className="create-project__path-row">
+              <input
+                type="text"
+                value={folderInput}
+                onChange={event => setFolderInput(event.target.value)}
+                placeholder="Абсолютний шлях до папки (напр., D:\\Projects\\App)"
+                aria-label="Шлях до папки проєкту"
+              />
+              <button type="button" className="button" disabled={picking || pending || !folderInput.trim()} onClick={() => void inspectFolder()}>
+                {picking ? 'Перевірка…' : 'Перевірити папку'}
+              </button>
+            </div>
+          </>}
+          {pickedPreview && (
+            <div className="create-project__picked">
+              <strong>{pickedPreview.name}</strong>
+              <small>{pickedPreview.path}</small>
+              {pickedPreview && !api.desktop && (
+                <div>
+                  <button type="button" className="button" disabled={picking || pending} onClick={() => { setPickedPreview(null); setFolderInput(''); }}>
+                    Скинути вибір
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {hasFolderSelected && (
+        <div className="create-project__perms">
+          <label className="chat-dialog__field">
+            Початковий доступ до папки
+            <select
+              value={permissionPreset}
+              onChange={event => {
+                const next = event.target.value as ChatPermissionPreset;
+                setPermissionPreset(next);
+                setConfirmFullAccess(false);
+                if (next !== 'custom') setCustomPermissions(resolveUiPresetPermissions(next, true));
+              }}
+            >
+              {chatPermissionPresets.map(preset => <option key={preset} value={preset}>{chatPresetLabels[preset]}</option>)}
+            </select>
+          </label>
+          {permissionPreset === 'custom' && (
+            <div className="permissions-grid">
+              {permissionLabels.map(([key, label]) => (
+                <label className="card--row" key={key}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(customPermissions[key])}
+                    onChange={event => setCustomPermissions(prev => ({ ...prev, [key]: event.target.checked }))}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          )}
+          {permissionPreset === 'full' && (
+            <label className="permission-picker__confirm">
+              <span className="chat-dialog__check">
+                <input type="checkbox" checked={confirmFullAccess} onChange={event => setConfirmFullAccess(event.target.checked)} />
+                Я підтверджую повний доступ для вибраної папки (за замовчуванням діє безпечніший режим).
+              </span>
+            </label>
+          )}
+          <p className="create-project__notice">У Windows локальні команди в робочій папці виконуються без ОС-пісочниці з правами поточного користувача. Небезпечні дії (git push, масове видалення понад 10 файлів, публікація) усе одно потребують окремого підтвердження.</p>
+        </div>
+      )}
       {error && <p className="chat-history__danger" role="alert">{error}</p>}
       <div className="chat-dialog__actions">
-        <button type="button" className="button" disabled={pending} onClick={close}>Скасувати</button>
-        <button type="submit" className="button button--primary" disabled={pending || !name.trim()}>
+        <button type="button" className="button" disabled={pending || picking} onClick={close}>Скасувати</button>
+        <button type="submit" className="button button--primary" disabled={pending || picking || !name.trim()}>
           {pending ? 'Створення…' : 'Створити'}
         </button>
       </div>
@@ -729,15 +868,18 @@ function CreateProjectDialog({
 
 function DeleteProjectDialog({
   project,
+  confirmDirty,
   update,
   close,
 }: {
   project: Project;
+  confirmDirty: () => boolean;
   update: (state: State) => void;
   close: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [mode, setMode] = useState<'keep_chats' | 'delete_chats'>('keep_chats');
+  const [keepFolderBindings, setKeepFolderBindings] = useState(false);
   const [memoryMode, setMemoryMode] = useState<'keep' | 'forget'>('keep');
   const [cancelActive, setCancelActive] = useState(false);
   const [pending, setPending] = useState(false);
@@ -748,7 +890,7 @@ function DeleteProjectDialog({
   }, []);
 
   async function submit() {
-    if (!api.deleteProject) return;
+    if (!api.deleteProject || !confirmDirty()) return;
     setPending(true);
     setError('');
     try {
@@ -757,6 +899,7 @@ function DeleteProjectDialog({
         mode,
         memoryMode,
         cancelActive,
+        keepFolderBindings:mode === 'keep_chats' && keepFolderBindings,
       });
       update(nextState);
       close();
@@ -793,9 +936,10 @@ function DeleteProjectDialog({
           Видалити пам’ять цього проєкту
         </label>
       </fieldset>
-      <label>
+      {mode === 'keep_chats' && <label className="chat-dialog__check"><input type="checkbox" checked={keepFolderBindings} disabled={pending} onChange={event => setKeepFolderBindings(event.target.checked)} />Зберегти прив’язки папок у цих чатах</label>}
+      <label className="chat-dialog__check">
         <input type="checkbox" checked={cancelActive} disabled={pending} onChange={event => setCancelActive(event.target.checked)} />
-        Скасувати активні запуски та плани проєкту (якщо є)
+        Завершити термінали, активні запуски та плани проєкту
       </label>
       {error && <p className="chat-history__danger" role="alert">{error}</p>}
       <div className="chat-dialog__actions">

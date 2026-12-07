@@ -68,7 +68,8 @@ test('Дозволи простору, редактор Monaco, diff, відно
       dialog.showOpenDialog = async () => ({canceled:false,filePaths:paths});
       dialog.showMessageBox = async () => ({response:1,checkboxChecked:false});
     },[project]);
-    await page.getByRole('navigation').getByRole('button',{name:'Робочі простори',exact:true}).click();
+    await page.getByRole('navigation').getByRole('button',{name:'Налаштування',exact:true}).click();
+    await page.getByRole('button',{name:'Розширені файлові доступи',exact:true}).click();
     await page.getByRole('main').getByRole('button',{name:'Додати папку',exact:true}).click();
     await expect(page.getByRole('combobox',{name:'Доступ'})).toHaveValue('read');
     const space = await page.evaluate(async () => (await window.continuum.state()).workspaces[0].id);

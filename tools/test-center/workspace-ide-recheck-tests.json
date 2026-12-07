@@ -1,0 +1,12 @@
+{
+  "name": "Workspace IDE — Повторна перевірка",
+  "description": "Чотири сценарії з невдалими результатами у прогонах Workspace IDE, перевірка TypeScript і свіжа збірка застосунку. Потрібен сеанс Windows з Electron і Chromium.",
+  "include": [
+    {"file":"tsconfig.json"},
+    {"file":"package.json"},
+    {"file":"tests/unit/chat-lifecycle.test.ts","scenario":"вимагає підтвердження активного видалення, скасовує генерацію і не відтворює чат"},
+    {"file":"tests/e2e/hybrid-ui-ux.spec.ts","scenario":"Workspace Inspector (3 вкладки, resize min/max, персистентність, браузер) та параметризований Responsive"},
+    {"file":"tests/e2e/workspace-ide.spec.ts","scenario":"Web: відкидає застаріле дерево проєкту A та ізолює редактор, Git і незалежний чат"},
+    {"file":"tests/e2e/workspace-ide.spec.ts","scenario":"Windows: наскрізний сценарій проєктів, PowerShell, конфлікту та візуальних станів IDE"}
+  ]
+}

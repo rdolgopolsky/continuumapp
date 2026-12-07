@@ -3,12 +3,15 @@ import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute } from 'node:path';
 import {
   chatMemoryPolicies,
+  fullWorkspacePermissions,
   permissionsForMode,
 } from '../contracts';
 import type {
   Chat,
   ChatMemoryPolicy,
   ChatPermissionPreset,
+  Mode,
+  PickedFolderPreview,
   Project,
   ProjectMemoryScope,
   ProjectResource,
@@ -18,6 +21,7 @@ import type {
 } from '../contracts';
 import type { ChatLifecycle } from './chat-lifecycle';
 import type { Store } from './database';
+import { pickWorkspace } from './workspaces';
 
 const permissionKeys: WorkspacePermissionKey[] = [
   'read',
@@ -99,6 +103,34 @@ export function resolveEffectiveChatPermissions(chat: Chat | undefined, space: W
   return intersectPermissions(granted, chat.permissionPolicy.permissions ?? emptyPermissions());
 }
 
+export function resolveWorkingContext(store: Store, chat: Chat) {
+  const projectId = chat.projectId ?? null;
+  const project = projectId ? store.find('projects', projectId) : undefined;
+  const validProject = !projectId || project?.profileId === store.profile;
+  const bindings = project ? project.workspaceIds : chat.workspace ? [chat.workspace] : [];
+  const roots = validProject && !chat.deleting ? bindings.flatMap(id => {
+    const candidate = store.find('workspaces', id);
+    if (!candidate || candidate.origin === 'attachment_legacy' || candidate.origin === 'quarantine' || (candidate.directory !== 1 && (project || candidate.origin !== 'explicit_file'))) return [];
+    const binding = project?.workspacePermissions?.[id];
+    const permissions = resolveEffectiveChatPermissions(chat, candidate);
+    return [{ ...candidate, permissions: binding ? intersectPermissions(permissions, binding) : permissions }];
+  }) : [];
+  const workspace = roots.find(root => root.id === chat.workspace);
+  return {
+    kind: chat.temporary ? 'temporary' : projectId ? 'project' : 'independent',
+    profileId: store.profile,
+    chatId: chat.id,
+    projectId,
+    workspaceId: workspace?.id ?? null,
+    directory: workspace?.directory ? workspace.root : null,
+    roots,
+    allowedRoots: roots.filter(root => root.directory === 1 && root.permissions.read).map(root => root.root),
+    permissions: workspace?.permissions ?? emptyPermissions(),
+    reason: workspace ? null : chat.workspace ? 'Робоча папка недоступна в цьому чаті.' : 'Чат не має робочої папки.',
+    workspace,
+  };
+}
+
 export function requestedExceedsGranted(requested: WorkspacePermissions, granted: WorkspacePermissions): WorkspacePermissionKey[] {
   return permissionKeys.filter(key => requested[key] && !granted[key]);
 }
@@ -170,11 +202,97 @@ export class ProjectService {
     return project;
   }
 
+  inspectFolder(folderPath: string): PickedFolderPreview {
+    const clean = folderPath.trim();
+    if (!clean || !isAbsolute(clean)) {
+      throw new Error('Вкажіть абсолютний шлях до робочої папки.');
+    }
+    const stat = lstatSync(clean, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error('Вибраний шлях не є доступною локальною папкою.');
+    }
+    const picked = pickWorkspace(clean);
+    if (!picked.directory) {
+      throw new Error('Як робочий простір проєкту можна підключити лише папку.');
+    }
+    const existing = this.store.list('workspaces').find(
+      ws => ws.directory === 1 && ws.origin !== 'attachment_legacy' && ws.root.toLowerCase() === picked.root.toLowerCase(),
+    );
+    return {
+      path: picked.root,
+      name: picked.name,
+      ...(existing ? {
+        existingWorkspaceId: existing.id,
+        existingWorkspaceName: existing.name,
+        existingMode: existing.mode,
+      } : {}),
+    };
+  }
+
+  private workspaceConfigForPreset(
+    preset: ChatPermissionPreset,
+    customPermissions?: WorkspacePermissions,
+    confirmFullAccess?: boolean,
+  ): { mode: Mode; permissions: WorkspacePermissions } {
+    if (preset === 'full') {
+      if (!confirmFullAccess) {
+        throw new Error('Повний доступ до робочої папки потребує явного підтвердження користувача.');
+      }
+      return { mode: 'full', permissions: fullWorkspacePermissions(true) };
+    }
+    if (preset === 'none') {
+      return { mode: 'chat', permissions: permissionsForMode('chat', true) };
+    }
+    if (preset === 'read_only') {
+      return { mode: 'read', permissions: permissionsForMode('read', true) };
+    }
+    if (preset === 'ask') {
+      return { mode: 'execute', permissions: presetBasePermissions('ask', true) };
+    }
+    const perms = customPermissions ?? permissionsForMode('read', true);
+    const mode: Mode = (perms.delete || perms.move)
+      ? 'full'
+      : (perms.terminal || perms.git || perms.install || perms.devServer || perms.testBuild)
+        ? 'execute'
+        : (perms.create || perms.edit)
+          ? 'write'
+          : perms.read
+            ? 'read'
+            : 'chat';
+    return { mode, permissions: perms };
+  }
+
+  private resolveOrCreateFolderWorkspace(input: {
+    folderPath: string;
+    permissionPreset?: ChatPermissionPreset;
+    permissions?: WorkspacePermissions;
+    confirmFullAccess?: boolean;
+  }): { workspace: Workspace; created: boolean } {
+    const preview = this.inspectFolder(input.folderPath);
+    if (preview.existingWorkspaceId) {
+      return { workspace: this.store.item('workspaces', preview.existingWorkspaceId), created: false };
+    }
+    const picked = pickWorkspace(preview.path);
+    const preset = input.permissionPreset ?? 'read_only';
+    const config = this.workspaceConfigForPreset(preset, input.permissions, input.confirmFullAccess);
+    const createdWorkspace: Workspace = {
+      ...picked,
+      mode: config.mode,
+      permissions: config.permissions,
+      origin: 'project_folder',
+    };
+    this.store.put('workspaces', createdWorkspace);
+    this.store.log('permission.change', { workspace: createdWorkspace.id, mode: config.mode, background: false, permissions: config.permissions });
+    return { workspace: createdWorkspace, created: true };
+  }
+
   create(input: {
     name: string;
     description?: string;
     instructions?: string;
     workspaceId?: string;
+    folderPath?: string;
+    confirmFullAccess?: boolean;
     defaultModel?: string | null;
     memoryScope?: ProjectMemoryScope;
     defaultMemoryPolicy?: ChatMemoryPolicy;
@@ -183,36 +301,58 @@ export class ProjectService {
   }): Project {
     const name = input.name.trim();
     if (!name) throw new Error('Назва проєкту обов’язкова.');
-    const workspaceIds: string[] = [];
-    if (input.workspaceId) {
-      const ws = this.store.item('workspaces', input.workspaceId);
-      if (ws.origin === 'attachment_legacy') throw new Error('Вкладення не можна підключити як робочий простір.');
-      workspaceIds.push(ws.id);
+    if (input.workspaceId && input.folderPath) {
+      throw new Error('Оберіть або наявний робочий простір, або нову папку.');
     }
-    const now = Date.now();
-    const defaultPreset: ChatPermissionPreset = input.defaultPermissionPreset ?? (workspaceIds.length ? 'read_only' : 'none');
-    const project: Project = {
-      id: randomUUID(),
-      profileId: this.store.profile,
-      name: name.slice(0, 120),
-      description: (input.description ?? '').trim().slice(0, 1000),
-      instructions: (input.instructions ?? '').trim().slice(0, 12000),
-      createdAt: now,
-      updatedAt: now,
-      pinned: false,
-      collapsed: false,
-      defaultModel: input.defaultModel ?? null,
-      memoryScope: input.memoryScope ?? 'global_and_project',
-      defaultMemoryPolicy: input.defaultMemoryPolicy ?? 'normal',
-      defaultPermissionPreset: defaultPreset,
-      defaultPermissions: input.defaultPermissions,
-      workspaceIds,
-      skillIds: [],
-      resources: [],
-    };
-    this.store.put('projects', project);
-    this.store.log('project.created', { projectId: project.id, name: project.name, workspaceIds });
-    return project;
+    return this.store.transaction(() => {
+      const workspaceIds: string[] = [];
+      const workspacePermissions: Record<string, WorkspacePermissions> = {};
+      let chosenPreset: ChatPermissionPreset = input.defaultPermissionPreset ?? 'none';
+      if (input.workspaceId) {
+        const ws = this.store.item('workspaces', input.workspaceId);
+        if (ws.directory !== 1 || ws.origin === 'attachment_legacy') {
+          throw new Error('Як робочий простір проєкту можна вибрати лише робочу папку.');
+        }
+        workspaceIds.push(ws.id);
+        chosenPreset = input.defaultPermissionPreset ?? 'read_only';
+      } else if (input.folderPath) {
+        chosenPreset = input.defaultPermissionPreset ?? 'read_only';
+        const resolved = this.resolveOrCreateFolderWorkspace({
+          folderPath: input.folderPath,
+          permissionPreset: chosenPreset,
+          permissions: input.defaultPermissions,
+          confirmFullAccess: input.confirmFullAccess,
+        });
+        workspaceIds.push(resolved.workspace.id);
+      }
+      const primaryWorkspaceId = workspaceIds[0] ?? null;
+      if (primaryWorkspaceId) workspacePermissions[primaryWorkspaceId] = this.workspaceConfigForPreset(chosenPreset, input.defaultPermissions, input.confirmFullAccess).permissions;
+      const now = Date.now();
+      const project: Project = {
+        id: randomUUID(),
+        profileId: this.store.profile,
+        name: name.slice(0, 120),
+        description: (input.description ?? '').trim().slice(0, 1000),
+        instructions: (input.instructions ?? '').trim().slice(0, 12000),
+        createdAt: now,
+        updatedAt: now,
+        pinned: false,
+        collapsed: false,
+        defaultModel: input.defaultModel ?? null,
+        memoryScope: input.memoryScope ?? 'global_and_project',
+        defaultMemoryPolicy: input.defaultMemoryPolicy ?? 'normal',
+        defaultPermissionPreset: chosenPreset,
+        defaultPermissions: chosenPreset === 'custom' ? input.defaultPermissions : undefined,
+        workspaceIds,
+        primaryWorkspaceId,
+        workspacePermissions,
+        skillIds: [],
+        resources: [],
+      };
+      this.store.put('projects', project);
+      this.store.log('project.created', { projectId: project.id, name: project.name, workspaceIds });
+      return project;
+    });
   }
 
   update(input: {
@@ -229,6 +369,7 @@ export class ProjectService {
     defaultPermissionPreset?: ChatPermissionPreset;
     defaultPermissions?: WorkspacePermissions;
     skillIds?: string[];
+    primaryWorkspaceId?: string | null;
   }): Project {
     const current = this.get(input.id);
     if (input.name !== undefined && !input.name.trim()) {
@@ -239,6 +380,7 @@ export class ProjectService {
         this.store.item('skills', sid);
       }
     }
+    if (input.primaryWorkspaceId && !current.workspaceIds.includes(input.primaryWorkspaceId)) throw new Error('Основна папка має належати проєкту.');
     const updated: Project = {
       ...current,
       ...(input.name !== undefined ? { name: input.name.trim().slice(0, 120) } : {}),
@@ -253,6 +395,7 @@ export class ProjectService {
       ...(input.defaultPermissionPreset !== undefined ? { defaultPermissionPreset: input.defaultPermissionPreset } : {}),
       ...(input.defaultPermissions !== undefined ? { defaultPermissions: input.defaultPermissions } : {}),
       ...(input.skillIds !== undefined ? { skillIds: [...new Set(input.skillIds)] } : {}),
+      ...(input.primaryWorkspaceId !== undefined ? {primaryWorkspaceId:input.primaryWorkspaceId} : {}),
       updatedAt: Date.now(),
     };
     this.store.put('projects', updated);
@@ -263,13 +406,14 @@ export class ProjectService {
   attachWorkspace(projectId: string, workspaceId: string): Project {
     const project = this.get(projectId);
     const ws = this.store.item('workspaces', workspaceId);
-    if (ws.origin === 'attachment_legacy') {
-      throw new Error('Запис є застарілим вкладенням, а не робочим простором.');
+    if (ws.directory !== 1 || ws.origin === 'attachment_legacy') {
+      throw new Error('До проєкту можна прив’язати лише робочу папку.');
     }
     if (project.workspaceIds.includes(workspaceId)) return project;
     const updated: Project = {
       ...project,
       workspaceIds: [...project.workspaceIds, workspaceId],
+      workspacePermissions: {...project.workspacePermissions, [workspaceId]:permissionsForMode('read',true)},
       updatedAt: Date.now(),
     };
     this.store.put('projects', updated);
@@ -277,15 +421,76 @@ export class ProjectService {
     return updated;
   }
 
+  attachFolder(input: {
+    projectId: string;
+    folderPath: string;
+    permissionPreset?: ChatPermissionPreset;
+    permissions?: WorkspacePermissions;
+    confirmFullAccess?: boolean;
+    replacePrimary?: boolean;
+  }): Project {
+    return this.store.transaction(() => {
+      const project = this.get(input.projectId);
+      const primary = project.primaryWorkspaceId ?? (project.workspaceIds.length === 1 ? project.workspaceIds[0] : undefined);
+      const affectedChats = input.replacePrimary && primary
+        ? this.store.list('chats').filter(chat => chat.projectId === project.id && chat.workspace === primary) : [];
+      if (affectedChats.some(chat => this.isChatLocked(chat.id))) throw new Error('Завершіть активні запуски й плани перед зміною основної папки.');
+      const resolved = this.resolveOrCreateFolderWorkspace({
+        folderPath: input.folderPath,
+        permissionPreset: input.permissionPreset ?? project.defaultPermissionPreset,
+        permissions: input.permissions ?? project.defaultPermissions,
+        confirmFullAccess: input.confirmFullAccess,
+      });
+      if (project.workspaceIds.includes(resolved.workspace.id) && !input.replacePrimary) return project;
+      const changed = input.replacePrimary && primary && primary !== resolved.workspace.id ? primary : undefined;
+      const workspacePermissions = {...project.workspacePermissions, [resolved.workspace.id]:this.workspaceConfigForPreset(input.permissionPreset ?? project.defaultPermissionPreset, input.permissions ?? project.defaultPermissions, input.confirmFullAccess).permissions};
+      if (changed) delete workspacePermissions[changed];
+      const updated: Project = {
+        ...project,
+        workspaceIds: [...new Set([...project.workspaceIds.filter(id => id !== changed), resolved.workspace.id])],
+        primaryWorkspaceId: input.replacePrimary || !project.workspaceIds.length ? resolved.workspace.id : project.primaryWorkspaceId,
+        workspacePermissions,
+        updatedAt: Date.now(),
+      };
+      this.store.put('projects', updated);
+      if (changed) {
+        for (const chat of affectedChats) this.store.put('chats',{...chat,workspace:resolved.workspace.id});
+        this.store.removeOrphanProjectWorkspace(changed);
+      }
+      this.store.log('project.workspace.attached', { projectId: project.id, workspaceId: resolved.workspace.id });
+      return updated;
+    });
+  }
+
   detachWorkspace(projectId: string, workspaceId: string): Project {
     const project = this.get(projectId);
+    const projectChatIds = new Set(this.store.list('chats').filter(c => c.projectId === projectId).map(c => c.id));
+    const hasActivePlan = this.store.list('plans').some(
+      plan =>
+        (plan.projectId === projectId || projectChatIds.has(plan.chatId)) &&
+        plan.workspaceId === workspaceId &&
+        ['planning', 'running', 'paused', 'verifying'].includes(plan.status),
+    );
+    if (hasActivePlan || [...projectChatIds].some(chatId => this.isChatLocked(chatId))) {
+      throw new Error('Неможливо від’єднати папку, доки у проєкті є активний або призупинений план виконання для цього простору.');
+    }
+    const workspacePermissions = {...project.workspacePermissions};
+    delete workspacePermissions[workspaceId];
     const updated: Project = {
       ...project,
       workspaceIds: project.workspaceIds.filter(id => id !== workspaceId),
+      primaryWorkspaceId: project.primaryWorkspaceId === workspaceId ? null : project.primaryWorkspaceId,
+      workspacePermissions,
       updatedAt: Date.now(),
     };
-    this.store.put('projects', updated);
-    this.store.log('project.workspace.detached', { projectId, workspaceId });
+    this.store.transaction(() => {
+      for (const chat of this.store.list('chats')) {
+        if (chat.projectId === projectId && chat.workspace === workspaceId) this.store.put('chats', { ...chat, workspace: '' });
+      }
+      this.store.put('projects', updated);
+      this.store.removeOrphanProjectWorkspace(workspaceId);
+      this.store.log('project.workspace.detached', { projectId, workspaceId });
+    });
     return updated;
   }
 
@@ -354,11 +559,13 @@ export class ProjectService {
     let workspace = options.workspace ?? '';
     if (workspace) {
       const ws = this.store.item('workspaces', workspace);
-      if (!project.workspaceIds.includes(ws.id)) {
+      if (!project.workspaceIds.includes(ws.id) || ws.directory !== 1 || ws.origin === 'attachment_legacy' || ws.origin === 'quarantine') {
         throw new Error('Обраний робочий простір не прив’язаний до цього проєкту.');
       }
-    } else if (project.workspaceIds.length === 1) {
-      workspace = project.workspaceIds[0];
+    } else {
+      const preferred = project.primaryWorkspaceId ?? (project.workspaceIds.length === 1 ? project.workspaceIds[0] : '');
+      const folder = preferred && project.workspaceIds.includes(preferred) ? this.store.find('workspaces', preferred) : undefined;
+      if (folder?.directory === 1 && folder.origin !== 'quarantine' && folder.origin !== 'attachment_legacy') workspace = folder.id;
     }
     const now = Date.now();
     const policy: ChatMemoryPolicy = options.temporary
@@ -451,7 +658,10 @@ export class ProjectService {
     grantWorkspace?: boolean;
   }): Chat {
     const chat = this.store.assertChatOpen(input.chatId);
-    const space = chat.workspace ? this.store.find('workspaces', chat.workspace) : undefined;
+    const context = resolveWorkingContext(this.store, chat);
+    const space = context.workspaceId ? this.store.find('workspaces', context.workspaceId) : undefined;
+    const project = context.projectId ? this.get(context.projectId) : undefined;
+    const binding = space && project?.workspacePermissions?.[space.id];
     if (space && input.grantWorkspace) {
       const targetMode = input.preset === 'full' ? 'execute' : input.preset === 'read_only' || input.preset === 'ask' ? 'read' : 'chat';
       const targetPerms = input.preset === 'custom'
@@ -467,15 +677,20 @@ export class ProjectService {
         mode: targetMode === 'execute' ? (space.mode === 'full' ? 'full' : 'execute') : space.mode === 'chat' ? targetMode : space.mode,
         permissions: updatedWsPerms,
       });
+      if (project) {
+        const updatedBinding = {...(binding ?? workspaceGrantedPermissions(space))};
+        for (const key of permissionKeys) { if (targetPerms[key]) updatedBinding[key] = true; }
+        this.store.put('projects', {...project, workspacePermissions:{...project.workspacePermissions,[space.id]:updatedBinding}});
+      }
       this.store.log('permission.change', { workspace: space.id, chatId: chat.id, preset: input.preset, granted: true });
     } else if (space && input.preset === 'custom' && input.permissions) {
-      const granted = workspaceGrantedPermissions(space);
+      const granted = binding ? intersectPermissions(workspaceGrantedPermissions(space), binding) : workspaceGrantedPermissions(space);
       const excess = requestedExceedsGranted(input.permissions, granted);
       if (excess.length) {
         throw new Error('Деякі вибрані права виходять за межі дозволів робочого простору: ' + excess.join(', '));
       }
     } else if (space && input.preset === 'full') {
-      const granted = workspaceGrantedPermissions(space);
+      const granted = binding ? intersectPermissions(workspaceGrantedPermissions(space), binding) : workspaceGrantedPermissions(space);
       if (!granted.create && !granted.edit && !granted.terminal) {
         throw new Error('Робочий простір не має дозволів на зміну або виконання; підтвердіть розширення прав простору.');
       }
@@ -500,6 +715,7 @@ export class ProjectService {
     memoryMode?: 'keep' | 'forget' | 'select';
     keepIds?: string[];
     cancelActive?: boolean;
+    keepFolderBindings?: boolean;
   }): Promise<void> {
     const project = this.get(input.id);
     const projectChats = this.store.list('chats').filter(c => c.projectId === project.id);
@@ -525,17 +741,20 @@ export class ProjectService {
         }
         await this.cleanChatCallback(intent);
       }
-    } else {
-      this.store.transaction(() => {
-        for (const chat of projectChats) {
-          this.store.put('chats', { ...chat, projectId: null });
-        }
-      });
     }
 
     const keepSet = new Set(input.keepIds ?? []);
     const projectMemories = this.store.list('memory').filter(m => m.projectId === project.id);
     this.store.transaction(() => {
+      if (input.mode === 'keep_chats') {
+        for (const chat of projectChats) {
+          const latest = this.store.item('chats', chat.id);
+          const context = resolveWorkingContext(this.store, latest);
+          const workspace = input.keepFolderBindings ? context.workspaceId ?? '' : '';
+          this.store.put('chats', { ...latest, projectId: null, workspace, autonomous: 0, permissionPolicy:workspace
+            ? {preset:'custom', permissions:context.permissions, updatedAt:Date.now()} : {preset:'none', updatedAt:Date.now()} });
+        }
+      }
       for (const mem of projectMemories) {
         const hasIndependentOtherOrigin = (mem.sources ?? []).some(
           s => s.projectId && s.projectId !== project.id,
@@ -551,7 +770,12 @@ export class ProjectService {
           });
         }
       }
+      const removedChats = new Set(projectChats.map(chat => chat.id));
+      for (const task of this.store.list('tasks')) {
+        if (task.grant && task.sourceChatId && removedChats.has(task.sourceChatId)) this.store.put('tasks', {...task, grant:undefined});
+      }
       this.store.remove('projects', project.id);
+      for (const workspaceId of project.workspaceIds) this.store.removeOrphanProjectWorkspace(workspaceId);
       this.store.log('project.deleted', { projectId: project.id, mode: input.mode, memoryMode: memMode });
     });
   }

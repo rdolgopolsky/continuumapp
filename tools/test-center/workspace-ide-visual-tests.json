@@ -1,0 +1,9 @@
+{
+  "name": "Workspace IDE — Visual Acceptance",
+  "description": "Наскрізний сценарій Electron із двома проєктами, файлами, одночасними PowerShell-сесіями, конфліктом редактора, темами, компактним вікном і скриншотами.",
+  "include": [
+    {"file":"package.json"},
+    {"file":"tests/e2e/workspace-ide.spec.ts","scenario":"Windows: наскрізний сценарій проєктів, PowerShell, конфлікту та візуальних станів IDE"},
+    {"file":"tests/e2e/hybrid-ui-visual.spec.ts"}
+  ]
+}

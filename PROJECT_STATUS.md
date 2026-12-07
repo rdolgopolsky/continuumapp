@@ -1,5 +1,233 @@
 # Стан Continuum
 
+## 7 грудня 2026 — Приймання інтегрованого робочого середовища
+
+Користувач підтвердив виконання останнього детермінованого прогону та ручного перегляду скриншотів. Новий звіт **Integrated Development Environment — Deterministic** (`run-2026-12-07T18-47-08-120Z-d2129f`) містить **10/10 passed**, включно з трьома раніше непідтвердженими сценаріями.
+
+Звірено Run ID, Git HEAD `20c7d417869d1c9d19c40da63832229af412e146` і початковий та кінцевий відбитки всіх п’яти пар звітів. Поточний відбиток `sha256:8692ef96de9ccfe7405999f7c157165c6c1089183ec5a84b26c7ab3fa3703c60` збігається з відбитками прогонів. Чотири основні профілі мають **64/64 passed**. Профіль повторної перевірки має **6/6 passed**.
+
+## 7 грудня 2026 — Звірка приймання Workspace IDE після виправлення автозбереження
+
+Звірено чотири пари `TEST_REPORT.md` і `TEST_REPORT.json`. Git HEAD у звітах `20c7d41` відповідає `20c7d417869d1c9d19c40da63832229af412e146`. Початковий і кінцевий SHA‑256 кожного прогону збігаються з актуальним відбитком `sha256:8692ef96de9ccfe7405999f7c157165c6c1089183ec5a84b26c7ab3fa3703c60`.
+
+| Профіль | Run ID | Результат |
+|---|---|---:|
+| Workspace IDE — Повторна перевірка | `run-2026-12-07T18-41-18-126Z-19c731` | 6/6 |
+| Workspace Architecture — Deterministic | `run-2026-12-07T18-42-00-672Z-7a19f1` | 48/48 |
+| Integrated Terminal — Windows Live | `run-2026-12-07T18-44-33-792Z-3b1f2f` | 3/3 |
+| Workspace IDE — Visual Acceptance | `run-2026-12-07T18-45-28-876Z-8bea44` | 3/3 |
+
+Виправлення автозбереження підтверджено вебсценарієм у профілях повторної перевірки та архітектури. У профілі **Integrated Development Environment — Deterministic** три обов’язкові сценарії досі мають результат лише для попереднього відбитка. Це два модульні сценарії `manual-terminal.test.ts` і вебсценарій `Chat Header, Composer, Model Selector, Chat Settings, Permission Selector та Overlay геометрія`. Запуск цілого профілю покриє всі три. Автоматизований візуальний профіль пройшов, знайдено вісім PNG наскрізного Windows-сценарію. Ручний візуальний перегляд очікує підтвердження користувача. Локальний коміт очікує повного приймання.
+
+## 7 грудня 2026 — Повторні звіти Workspace IDE та виправлення автозбереження
+
+**Готово до локальної перевірки автозбереження.** Початковий і кінцевий відбитки в усіх п’яти парах `TEST_REPORT.md` / `TEST_REPORT.json` збіглися з відбитком до виправлення `sha256:9a179ac62020aecdf89bb2ff4db9905b7c52a1559010bba1797998960c67a387`. Скорочений HEAD `20c7d41` у звітах відповідає поточному HEAD `20c7d417869d1c9d19c40da63832229af412e146`.
+
+| Профіль | Run ID | Результат |
+|---|---|---:|
+| Workspace Architecture — Deterministic | `run-2026-12-07T18-14-03-317Z-da201f` | 47/48 |
+| Workspace IDE — Повторна перевірка | `run-2026-12-07T18-20-59-266Z-f569df` | 5/6 |
+| Integrated Terminal — Windows Live | `run-2026-12-07T18-32-29-030Z-edd739` | 3/3 |
+| Workspace IDE — Visual Acceptance | `run-2026-12-07T18-33-30-468Z-15df94` | 3/3 |
+| Integrated Development Environment — Deterministic | `run-2026-12-07T18-33-48-364Z-a551dd` | 9/10 |
+
+Єдиний невдалий сценарій повторився у трьох профілях. У Web IDE `alpha.txt` відкрився в Monaco, але після введення й переходу на вкладку «Файли» диск зберіг попередній текст. Код Monaco відкладає подію втрати фокуса до наступного оберту циклу подій. Перемикання режиму демонтувало редактор та знімало підписку на цю подію.
+
+В `Editor.tsx` автозбереження отримує синхронну подію виходу фокуса з редактора. Для демонтажу сфокусованого редактора є резервний виклик. Обидва шляхи використовують наявну серіалізацію записів і перевірку SHA-256. `WorkspaceFiles.tsx` прибирає чернетку після явного підтвердження закриття без збереження, щоб резервний виклик її не записав. Оновлений Web E2E перевіряє, що файл має незбережену правку, запит автозбереження повернув `saved`, а `alpha.txt` на диску містить `alpha saved` із CRLF.
+
+Фактично пройшли TypeScript застосунку й Test Center, `git diff --check` і статична перевірка реєстру. Реєстр містить 200 сценаріїв у 50 файлах, 0 помилок і 0 некатегоризованих сценаріїв. Профіль повторної перевірки доступний із шістьма позиціями. Відбиток виправленої версії `sha256:8692ef96de9ccfe7405999f7c157165c6c1089183ec5a84b26c7ab3fa3703c60`.
+
+Для швидкої перевірки достатньо нової виробничої збірки та сценарію **Web: відкидає застаріле дерево проєкту A та ізолює редактор, Git і незалежний чат**. Обидва входять до профілю **Workspace IDE — Повторна перевірка**. Для фінального приймання потрібні звіти обов’язкових профілів і ручний візуальний перегляд на виправленій версії. Повторних тестів не запускали. Локальний коміт очікує приймання.
+
+## 7 грудня 2026 — Розбір перших прогонів Workspace IDE
+
+**Готово до повторної локальної перевірки.** Розібрано пари `TEST_REPORT.md` і `TEST_REPORT.json` із чотирьох прогонів. Усі звіти мають Git HEAD `20c7d41` і однаковий початковий та кінцевий відбиток `sha256:1c30d94f03d5f10b48207fd3dcd9b0ebef7729b87785b9dccecf8f2eecfdb037`, що збігався з кодом до виправлень.
+
+| Прогін | Результат | Неуспішні сценарії |
+|---|---:|---|
+| `run-2026-12-07T17-00-34-103Z-2c380c` | 46/48 | Активне видалення чату, таймаут Web IDE |
+| `run-2026-12-07T17-05-06-227Z-b8530c` | 2/3 | Наскрізний Windows IDE. Виробнича збірка та завантаження `node-pty` з виробничого ZIP пройшли. |
+| `run-2026-12-07T17-07-15-836Z-150825` | 2/3 | Той самий наскрізний Windows IDE |
+| `run-2026-12-07T17-08-08-710Z-5d185e` | 8/10 | Відновлення вкладки інспектора, таймаут Web IDE |
+
+### Виправлення і повторна перевірка
+
+- `tests/e2e/workspace-ide.spec.ts` (Web E2E) чекав кнопку `alpha.txt`, доступна назва якої в трасі стала `alpha.txt Статус Git`. Тепер назва рядка дерева стабільна, а стан Git і файлова активність передаються як доступний опис. Тест затримує лише відповідь дерева чату A та звіряє дерево B після її отримання.
+- `tests/e2e/hybrid-ui-ux.spec.ts` (Web E2E, інспектор і responsive) очікував вкладку «Ресурси» одразу після перезавантаження в незалежній області. Тепер тест перевіряє типовий стан, а після відкриття того самого чату звіряє відновлення його вкладки й ширини.
+- `tests/unit/chat-lifecycle.test.ts` (unit, життєвий цикл) отримував спільне повідомлення для терміналів і незавершеної генерації. Main повертає окреме підтвердження скасування роботи агента й підтвердження завершення терміналів.
+- `tests/e2e/workspace-ide.spec.ts` (Desktop E2E, Windows і візуальні стани) надсилав `Ctrl+C` і наступну команду підряд. Тепер тест чекає готовності PowerShell, підтверджує початок команди з очікуванням, перевіряє повернення до запрошення після `Ctrl+C` і окремо перевіряє Unicode.
+
+Профіль **Workspace IDE — Повторна перевірка** включає ці чотири сценарії, TypeScript і виробничу збірку. Статичний реєстр підтвердив шість позицій, 200 сценаріїв у 50 файлах, 0 помилок і 0 некатегоризованих сценаріїв. `tsc --noEmit`, `npm run test-center:build` і `git diff --check` пройшли. Відбиток підготовленої версії `sha256:9a179ac62020aecdf89bb2ff4db9905b7c52a1559010bba1797998960c67a387`.
+
+Для повторної перевірки всі шість позицій мають отримати `passed`. Для фінального приймання звірити звіти чотирьох основних профілів з актуальним відбитком і переглянути візуальні артефакти. Автоматизовані тести у цьому сеансі не запускались. Індекс порожній, локальний коміт очікує приймання.
+
+## 7 грудня 2026 — Робочий контекст та інтегроване середовище розробки
+
+**Готово до локального тестування.** Детерміновані прогони, запуск у Windows і ручне візуальне приймання очікують результатів користувача.
+
+### Аудит і зміни
+
+- `App.tsx` підставляв останній вибраний внутрішній простір, коли чат мав порожню прив’язку. Завантаження дерева змінювало спільний стан без звірки власника. Runtime також міг сам записати прив’язку за згадкою назви папки у повідомленнях. Тепер контекст отримують з чату та проєкту, відповіді дерева звіряються з контекстом, а знімки стану мають порядкову версію.
+- `resolveWorkingContext` перевіряє належність профілю й проєкту та обчислює ефективні права. `AgentRun` і `ExecutionPlan` зберігають свою прив’язку та використовують актуальні дозволи. Відновлення планів і фонові завдання перевіряють збережений контекст. Наявний `ModelExecutionBinding` зберігається.
+- Проєкт створюється з папки або без папки. Спільний корінь використовує один внутрішній запис і власні межі доступу для кожного проєкту. Від’єднання чи видалення обробляє залежні чати, плани, завдання, редакторські дозволи й термінали. Історичні записи із залежностями лишаються у сховищі. Файли, папки й Git-репозиторії користувача зберігаються.
+- Застарілі записи підтверджених вкладень очищаються після міграції посилань на Vision. Неоднозначні записи ізольовані. Історичні папки з непідтвердженим походженням можна перевіряти у розширених налаштуваннях. Наявна гілка Hybrid UI та попередні виправлення лишилися основою цієї роботи.
+- Права область гібридного інтерфейсу містить файлове дерево, Monaco, перегляд ревізій, активність, ресурси й браузер. Відкриті вкладки, позиції курсора, режими й ширина панелі відновлюються за профілем і чатом. Активність використовує наявний журнал агентних операцій. Для ревізій файлів доступні хеші до і після зміни, якщо джерело збережене.
+- `ManualTerminalService` додає сесії PowerShell на ConPTY і xterm.js через обмежений Electron IPC. Web API не публікує цей канал. Файлові `chat-*` контракти спільні для Electron і Web. `save-chat-file` звіряє SHA-256 і підтримує ручний дозвіл редактора, незалежний від прав агента. Git переглядає текстові зміни у корені звичайного репозиторію.
+
+### Test Center і приймання
+
+| Набір | Сценарії | Перевірити |
+|---|---:|---|
+| Workspace Architecture — Deterministic | 48 | Контекст чату, спільні папки й дозволи, видалення проєкту, SQLite-міграція, вкладення та регресії проєктів, безпеки, пам’яті й фонової ізоляції |
+| Integrated Development Environment — Deterministic | 10 | Ревізії й автозбереження, конфлікти, контрольований PTY, застаріле дерево, Git, доступність і компактні розміри |
+| Integrated Terminal — Windows Live | 3 | Реальні PowerShell і ConPTY, Unicode, Ctrl+C, ізоляція сесій і запуск з виробничого ZIP |
+| Workspace IDE — Visual Acceptance | 3 | Наскрізне перемикання між проєктами, вигляд редактора, конфлікту, diff, терміналів, файлової активності, діалогу, світлої й темної теми та компактного вікна |
+
+Створено `tests/unit/workspace-architecture.test.ts` (проєкти, файли, дозволи), `tests/unit/manual-terminal.test.ts` (PTY та межі IPC) і `tests/e2e/workspace-ide.spec.ts` (Chromium, Windows Electron, пакування та візуальне приймання). Оновлено `project-management.test.ts`, `project-creation-migration.test.ts`, `project-ux-overlay.spec.ts`, `adaptive.spec.ts`, `desktop.spec.ts` і `agent-ux.spec.ts`. Для повторної перевірки доступні наявні сценарії Hybrid UI/UX, фонового виконання, життєвого циклу чатів, пам’яті й сховища.
+
+Для приймання потрібні статус `passed` для обов’язкових сценаріїв, скриншоти та ручний перегляд у Windows. На актуальному коді звірити Run ID, Git HEAD і відбитки до та після прогонів у `TEST_REPORT.md` і `TEST_REPORT.json`. Лише після приймання зробити локальний коміт із назвою `feat: simplify workspace architecture and add integrated terminal editor and live change review`.
+
+### Фактичні статичні перевірки
+
+- TypeScript strict для застосунку, тестів і Test Center, синтаксис SCSS, `scripts/bundle.mjs`, `scripts/package.ps1` і `git diff --check` пройшли.
+- Test Center зібрано для перевірки реєстру. Реєстр містить 200 сценаріїв у 50 файлах, 0 помилок і 0 некатегоризованих сценаріїв. Чотири профілі доступні й не вимагають Ollama.
+- У встановленому `node-pty@1.1.0` файл `conpty.node` має PE-машину Windows x64 `0x8664` і символ `napi_register_module_v1`. Фактичне завантаження з Electron перевіряє профіль Windows Live.
+- Git HEAD `20c7d417869d1c9d19c40da63832229af412e146`, індекс порожній, сторонній файл `-` залишено. Відбиток джерел `sha256:1c30d94f03d5f10b48207fd3dcd9b0ebef7729b87785b9dccecf8f2eecfdb037`.
+- Автоматизовані тести, інтерактивні прогони, Ollama й ручне візуальне приймання в цьому сеансі не виконувались. Коміт не створено.
+
+### Межі поточної реалізації
+
+Після перезапуску доступні метадані редактора й завершених термінальних вкладок. Термінальний вивід і незбережений текст живуть у пам’яті застосунку. Порівняння Git підтримує корені зі звичайним каталогом `.git`. Зміни без підтвердженого текстового знімка, наприклад операції над бінарними файлами або папками, відображаються через журнал. Перевірки SHA-256 зменшують ризик втрати змін зовнішніми програмами. На незалежні процеси Windows файлові блокування Continuum не поширюються.
+
+## 7 грудня 2026 — Hybrid UI/UX Consolidation & Visual Refinement (`Implementation completed — awaiting deterministic validation and manual visual acceptance.`)
+
+### Резюме архітектури та змін інтерфейсу
+
+- **Chat Layout і Chat Header ([App.tsx](src/ui/App.tsx), [style.scss](src/ui/style.scss)):** збережено три області (`sidebar`, `main`, `inspector`). Верхня панель стиснута до `50px`: зліва breadcrumbs (`Continuum / Назва чату` або `Continuum / Назва проєкту / Назва чату`) з `text-overflow: ellipsis` та tooltip; справа компактні кнопки («Налаштування чату», згортання лівої й правої панелей з активним станом, інтегрований браузер, аварійна зупинка). Постійні технічні рядки між заголовком та історією прибрано.
+- **Chat Settings ([ChatSettingsPopover.tsx](src/ui/ChatSettingsPopover.tsx), [OverlayMenu.tsx](src/ui/OverlayMenu.tsx), [core.ts](src/main/core.ts)):** відкривається через `OverlayMenu` поверх інтерфейсу без зсуву історії; керує робочою папкою (строго `directory === 1`, заборона зміни при активному або призупиненому `ExecutionPlan` на backend і в UI), довгостроковою пам’яттю (`normal` / `read-only` / `write-only` / `isolated`, `retention` для тимчасових чатів і пояснення `MemoryScope` проєкту), закріпленими Skills із вставкою `$slug` та показом глобального режиму продуктивності і стану калібрування.
+- **Message Composer і Empty State ([Conversation.tsx](src/ui/Conversation.tsx)):** єдина нижня панель `[Вкладення] [Модель ▾] [Дозволи ▾] [Spacer] [Надіслати/Стоп]` без дублюючих бейджів сумісності/калібрування/режиму; авторозширення поля введення до `180px` із внутрішнім скролом; прев’ю зображень та чіпи вкладень над полем введення без створення `Workspace` чи `Project`. У Empty State показується компактний контекст активної папки без повторного великого селектора та зайвого «Додати файл».
+- **Model Selector ([ModelSelector.tsx](src/ui/ModelSelector.tsx), [model-presentation.ts](src/ui/model-presentation.ts)):** короткі читабельні назви (напр., `Qwen 3.5 · 9B`), усунення колізій через квантизацію або тег, пошуковий listbox у `OverlayMenu`, повний тег, параметри, фактичні можливості (`Tools`, `Vision`, `Thinking`), єдиний зведений статус сумісності (8 станів), приховування embedding-only моделей, збереження недоступної моделі без мовчазної заміни та повне блокування під час генерації/плану (`ModelExecutionBinding`).
+- **Permission Selector ([Conversation.tsx](src/ui/Conversation.tsx), [controls.tsx](src/ui/controls.tsx)):** єдиний основний перемикач у Composer зі скороченими підписами (`Без доступу`, `Тільки читання`, `За дозволом`, `Повний доступ`, `Власні дозволи`), описами пресетів, гранулярними правами, підтвердженням розширення прав і переходом до детальних прав `WorkspaceView`.
+- **Workspace Inspector ([WorkspaceInspector.tsx](src/ui/WorkspaceInspector.tsx), [contracts.ts](src/contracts.ts), [App.tsx](src/ui/App.tsx)):** 3 вкладки (`Файли`, `Активність`, `Ресурси`), розділення Dedicated VRAM і Shared GPU пам’яті, явні «Недоступно»/«Немає даних» без вигаданих нулів. Початково права панель згорнута (`right: 0`) для нових профілів без перезапису наявних переваг, зберігає `rightPreferredWidth` (`240–480px`) та `inspectorTab`, підтримує pointer і клавіатурний resize (`ArrowLeft`/`ArrowRight`) та спільне перемикання з `BrowserView` без втрати браузерних вкладок.
+- **Responsive та Accessibility:** при ширині `< 1100px` права панель тимчасово авто-згортається без зміни збереженого `settings.right`; на ширинах `2560×1440`..`900×700` відсутній горизонтальний скрол документа; реалізовано `tablist/tab/tabpanel`, `listbox/option`, `dialog`, `separator`, `aria-expanded`, `aria-controls`, клавіатурну навігацію і повернення фокуса.
+
+### Таблиця відповідності старих і нових елементів інтерфейсу
+
+| Функція | Попереднє розташування | Нове розташування | Перевикористаний компонент / сервіс | Спосіб доступу користувача |
+|---|---|---|---|---|
+| Вибір і зміна робочої папки чату | Постійна верхня панель `.conversation__workspace` | `ChatSettingsPopover` + `WorkspaceInspector` («Файли») + Empty State (якщо папка не вибрана) | `api.chatWorkspace`, `api.pick('folder')`, `OverlayMenu` | Іконка налаштувань (`SlidersHorizontal`) у Chat Header |
+| Кнопка «Дозволи» біля вибору простору | `.workspace-badge__btn` у верхній панелі чату | `ChatPermissionPicker` у Composer («Детальні права») та `ChatSettingsPopover` («Відкрити простір») | `WorkspaceView`, `api.chatPermissions` | Кнопка дозволів (`Shield`) у Composer або Налаштування чату |
+| Панель довгострокової пам’яті та терміну зберігання | Постійна верхня смуга `<ChatPrivacy>` над чатом | Секція «Довгострокова пам’ять» у `ChatSettingsPopover` | `api.updateChat`, `ProjectMemoryScope` | Іконка налаштувань (`SlidersHorizontal`) у Chat Header |
+| Панель закріплення і вставки Skills | Окремий рядок `.conversation__skills-bar` і розсувний `.skills__picker` | Секція «Навички (Skills)» у `ChatSettingsPopover` | `api.chatSkills`, список `availableSkills` | Іконка налаштувань (`SlidersHorizontal`) у Chat Header |
+| Технічний select моделі, бейдж сумісності, калібрування і режим продуктивності | Нативний `<select>` + окремі спани `.model-picker__badge`, `.model-picker__state`, `.model-picker__mode` у Composer | Компактний `ModelSelector` (коротка назва + деталі всередині меню) + секція «Продуктивність» у `ChatSettingsPopover` + вкладка «Ресурси» | `model-presentation.ts`, `OverlayMenu`, `ModelInventoryItem`, `ModelCompatibility`, `api.chatModel` | Кнопка моделі у нижній панелі Composer / Налаштування чату / Інспектор |
+| Постійне дублювання прав і телеметрії у правій панелі | Єдина вертикальна колонка всіх секцій у `.inspector` | Вкладки «Файли», «Активність» (стислий read-only стан), «Ресурси» | `WorkspaceInspector`, `Tree`, `HardwareService` (`Metrics`) | Кнопка правої панелі (`PanelRight`) у Chat Header |
+| Прикріплення файлів | `pickAttachments` / drag-drop / paste + зайва кнопка в Empty State | Кнопка скріпки (`Paperclip`) у Composer, drag-drop, paste та прев’ю/чіпи над полем введення | `api.pickAttachments`, `pastedImages` | Іконка скріпки в Composer, перетягування або `Ctrl+V` |
+
+### Відомі обмеження
+
+- Реальна локальна інференція Ollama (live-сценарії Git A, Long-Horizon, Browser actions, Browser CSS) не виконувалася і не змінювалася.
+- Деякі параметри GPU/CPU (`cpuLoadPercent`, `totalDedicatedVramBytes`, `cpuOffloadBytes`) залежать від драйверів і телеметрії Windows/`ollama_ps`; за їх відсутності інтерфейс явно показує «Недоступно» або «Немає даних».
+
+### Нові тести та набори Test Center
+
+- [hybrid-ui-presentation.test.ts](tests/unit/hybrid-ui-presentation.test.ts): модульні перевірки коротких назв, розрізнення дублікатів, 8 станів сумісності, UI preferences (`right: 0`, `rightPreferredWidth`, `inspectorTab`) і backend-блокування `chat-workspace` за активного плану чи непапок.
+- [hybrid-ui-ux.spec.ts](tests/e2e/hybrid-ui-ux.spec.ts): детермінований E2E (Chat Header, Composer, ModelSelector, PermissionSelector, ChatSettingsPopover, WorkspaceInspector із клавіатурним resize і перезапуском, Overlay геометрія та параметризований Responsive `2560×1440`..`900×700`).
+- [hybrid-ui-visual.spec.ts](tests/e2e/hybrid-ui-visual.spec.ts): детермінований Visual Acceptance сценарій із формуванням 13 скриншотів у тестових артефактах `testInfo.attach(...)`.
+- Оновлено селектори без послаблення assertions у [project-ux-overlay.spec.ts](tests/e2e/project-ux-overlay.spec.ts), [resource-management.spec.ts](tests/e2e/resource-management.spec.ts), [agent-ux.spec.ts](tests/e2e/agent-ux.spec.ts), [chat-lifecycle.spec.ts](tests/e2e/chat-lifecycle.spec.ts) і [skills.spec.ts](tests/e2e/skills.spec.ts).
+- Зареєстровано нові категорії й тести в [test-metadata.json](tools/test-center/test-metadata.json) та два рекомендовані набори без Ollama: **`Hybrid UI/UX — Deterministic`** ([recommended-tests.json](tools/test-center/recommended-tests.json)) і **`Hybrid UI/UX — Visual Acceptance`** ([hybrid-visual-tests.json](tools/test-center/hybrid-visual-tests.json)).
+
+### Статичні перевірки
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- `npm.cmd run build` — **exit 0**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 47`, `totalTests: 192`, `issues: []`, `uncategorized: 0`, `recommended: 88`, `hybrid-visual: 3`).
+- `git diff --check` — **exit 0** (сторонній файл `-` збережено, локальний коміт не створювався).
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:6a166d8e380b99d20dc57936c6a67213597123b72863ad0845f575949ab3de1d`.
+- **Поточний статус:** `Implementation completed — awaiting deterministic validation and manual visual acceptance.`
+
+## 7 грудня 2026 — Виправлення локатора кнопки в E2E після прогону `run-2026-12-07T15-05-21-858Z-9e8a04`
+
+Проаналізовано звіт [TEST_REPORT.md](D:/Hobby/Continuum/.cache/test-center/ports/32153/runs/run-2026-12-07T15-05-21-858Z-9e8a04/reports/TEST_REPORT.md) (`Project Creation & Attachment Migration Regression`, **`48/49 passed`**, `1 failed`, відбиток `sha256:7c179b4f4d15fc3291f4142c4dd73ede9d0c47653d9ecb70d0bef8a6668b21e4`):
+
+- Усі юніт- та інтеграційні тести (зокрема всі 20 перевірок [project-creation-migration.test.ts](tests/unit/project-creation-migration.test.ts) і [project-management.test.ts](tests/unit/project-management.test.ts)) **пройшли успішно**.
+- Єдиний збій у [project-ux-overlay.spec.ts](tests/e2e/project-ux-overlay.spec.ts#L330): Playwright strict mode violation на `getByRole('button', { name: 'Новий чат у проєкті' })` (збігався з іконкою у бічній панелі `'Новий чат у проєкті Проєкт Бета'` та кнопкою в `ProjectView`).
+- Замінено виклик на `page.getByRole('button', { name: 'Новий чат у проєкті', exact: true }).click()`.
+
+### Статичні перевірки після виправлення
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `git diff --check` — **exit 0**.
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:2208dbc257638ef44a053acd4736b8e2517dd7d31bc9609f8625e9e13c5257c9`.
+- **Статус:** готова до повторного локального тестування **Project Creation & Attachment Migration Regression** у Test Center.
+
+## 7 грудня 2026 — Виправлення 6 невдалих перевірок прогону `run-2026-12-07T14-59-33-478Z-504206`
+
+Проаналізовано звіт [TEST_REPORT.md](D:/Hobby/Continuum/.cache/test-center/ports/32152/runs/run-2026-12-07T14-59-33-478Z-504206/reports/TEST_REPORT.md) (`Project Creation & Attachment Migration Regression`, `43/49 passed`, `6 failed`, відбиток `sha256:0cce693aa1ef6402f6e8924ad63a611e79a30ae8a9da7ac0b5b07aeb7db44081`):
+
+1. **Автоматична міграція старих вкладень ([database.ts](src/main/database.ts#L138-L150)):**
+   - У `Store.inspectWorkspaceRecord()` текстова звірка вкладень тепер перевіряє як `'Вкладення ' + ws.name + '\n'`, так і `'Вкладення ' + ws.root + '\n'`, а при наявності підтверджених доказів вкладення (`image_artifacts`, `messages.images`, `'Вкладення …'`) старий запис без активних планів/дозволів безпечно мігрується навіть тоді, коли старий чат зберігав `chat.workspace = ws.id`.
+2. **Контракт `create-project` та UUID-валідація в тестах ([project-management.test.ts](tests/unit/project-management.test.ts), [project-creation-migration.test.ts](tests/unit/project-creation-migration.test.ts)):**
+   - У тестах типізовано повернення `core.invoke('create-project', ...)` як `Project` (а не `State`), із окремим читанням `core.invoke('state', undefined)`, та замінено текстові тестові ID просторів на валідні UUID v4.
+3. **E2E-сценарій створення проєкту ([project-ux-overlay.spec.ts](tests/e2e/project-ux-overlay.spec.ts#L326-L331)):**
+   - Після сабміту `CreateProjectDialog` інтерфейс відкриває `ProjectView`: спочатку перевіряється наявність прив’язаної папки `'fresh-project-dir'` і режиму `'Лише читання'`, після чого натискається `'Новий чат у проєкті'` і перевіряється `.topbar__crumb` (`'Проєкт Бета'`).
+
+### Статичні перевірки після виправлення
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- `npm.cmd run build` — **exit 0**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 44`, `totalTests: 185`, `issues: []`, `uncategorized: 0`).
+- `git diff --check` — **exit 0**.
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:7c179b4f4d15fc3291f4142c4dd73ede9d0c47653d9ecb70d0bef8a6668b21e4`.
+- **Статус:** готова до повторного локального тестування **Project Creation & Attachment Migration Regression** у Test Center.
+
+## 7 грудня 2026 — Project Creation UX & Legacy Attachment Workspace Fix (готова до локального тестування)
+
+### Підтверджені дефекти та їхні першопричини
+
+1. **Старі зображення та вкладення (`cf4f0dc…600.webp`, `Портрет упевненої моделі в чорному бікіні.png`, `chrome_game`, `Упевнена поза в студії.png`) у селекторі робочих просторів нового проєкту:**
+   - Попередня міграція `Store.migrateWorkspaces()` помилково позначала старі файлові записи з `mode !== 'chat'` як `origin: 'explicit_file'`, ігноруючи реальні докази походження з вкладень чату (`image_artifacts`, inline `messages.images`, текстові посилання `'Вкладення …'`).
+   - UI-селектори (`CreateProjectDialog`, `ProjectView.tsx`) та сервісні перевірки (`ProjectService.attachWorkspace()`) не фільтрували жорстко за `directory === 1 && origin !== 'attachment_legacy'`.
+2. **Відсутність очевидного прямого вибору локальної папки у діалозі створення проєкту:**
+   - `CreateProjectDialog` пропонував лише `<select>` уже створених робочих просторів без вибору нової папки з комп’ютера та без налаштування початкового доступу (`read_only` за замовчуванням).
+
+### Чому попередні 73 детерміновані перевірки пропустили ці дефекти
+
+- У `tests/unit/project-management.test.ts` файловий запис створювався вже після ініціалізації `Store`, тому автоматична стартова міграція `Store.migrateWorkspaces()` на ньому не перевірялася, а також використовувався `pick-path('files')` замість реальної міграції існуючих вкладень зображень.
+- У `tests/e2e/project-ux-overlay.spec.ts` проєкт створювався лише без папки і без попередньо засіяних застарілих вкладень зображень чи явних файлів у SQLite, тож фільтрація селектора й вибір нової папки напряму в UI не перевірялися.
+
+### Що реалізовано та оновлено
+
+- [src/contracts.ts](src/contracts.ts): додано `PickedFolderPreview`, `LegacyWorkspaceClassification.reason`, IPC-контракти `pickProjectFolder`, `inspectProjectFolder`, підтримку `folderPath` / `confirmFullAccess` у `createProject`, дію `'attach-folder'` у `projectWorkspace` і `confirmExplicitFileIds` у `migrateLegacyWorkspaces`.
+- [src/main/database.ts](src/main/database.ts): переписано доказову ідемпотентну міграцію `Store.migrateWorkspaces()`, `inspectWorkspaceRecord()`, `auditLegacyWorkspaces()`, `hideLegacyAttachmentWorkspaces()` та `confirmExplicitFileWorkspaces()` (SHA-256 звірка проти `image_artifacts` і inline `messages.images`, текстова звірка `'Вкладення …'`, нормалізація inline base64 зображень у `image_artifacts`/`image_attachments`, збереження файлів на диску, Vision і залежностей активних планів, ручне вирішення лише для `ambiguous`).
+- [src/main/projects.ts](src/main/projects.ts): додано `inspectFolder()`, транзакційне `create()` із прив’язкою наявної або нової папки (`directory === 1`), повторним використанням уже відомого простору без дублювання та без ескалації прав, `attachFolder()`, жорстку заборону прив’язки файлів у `attachWorkspace()` та блокування відв’язки за активного `ExecutionPlan`.
+- [src/main/core.ts](src/main/core.ts), [src/preload.ts](src/preload.ts), [src/ui/web-api.ts](src/ui/web-api.ts): зареєстровано й експоновано `pick-project-folder`, `inspect-project-folder` та оновлені параметри створення й прив’язки папок; `addWorkspace(files, kind)` явно фіксує `origin` (`'folder'` або `'explicit_file'`).
+- [src/ui/ChatLifecycle.tsx](src/ui/ChatLifecycle.tsx), [src/ui/ProjectView.tsx](src/ui/ProjectView.tsx), [src/ui/App.tsx](src/ui/App.tsx), [src/ui/WorkspaceView.tsx](src/ui/WorkspaceView.tsx), [src/ui/style.scss](src/ui/style.scss): додано 3 зрозумілі режими вибору папки у `CreateProjectDialog` (за замовчуванням «Без папки», вибір папки на комп’ютері через Electron/Web прев’ю з вибором початкового доступу та явним підтвердженням `full`, і список наявних папок), пряму прив’язку папки в `ProjectView`, ручне підтвердження/приховування `ambiguous` записів у `WorkspaceView` та плоскі BEM-стилі без горизонтального скролу.
+- [tests/unit/project-creation-migration.test.ts](tests/unit/project-creation-migration.test.ts): створено набір із 20 детермінованих перевірок (без Ollama).
+- [tests/unit/project-management.test.ts](tests/unit/project-management.test.ts) та [tests/e2e/project-ux-overlay.spec.ts](tests/e2e/project-ux-overlay.spec.ts): оновлено перевірку `explicit_file` і додано E2E-сценарій вибору нової папки та фільтрації застарілих зображень.
+- [tools/test-center/test-metadata.json](tools/test-center/test-metadata.json) та [tools/test-center/recommended-tests.json](tools/test-center/recommended-tests.json): зареєстровано нові тести та оновлено рекомендований профіль **Project Creation & Attachment Migration Regression** (49 пунктів, 0 залежностей від Ollama).
+
+### Фактичні результати статичних перевірок
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- `npm.cmd run build` — **exit 0**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 44`, `totalTests: 185`, `issues: []`, `uncategorized: 0`, профіль `recommended`: `49`).
+- `git diff --check` — **exit 0** (без конфліктів, сторонній файл `-` не змінено).
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:0cce693aa1ef6402f6e8924ad63a611e79a30ae8a9da7ac0b5b07aeb7db44081`.
+- **Статус:** готова до локального тестування користувачем через Continuum Test Center.
+
+## 7 грудня 2026 — Виправлення верстки та горизонтального скролу діалогу створення проєкту
+
+- У [src/ui/style.scss](src/ui/style.scss#L1318-L1329) скинуто каскадне наслідування `.sidebar__history h2` у `.chat-dialog__form h2`, додано `grid-template-columns: minmax(0, 1fr)` і `.chat-dialog__field` / `.chat-dialog__check`, а також обмеження `width: 100%; max-width: 100%; min-width: 0;` для `input`, `textarea` і `select` із `overflow-x: hidden` на `.chat-dialog`.
+- У [src/ui/ChatLifecycle.tsx](src/ui/ChatLifecycle.tsx) додано класи `chat-dialog__field` і `chat-dialog__check` для коректного вертикального розташування підписів і полів.
+- У [tests/e2e/project-ux-overlay.spec.ts](tests/e2e/project-ux-overlay.spec.ts#L105-L115) додано перевірку відсутності горизонтального скролу (`scrollWidth <= clientWidth`) та повної ширини `textarea` у діалозі створення проєкту.
+- Очікується повторне підтвердження UI та прогін **Project-Centric UX — Deterministic** у Test Center.
+
 ## 7 грудня 2026 — Підтверджено детерміноване приймання Project-Centric UX, Chat Permission Management & Background Isolation
 
 Звірено фінальні звіти Test Center із актуальним кодом (`main` @ `016d14b`, початковий, кінцевий і поточний відбиток `npm run test-center:fingerprint` — `sha256:d91319104a64d2fd4d09798d9fee5d203a56ea46c48225d16de41e928f28634f`):

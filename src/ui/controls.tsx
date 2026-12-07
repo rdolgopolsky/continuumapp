@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { permissionsForMode } from '../contracts';
 import type {
   Chat,
@@ -35,6 +35,22 @@ export const chatPresetLabels: Record<ChatPermissionPreset, string> = {
   ask: 'З запитом підтвердження',
   full: 'Повний доступ простору',
   custom: 'Користувацькі',
+};
+
+export const chatPresetShortLabels: Record<ChatPermissionPreset, string> = {
+  none: 'Без доступу',
+  read_only: 'Тільки читання',
+  ask: 'За дозволом',
+  full: 'Повний доступ',
+  custom: 'Власні дозволи',
+};
+
+export const chatPresetDescriptions: Record<ChatPermissionPreset, string> = {
+  none: 'Агент не має файлових або термінальних прав.',
+  read_only: 'Читання дозволених файлів без внесення змін.',
+  ask: 'Додаткові операції після підтвердження користувачем.',
+  full: 'Чинні дозволені операції в межах робочої папки.',
+  custom: 'Гранулярний контроль окремих категорій прав.',
 };
 
 export const projectMemoryScopeLabels: Record<ProjectMemoryScope, string> = {
@@ -116,8 +132,42 @@ export function imageSource(base64:string) {
   return 'data:image/' + type + ';base64,' + base64;
 }
 
-export function IconButton({label,children,onClick}:{label:string;children:ReactNode;onClick:()=>void}) {
-  return <button type="button" className="icon-button" aria-label={label} title={label} onClick={onClick}>{children}</button>;
+export function IconButton({
+  label,
+  children,
+  onClick,
+  active = false,
+  disabled = false,
+  dataAttr,
+  buttonRef,
+  ariaExpanded,
+}: {
+  label: string;
+  children: ReactNode;
+  onClick: () => void;
+  active?: boolean;
+  disabled?: boolean;
+  dataAttr?: string;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
+  ariaExpanded?: boolean;
+}) {
+  const attrs = dataAttr ? { [`data-${dataAttr}`]: '' } : {};
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      className={'icon-button' + (active ? ' icon-button--active' : '')}
+      aria-label={label}
+      title={label}
+      aria-pressed={active ? true : undefined}
+      aria-expanded={ariaExpanded}
+      disabled={disabled}
+      onClick={onClick}
+      {...attrs}
+    >
+      {children}
+    </button>
+  );
 }
 
 export function NumberField({title,value,min,max,decimal=false,commit}:{title:string;value:number;min:number;max:number;decimal?:boolean;commit:(value:number)=>void}) {

@@ -10,19 +10,21 @@ import { browserState } from './browser-state';
 import { ChatLifecycle } from './chat-lifecycle';
 import { usableMemory, writesMemory } from './chat-privacy';
 import { Store } from './database';
+import { gitChanges, gitFileReview, reviewSnapshots } from './file-review';
 import { HardwareService } from './hardware';
 import { addMemory, retrieve } from './memory';
 import { estimateInitialProfile, isProfileStale, ModelCalibrationService } from './model-calibration';
 import { assessModelCompatibility } from './model-compatibility';
 import { ModelInventoryService } from './model-inventory';
-import { ProjectService, resolveEffectiveChatPermissions } from './projects';
+import { ProjectService, resolveWorkingContext } from './projects';
 import { IntelligentResourceController } from './resource-controller';
 import { ResourceScheduler } from './resource-scheduler';
 import { HardwareTelemetryService, metrics } from './resources';
 import { Runtime } from './runtime';
 import { SkillEngine } from './skills/skill-engine';
 import { command, execute, ProcessManager } from './terminal';
-import { deletedRevisions, hasPermission, makeDirectory, pickWorkspace, projectPath, readText, restore, save, search, tree } from './workspaces';
+import { createFile, deletedRevisions, hasPermission, makeDirectory, move, openEditorFile, pickWorkspace, projectPath, readText, remove, restore, save, saveEditorFile, search, tree, workspaceRelativePath } from './workspaces';
+import { WorkspaceWatch } from './workspace-watch';
 
 const id = z.string().uuid();
 const path = z.string().max(1000);
@@ -42,6 +44,9 @@ export interface Host {
   directPaths?:boolean;
   exportFile(filename:string,content:string):Promise<boolean|{filename:string;content:string}>;
   exportBinaryFile?(filename:string,base64:string):Promise<boolean|{filename:string;base64:string}>;
+  releaseTerminals?(profile: string, chats?: string[]): void;
+  hasLiveTerminal?(profile: string, chats: string[]): boolean;
+  revealFile?(path: string): void;
 }
 
 function decodePastedImage(raw: string): string {
@@ -88,14 +93,21 @@ export function createCore(host:Host) {
     throw error;
   }
   const resourceScheduler = new ResourceScheduler();
+  const workspaceWatch = new WorkspaceWatch();
+  const editGrants = new Map<string, {profile:string; chat:string; id:string}>();
   const browser = new BrowserSessionManager(undefined,browserState(store));
   const lifecycle = new ChatLifecycle(store, resourceScheduler);
   const maintenance = new Map<string, Promise<void>>();
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let switchingProfile = false;
+  let stateVersion = 0;
   function operationalChat(chat: string) {
-    if (maintenance.has(chat)) throw new Error('Триває операція з чатом.');
-    return store.assertChatOpen(chat);
+    const record = store.assertChatOpen(chat);
+    if (maintenance.has(chat) || (record.projectId && maintenance.has(record.projectId))) throw new Error('Триває операція з чатом або проєктом.');
+    return record;
+  }
+  function releaseFileGrants(chats?: string[]) {
+    for (const [key, grant] of editGrants) if (grant.profile === store.profile && (!chats || chats.includes(grant.chat))) editGrants.delete(key);
   }
   function manualBrowserScope(chat:string) {
     const profile = store.profile;
@@ -159,6 +171,10 @@ export function createCore(host:Host) {
     clean,
   );
 
+  function assertProjectAvailable(projectId: string) {
+    if (maintenance.has(projectId) || switchingProfile) throw new Error('Триває операція з проєктом.');
+  }
+
   function state(): State {
     const log = store.journal();
     const byKind = (kind:string) => log.filter(item => item.kind === kind);
@@ -172,6 +188,7 @@ export function createCore(host:Host) {
       ...(JSON.parse(item.body) as Omit<CycleReport,'id'|'created'>),
     }));
     return {
+      version:++stateVersion,
       settings:{...settings,autoStart:host.getAutoStart?.() ?? settings.autoStart},
       chats:store.list('chats'),
       projects:projectService.list(true),
@@ -231,6 +248,9 @@ export function createCore(host:Host) {
     const key = store.profile + ':' + input.chat;
     await runtime.cleanChat(input.chat, async () => {
       await processManager.releaseChat(key);
+      releaseFileGrants([input.chat]);
+      store.releaseEditorDrafts([input.chat]);
+      host.releaseTerminals?.(store.profile, [input.chat]);
       await browser.closeChat(key);
       lifecycle.finish(input);
       changed();
@@ -418,9 +438,15 @@ export function createCore(host:Host) {
     if (!raw || typeof raw === 'string') return { workspace: raw ?? '', projectId: null as string | null };
     return { workspace: raw.workspace ?? '', projectId: raw.projectId ?? null };
   }
+  function checkExplicitWorkspace(workspace: string) {
+    if (!workspace) return;
+    const record = store.item('workspaces', workspace);
+    if (record.origin === 'attachment_legacy' || record.origin === 'quarantine') throw new Error('Робочий ресурс недоступний.');
+  }
   bind('new-chat',newChatArg,raw => {
     const parsed = parseNewChatArg(raw);
     if (parsed.projectId) {
+      assertProjectAvailable(parsed.projectId);
       const chat = projectService.createChatInProject(parsed.projectId, {
         workspace: parsed.workspace,
         fallbackModel: store.settings().model,
@@ -428,7 +454,7 @@ export function createCore(host:Host) {
       changed();
       return chat;
     }
-    if (parsed.workspace) store.item('workspaces',parsed.workspace);
+    checkExplicitWorkspace(parsed.workspace);
     const chat = runtime.chat(parsed.workspace, 'Новий чат', false, false, store.settings().model);
     changed();
     return chat;
@@ -436,6 +462,7 @@ export function createCore(host:Host) {
   bind('new-temporary-chat',newChatArg,raw => {
     const parsed = parseNewChatArg(raw);
     if (parsed.projectId) {
+      assertProjectAvailable(parsed.projectId);
       const chat = projectService.createChatInProject(parsed.projectId, {
         workspace: parsed.workspace,
         temporary: true,
@@ -444,17 +471,30 @@ export function createCore(host:Host) {
       changed();
       return chat;
     }
-    if (parsed.workspace) store.item('workspaces', parsed.workspace);
+    checkExplicitWorkspace(parsed.workspace);
     const chat = runtime.chat(parsed.workspace, 'Новий чат', false, true, store.settings().model);
     changed();
     return chat;
   });
   bind('projects',noArg,() => projectService.list(true));
+  bind('pick-project-folder',noArg,async () => {
+    const profile = store.profile;
+    const picked = await host.pick('folder');
+    if (profile !== store.profile || switchingProfile) throw new Error('Активний профіль змінився.');
+    if (!picked.length) return null;
+    return projectService.inspectFolder(picked[0]);
+  });
+  bind('inspect-project-folder',path,folderPath => {
+    if (!host.directPaths) throw new Error('У десктопному режимі використовуйте системний вибір папки.');
+    return projectService.inspectFolder(folderPath);
+  });
   bind('create-project',z.strictObject({
     name: z.string().trim().min(1).max(120),
     description: z.string().max(1000).optional(),
     instructions: z.string().max(12000).optional(),
     workspaceId: id.optional(),
+    folderPath: path.optional(),
+    confirmFullAccess: z.boolean().optional(),
     defaultModel: modelName.nullable().optional(),
     memoryScope: z.enum(projectMemoryScopes).optional(),
     defaultMemoryPolicy: z.enum(chatMemoryPolicies).optional(),
@@ -479,7 +519,9 @@ export function createCore(host:Host) {
     defaultPermissionPreset: z.enum(chatPermissionPresets).optional(),
     defaultPermissions: workspacePermissionsSchema.optional(),
     skillIds: z.array(id).max(30).optional(),
+    primaryWorkspaceId: id.nullable().optional(),
   }),input => {
+    assertProjectAvailable(input.id);
     projectService.update(input);
     if (input.archived !== undefined) runtime.cancelBackground();
     changed();
@@ -491,15 +533,72 @@ export function createCore(host:Host) {
     memoryMode: z.enum(['keep', 'forget', 'select']).optional(),
     keepIds: z.array(id).max(10000).optional(),
     cancelActive: z.boolean().optional(),
+    keepFolderBindings: z.boolean().optional(),
   }),async input => {
-    await projectService.deleteProject(input);
+    await maintain(input.id, async () => {
+      projectService.get(input.id);
+      const projectChats = store.list('chats').filter(chat => chat.projectId === input.id);
+      const chatIds = new Set(projectChats.map(chat => chat.id));
+      if (!input.cancelActive && host.hasLiveTerminal?.(store.profile, [...chatIds])) throw new Error('Підтвердьте завершення активних терміналів проєкту.');
+      if (input.mode === 'keep_chats' && input.cancelActive) {
+        for (const chat of projectChats) await runtime.cleanChat(chat.id, async () => {
+          await processManager.releaseChat(store.profile + ':' + chat.id);
+        });
+        for (const plan of store.list('plans')) {
+          if ((plan.projectId === input.id || chatIds.has(plan.chatId)) && ['planning', 'running', 'paused', 'verifying'].includes(plan.status)) runtime.cancelPlan(plan.id);
+        }
+      }
+      await projectService.deleteProject(input);
+      releaseFileGrants([...chatIds]);
+      if (!input.keepFolderBindings) store.releaseEditorDrafts([...chatIds]);
+      host.releaseTerminals?.(store.profile, [...chatIds]);
+    });
     runtime.cancelBackground();
     changed();
     return state();
   });
-  bind('project-workspace',z.strictObject({ projectId: id, workspaceId: id, action: z.enum(['attach', 'detach']) }),input => {
-    if (input.action === 'attach') projectService.attachWorkspace(input.projectId, input.workspaceId);
-    else projectService.detachWorkspace(input.projectId, input.workspaceId);
+  bind('project-workspace',z.strictObject({
+    projectId: id,
+    workspaceId: id.optional(),
+    folderPath: path.optional(),
+    action: z.enum(['attach', 'detach', 'attach-folder']),
+    permissionPreset: z.enum(chatPermissionPresets).optional(),
+    permissions: workspacePermissionsSchema.optional(),
+    confirmFullAccess: z.boolean().optional(),
+    replacePrimary: z.boolean().optional(),
+  }),input => {
+    assertProjectAvailable(input.projectId);
+    if (input.action === 'attach') {
+      if (!input.workspaceId) throw new Error('Оберіть робочий простір.');
+      projectService.attachWorkspace(input.projectId, input.workspaceId);
+    } else if (input.action === 'detach') {
+      if (!input.workspaceId) throw new Error('Оберіть робочий простір.');
+      const chats = store.list('chats').filter(chat => chat.projectId === input.projectId && chat.workspace === input.workspaceId);
+      if (host.hasLiveTerminal?.(store.profile, chats.map(chat => chat.id))) throw new Error('Закрийте активні термінали цих чатів перед від’єднанням папки.');
+      projectService.detachWorkspace(input.projectId, input.workspaceId);
+      releaseFileGrants(chats.map(chat => chat.id));
+      store.releaseEditorDrafts(chats.map(chat => chat.id));
+      host.releaseTerminals?.(store.profile, chats.map(chat => chat.id));
+    } else {
+      if (!input.folderPath) throw new Error('Оберіть папку для прив’язки.');
+      const project = projectService.get(input.projectId);
+      const primary = project.primaryWorkspaceId ?? (project.workspaceIds.length === 1 ? project.workspaceIds[0] : undefined);
+      const old = input.replacePrimary ? store.list('chats').filter(chat => chat.projectId === project.id && chat.workspace === primary) : [];
+      if (host.hasLiveTerminal?.(store.profile, old.map(chat => chat.id))) throw new Error('Закрийте термінали основної папки перед заміною.');
+      const updated = projectService.attachFolder({
+        projectId: input.projectId,
+        folderPath: input.folderPath,
+        permissionPreset: input.permissionPreset,
+        permissions: input.permissions,
+        confirmFullAccess: input.confirmFullAccess,
+        replacePrimary:input.replacePrimary,
+      });
+      if (primary && updated.primaryWorkspaceId !== primary && input.replacePrimary) {
+        releaseFileGrants(old.map(chat => chat.id));
+        store.releaseEditorDrafts(old.map(chat => chat.id));
+        host.releaseTerminals?.(store.profile, old.map(chat => chat.id));
+      }
+    }
     changed();
     return state();
   });
@@ -531,7 +630,11 @@ export function createCore(host:Host) {
     workspaceAction: z.enum(['keep', 'detach', 'bind']).optional(),
     bindWorkspaceId: id.optional(),
   }),input => {
+    operationalChat(input.chatId);
+    if (input.projectId) assertProjectAvailable(input.projectId);
+    if (host.hasLiveTerminal?.(store.profile,[input.chatId])) throw new Error('Закрийте термінали чату перед перенесенням.');
     projectService.moveChat(input);
+    host.releaseTerminals?.(store.profile,[input.chatId]);
     runtime.cancelBackground();
     changed();
     return state();
@@ -543,10 +646,9 @@ export function createCore(host:Host) {
     grantWorkspace: z.boolean().optional(),
   }),input => {
     const updated = projectService.setChatPermissions(input);
-    const space = updated.workspace ? store.find('workspaces', updated.workspace) : undefined;
-    const effective = resolveEffectiveChatPermissions(updated, space);
+    const effective = resolveWorkingContext(store, updated).permissions;
     if (!effective.devServer) runtime.revokeChatDevProcesses(updated.id);
-    if (space && !effective.terminal && !effective.edit && !effective.create) {
+    if (updated.workspace && !effective.terminal && !effective.edit && !effective.create) {
       runtime.notifyActivity('оновлення дозволів чату');
     }
     changed();
@@ -560,7 +662,7 @@ export function createCore(host:Host) {
     changed();
     return state();
   });
-  bind('preview-chat-deletion',id,chat => ({ ...lifecycle.preview(chat), active: runtime.activeChat(chat) }));
+  bind('preview-chat-deletion',id,chat => ({ ...lifecycle.preview(chat), active: runtime.activeChat(chat) || Boolean(host.hasLiveTerminal?.(store.profile, [chat])) }));
   bind('delete-chat',z.strictObject({chat:id,mode:z.enum(['keep','forget','select']),keepIds:z.array(id).max(10000).optional(),cancelActive:z.boolean().optional(),consolidate:z.boolean().optional(),preview:z.string().length(64).optional()}),async input => {
     await maintain(input.chat, async () => {
       const chat = store.item('chats', input.chat);
@@ -572,7 +674,10 @@ export function createCore(host:Host) {
         intent.facts = await lifecycle.consolidate(chat, foreground.signal);
         if (runtime.messages(chat.id).at(-1)?.id !== newest) throw new Error('Історія змінилася. Підтвердьте операцію повторно.');
       }
-      if ((runtime.activeChat(chat.id) || lifecycle.preview(chat.id).unfinished) && !input.cancelActive) throw new Error('Підтвердьте скасування незавершеної роботи.');
+      if (!input.cancelActive) {
+        if (runtime.activeChat(chat.id) || lifecycle.preview(chat.id).unfinished) throw new Error('Підтвердьте скасування незавершеної роботи.');
+        if (host.hasLiveTerminal?.(store.profile, [chat.id])) throw new Error('Підтвердьте завершення терміналів чату.');
+      }
       lifecycle.begin(intent);
       changed();
       await clean(intent);
@@ -598,8 +703,34 @@ export function createCore(host:Host) {
   });
   bind('chat-workspace',z.object({chat:id,workspace:id.or(z.literal(''))}),input => {
     const chat = operationalChat(input.chat);
-    if (input.workspace) store.item('workspaces',input.workspace);
+    if (chat.workspace !== input.workspace && runtime.isChatModelLocked(chat.id)) {
+      throw new Error('Завершіть активне виконання перед зміною робочої папки.');
+    }
+    if (chat.workspace !== input.workspace && host.hasLiveTerminal?.(store.profile, [chat.id])) throw new Error('Закрийте активні термінали цього чату перед зміною папки.');
+    const blockingPlan = store.list('plans').find(
+      plan => plan.chatId === chat.id && ['planning', 'running', 'paused', 'verifying'].includes(plan.status) && plan.workspaceId !== input.workspace,
+    );
+    if (blockingPlan) {
+      throw new Error('Неможливо змінити робочий простір під час активного або призупиненого плану виконання.');
+    }
+    if (input.workspace) {
+      const ws = store.item('workspaces', input.workspace);
+      if (ws.origin === 'attachment_legacy' || ws.origin === 'quarantine' || ws.directory !== 1) {
+        throw new Error('Для чату можна обрати лише дійсну робочу папку.');
+      }
+      if (chat.projectId) {
+        const project = store.find('projects', chat.projectId);
+        if (!project?.workspaceIds.includes(ws.id)) {
+          throw new Error('Обрана папка не належить до прив’язаних папок поточного проєкту.');
+        }
+      }
+    }
     store.put('chats',{...chat,workspace:input.workspace});
+    if (chat.workspace !== input.workspace) {
+      releaseFileGrants([chat.id]);
+      store.releaseEditorDrafts([chat.id]);
+      host.releaseTerminals?.(store.profile, [chat.id]);
+    }
     changed();
     return state();
   });
@@ -626,7 +757,7 @@ export function createCore(host:Host) {
     if (!profileProcesses().some(process => process.id === processId)) throw new Error('Процес недоступний у цьому профілі.');
     processManager.stop(processId);
   });
-  bind('send',z.object({chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),images:z.array(z.string().min(16).max(9_000_000)).max(6).optional(),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional(),forcePlan:z.boolean().optional()}),async input => {
+  bind('send',z.object({chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),images:z.array(z.string().min(16).max(9_000_000)).max(6).optional(),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional(),forcePlan:z.boolean().optional(),privateContext:z.boolean().optional()}),async input => {
     operationalChat(input.chat);
     const profile = store.profile;
     if (input.attachments.length + (input.images?.length ?? 0) > 6) throw new Error('Максимум 6 вкладень на повідомлення.');
@@ -665,7 +796,8 @@ export function createCore(host:Host) {
         console:page.console,
         network:page.network,
       }) : undefined,
-      remember:!page && !input.attachments.length && !(input.images?.length) ? input.text : undefined,
+      remember:!input.privateContext && !page && !input.attachments.length && !(input.images?.length) ? input.text : undefined,
+      privateContext:input.privateContext,
       clientMessageId:input.clientMessageId,
       forcePlan:input.forcePlan,
     });
@@ -690,7 +822,9 @@ export function createCore(host:Host) {
     return items;
   }
   bind('pick-attachments',noArg,async () => {
+    const profile = store.profile;
     const files = await host.pick('files');
+    if (profile !== store.profile || switchingProfile) throw new Error('Активний профіль змінився.');
     return addAttachments(files);
   });
   bind('pick-attachment-paths',z.object({ paths: z.array(path).min(1).max(6) }),input => {
@@ -698,13 +832,19 @@ export function createCore(host:Host) {
     return addAttachments(input.paths);
   });
   bind('legacy-workspace-audit',noArg,() => store.auditLegacyWorkspaces());
-  bind('migrate-legacy-workspaces',z.strictObject({ hideAttachmentWorkspaceIds: z.array(id).max(500) }),input => {
+  bind('migrate-legacy-workspaces',z.strictObject({
+    hideAttachmentWorkspaceIds: z.array(id).max(500),
+    confirmExplicitFileIds: z.array(id).max(500).optional(),
+  }),input => {
     store.hideLegacyAttachmentWorkspaces(input.hideAttachmentWorkspaceIds);
+    if (input.confirmExplicitFileIds?.length) store.confirmExplicitFileWorkspaces(input.confirmExplicitFileIds);
     changed();
     return state();
   });
   bind('pick',z.enum(['folder','files']),async kind => {
+    const profile = store.profile;
     const files = await host.pick(kind);
+    if (profile !== store.profile || switchingProfile) throw new Error('Активний профіль змінився.');
     return addWorkspace(files,kind);
   });
   bind('pick-path',z.object({kind:z.enum(['folder','files']),paths:z.array(path).min(1).max(6)}),input => {
@@ -713,10 +853,20 @@ export function createCore(host:Host) {
   });
   function addWorkspace(files:string[],kind:'folder'|'files') {
     if (files.some(file => !isAbsolute(file))) throw new Error('Вкажіть абсолютний шлях.');
-    const items = files.map(file => pickWorkspace(file));
+    const items = files.map(file => ({
+      ...pickWorkspace(file),
+      origin: kind === 'folder' ? 'folder' as const : 'explicit_file' as const,
+    }));
     if (items.some(item => Boolean(item.directory) !== (kind === 'folder'))) throw new Error('Тип вибраного шляху не відповідає запиту.');
     for (const item of items) if (!item.directory) selectedAttachments.add(item.root);
-    const added = items.map(item => store.list('workspaces').find(space => space.root.toLowerCase() === item.root.toLowerCase()) ?? store.put('workspaces',item));
+    const added = items.map(item => {
+      const existing = store.list('workspaces').find(space => space.root.toLowerCase() === item.root.toLowerCase());
+      if (!existing) return store.put('workspaces',item);
+      if (existing.origin === 'project_folder' || existing.origin === 'quarantine' || existing.origin === 'attachment_legacy') {
+        return store.put('workspaces',{...existing, origin:item.origin});
+      }
+      return existing;
+    });
     changed();
     return added;
   }
@@ -738,6 +888,96 @@ export function createCore(host:Host) {
     return state();
   });
   bind('tree',location,input => tree(store.item('workspaces',input.id),input.path));
+  const chatLocation = z.strictObject({chat:id,id,path:z.string().max(2000)});
+  function chatSpace(input: {chat: string; id: string}) {
+    const space = resolveWorkingContext(store, operationalChat(input.chat)).workspace;
+    if (!space || space.id !== input.id) throw new Error('Робоча папка недоступна в цьому чаті.');
+    return space;
+  }
+  const editorLocation = chatLocation.extend({profile:id});
+  function editorSpace(input: {profile:string; chat:string; id:string}) {
+    if (switchingProfile || input.profile !== store.profile) throw new Error('Активний профіль змінився.');
+    return chatSpace(input);
+  }
+  bind('chat-tree',editorLocation,input => tree(editorSpace(input),input.path));
+  function editGrantKey(input: {profile:string; chat:string; id:string; path:string}, space: ReturnType<typeof editorSpace>) {
+    return JSON.stringify([input.profile,input.chat,input.id,workspaceRelativePath(space,input.path).toLowerCase()]);
+  }
+  function manualEditScope(input: {profile:string; chat:string; id:string; path:string}) {
+    const space = editorSpace(input);
+    const manualEdit = hasPermission(space,'read') && editGrants.has(editGrantKey(input,space));
+    return {space:manualEdit ? {...space, permissions:{...space.permissions,edit:true}} : space,manualEdit};
+  }
+  function openManualFile(input: {profile:string; chat:string; id:string; path:string}) {
+    const {space,manualEdit} = manualEditScope(input);
+    const file = openEditorFile(space,input.path);
+    return file.kind === 'text' ? {...file,manualEdit} : file;
+  }
+  bind('chat-file',editorLocation,openManualFile);
+  bind('chat-file-permission',editorLocation.extend({allowEdit:z.boolean()}),async input => {
+    const scope = editorSpace(input);
+    const key = editGrantKey(input,scope);
+    if (!input.allowEdit) editGrants.delete(key);
+    else {
+      if (openEditorFile(scope,input.path).kind !== 'text') throw new Error('Редагування доступне для текстових файлів.');
+      if (editGrants.size >= 64 && !editGrants.has(key)) throw new Error('Досягнуто межі ручних дозволів редактора.');
+      const canonical = projectPath(scope,input.path,'read');
+      if (await host.confirm('Ручне редагування','Дозволити запис цього файлу у редакторі поточного чату?',canonical)) {
+        if (projectPath(editorSpace(input),input.path,'read') !== canonical) throw new Error('Шлях до файлу змінився.');
+        editGrants.set(key,{profile:input.profile,chat:input.chat,id:input.id});
+      }
+    }
+    return openManualFile(input);
+  });
+  bind('save-chat-file',editorLocation.extend({text:z.string().max(1024 * 1024),expectedHash:z.string().regex(/^[a-f0-9]{64}$/u)}),input => saveEditorFile(store,manualEditScope(input).space,input.path,input.text,input.expectedHash));
+  bind('track-chat-file-draft',editorLocation.extend({dirty:z.boolean()}),input => {
+    if (switchingProfile || input.profile !== store.profile) throw new Error('Активний профіль змінився.');
+    const target = input.dirty ? projectPath(editorSpace(input),input.path,'read') : undefined;
+    store.trackEditorDraft(input.chat,input.id,input.path,target);
+  });
+  bind('chat-search',editorLocation.extend({query:z.string().trim().min(2).max(150)}),input => search(editorSpace(input),input.query));
+  bind('chat-watch',editorLocation,input => {
+    const space = editorSpace(input);
+    if (!space.directory) return null;
+    const directory = projectPath(space,input.path,'read');
+    return lstatSync(directory).isDirectory() ? workspaceWatch.version(directory) : null;
+  });
+  bind('chat-file-action',editorLocation.extend({action:z.enum(['create','mkdir','move','delete','path','reveal']),to:path.optional(),text:z.string().max(1024 * 1024).optional()}),async input => {
+    const space = editorSpace(input);
+    if (input.action === 'path') return projectPath(space,input.path,'read');
+    if (input.action === 'reveal') { host.revealFile?.(projectPath(space,input.path,'read')); return; }
+    if (input.action === 'mkdir') makeDirectory(space,input.path);
+    if (input.action === 'create') {
+      const content = input.text ?? '';
+      if (content.includes('\0') || Buffer.byteLength(content) > 1024 * 1024) throw new Error('Потрібен текст UTF-8 до 1 МіБ.');
+      createFile(store,space,input.path,content);
+    }
+    if (input.action === 'move') {
+      if (!input.to) throw new Error('Вкажіть новий відносний шлях.');
+      move(store,space,input.path,input.to);
+    }
+    if (input.action === 'delete') {
+      projectPath(space,input.path,'read');
+      if (!await host.confirm('Видалення з диска','Видалити файл або папку?',input.path)) return;
+      remove(store,editorSpace(input),input.path);
+    }
+  });
+  bind('agent-file-review',editorLocation.extend({run:id,revision:id}),input => {
+    const space = editorSpace(input);
+    const run = store.item('runs', input.run);
+    const file = workspaceRelativePath(space,input.path);
+    const operation = run.operations.find(op => op.status === 'completed' && op.change?.path === file && op.change.revisionId === input.revision && op.tool !== 'workspace_restore_revision');
+    if (run.chatId !== input.chat || run.workspaceId !== space.id || !operation?.change) {
+      throw new Error('Підтверджена зміна недоступна в цьому чаті.');
+    }
+    projectPath(space,file,'read',true);
+    const revision = store.item('revisions',input.revision);
+    if (revision.path !== space.id + ':' + file) throw new Error('Ревізія не належить цьому файлу.');
+    if (operation.change.previousPath) projectPath(space,operation.change.previousPath,'read',true);
+    return reviewSnapshots(file,operation.change.kind === 'rename' ? revision.after : revision.before,revision.after);
+  });
+  bind('git-changes',editorLocation,input => gitChanges(editorSpace(input)));
+  bind('git-file-review',editorLocation.extend({source:z.enum(['staged','unstaged','untracked'])}),input => gitFileReview(editorSpace(input),input.path,input.source));
   bind('file',location,input => readText(projectPath(store.item('workspaces',input.id),input.path,'read')));
   bind('search',z.object({id,query:z.string().trim().min(2).max(150)}),input => search(store.item('workspaces',input.id),input.query));
   bind('save',location.extend({text:z.string().max(1024*1024)}),input => {
@@ -806,6 +1046,8 @@ export function createCore(host:Host) {
     const grant = input.grant;
     if (grant) {
       const space = store.item('workspaces',grant.workspace);
+      if (space.origin === 'attachment_legacy' || space.origin === 'quarantine') throw new Error('Робочий ресурс недоступний.');
+      if (task.sourceChatId && resolveWorkingContext(store, operationalChat(task.sourceChatId)).workspaceId !== space.id) throw new Error('Папка не належить чату завдання.');
       if (grant.scope === 'folder') {
         if (!space.directory || !space.background || space.mode !== 'full') throw new Error('Увімкніть режим «Повний доступ у папці» та фонову роботу у вибраному просторі.');
       } else {
@@ -830,6 +1072,10 @@ export function createCore(host:Host) {
       await runtime.idle();
       await browser.close();
       const profile = input.name ? store.put('profiles',{id:randomUUID(),name:input.name,created:Date.now()}) : store.item('profiles',input.id ?? store.profile);
+      if (profile.id !== store.profile) host.releaseTerminals?.(store.profile);
+      if (profile.id !== store.profile) store.releaseEditorDrafts();
+      if (profile.id !== store.profile) releaseFileGrants();
+      if (profile.id !== store.profile) workspaceWatch.clear();
       store.profile = profile.id;
       skillsEngine.ensureBuiltinSeeded();
       selectedAttachments.clear();
@@ -1037,6 +1283,18 @@ export function createCore(host:Host) {
     },
     log:(kind:string,detail:unknown) => store.log(kind,detail),
     settings:() => store.settings(),
+    releaseEditorDrafts() { store.releaseEditorDrafts(); releaseFileGrants(); },
+    terminalContext(profile: string, chatId: string, subdirectory?: string, starting = false) {
+      if (closed || switchingProfile || profile !== store.profile) throw new Error('Активний профіль змінився.');
+      const chat = operationalChat(chatId);
+      const context = resolveWorkingContext(store, chat);
+      if (chat.workspace && !context.workspace) throw new Error('Робочий ресурс цього чату недоступний.');
+      if (subdirectory !== undefined && !context.workspace) throw new Error('Чат не має робочої папки.');
+      const cwd = starting && context.directory && context.workspace
+        ? projectPath(subdirectory ? context.workspace : {...context.workspace, mode:'read', permissions:undefined}, subdirectory ?? '', 'read')
+        : undefined;
+      return {profile, chat: chat.id, project: context.projectId, workspace: context.workspaceId, cwd};
+    },
     start() {
       store.log('app.start',{platform:process.platform,host:host.directPaths ? 'web' : 'desktop'});
       void hardwareService.detect().then(hw => store.saveHardwareProfile(hw)).catch(() => undefined);
@@ -1048,6 +1306,7 @@ export function createCore(host:Host) {
     emergency,
     async close() {
       closed = true;
+      workspaceWatch.close();
       clearInterval(sweepTimer);
       calibrationService.cancel();
       stop();

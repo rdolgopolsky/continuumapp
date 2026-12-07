@@ -103,7 +103,7 @@ describe('Project Management, Memory Isolation, Attachments & Permissions', () =
         background: 0,
       });
 
-      const projA = projects.create({ name: 'Проєкт A', workspaceId: wsA.id, defaultPermissionPreset: 'full' });
+      const projA = projects.create({ name: 'Проєкт A', workspaceId: wsA.id, defaultPermissionPreset: 'full', confirmFullAccess:true });
       const projB = projects.create({ name: 'Проєкт B', workspaceId: wsB.id, defaultPermissionPreset: 'read_only' });
       const chat = projects.createChatInProject(projA.id, { fallbackModel: 'alpha:latest' });
       store.put('messages', {
@@ -198,23 +198,70 @@ describe('Project Management, Memory Isolation, Attachments & Permissions', () =
       const afterAttachState = core.invoke('state', undefined) as { workspaces: unknown[] };
       expect(afterAttachState.workspaces).toHaveLength(0);
 
-      const legacyFile = core.invoke('pick-path', { kind: 'files', paths: [txtPath] }) as Array<{ id: string }>;
+      const explicitFile = core.invoke('pick-path', { kind: 'files', paths: [txtPath] }) as Array<{ id: string }>;
       const realFolder = core.invoke('pick-path', { kind: 'folder', paths: [folderPath] }) as Array<{ id: string }>;
 
-      const audit = core.invoke('legacy-workspace-audit', undefined) as Array<{ workspaceId: string; kind: string }>;
-      expect(audit.some(r => r.workspaceId === legacyFile[0].id && r.kind === 'attachment_artifact')).toBe(true);
-      expect(audit.some(r => r.workspaceId === realFolder[0].id && r.kind === 'folder')).toBe(true);
+      const proj = core.invoke('create-project', { name: 'Фільтрація папок' }) as { id: string };
+      expect(() => core.invoke('project-workspace', {
+        projectId: proj.id,
+        workspaceId: explicitFile[0].id,
+        action: 'attach',
+      })).toThrow();
 
-      const migratedState = core.invoke('migrate-legacy-workspaces', { hideAttachmentWorkspaceIds: [legacyFile[0].id] }) as {
-        workspaces: Array<{ id: string }>;
-      };
-      expect(migratedState.workspaces.map(w => w.id)).toEqual([realFolder[0].id]);
-
-      core.invoke('migrate-legacy-workspaces', { hideAttachmentWorkspaceIds: [legacyFile[0].id] });
-      const auditSecond = core.invoke('legacy-workspace-audit', undefined) as Array<{ workspaceId: string }>;
-      expect(auditSecond.some(r => r.workspaceId === legacyFile[0].id)).toBe(false);
-    } finally {
+      const legacyImgPath = join(dir, 'legacy-note.png');
+      writeFileSync(legacyImgPath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64'));
       await core.close();
+
+      const rawStore = new Store(join(dir, 'continuum.sqlite'));
+      const legacyChat = rawStore.put('chats', {
+        id: '77777777-7777-4777-8777-777777777777',
+        title: 'Чат із вкладенням',
+        created: Date.now(),
+        autonomous: 0,
+        unread: 0,
+        workspace: '',
+      });
+      const legacyWs = rawStore.put('workspaces', {
+        id: '88888888-8888-4888-8888-888888888888',
+        name: 'legacy-note.png',
+        root: legacyImgPath,
+        directory: 0,
+        mode: 'read',
+        background: 0,
+      });
+      rawStore.put('messages', {
+        id: '99999999-9999-4999-8999-999999999999',
+        chat: legacyChat.id,
+        role: 'user',
+        content: `Вкладення ${legacyImgPath}\nПеревір файл`,
+        created: Date.now(),
+      });
+      rawStore.db.close();
+
+      const reopenedCore = createCore(headlessHost(dir));
+      try {
+        const audit = reopenedCore.invoke('legacy-workspace-audit', undefined) as Array<{ workspaceId: string; kind: string }>;
+        expect(audit.some(r => r.workspaceId === explicitFile[0].id && r.kind === 'explicit_file')).toBe(true);
+        expect(audit.some(r => r.workspaceId === realFolder[0].id && r.kind === 'folder')).toBe(true);
+        expect(audit.some(r => r.workspaceId === legacyWs.id)).toBe(false);
+
+        const migratedState = reopenedCore.invoke('migrate-legacy-workspaces', { hideAttachmentWorkspaceIds: [legacyWs.id] }) as {
+          workspaces: Array<{ id: string }>;
+        };
+        expect(migratedState.workspaces.map(w => w.id)).toContain(realFolder[0].id);
+        expect(migratedState.workspaces.map(w => w.id)).not.toContain(legacyWs.id);
+
+        reopenedCore.invoke('migrate-legacy-workspaces', { hideAttachmentWorkspaceIds: [legacyWs.id] });
+        const auditSecond = reopenedCore.invoke('legacy-workspace-audit', undefined) as Array<{ workspaceId: string }>;
+        expect(auditSecond.some(r => r.workspaceId === legacyWs.id)).toBe(false);
+      } finally {
+        await reopenedCore.close();
+      }
+    } finally {
+      try {
+        await core.close();
+      } catch {
+      }
     }
   });
 

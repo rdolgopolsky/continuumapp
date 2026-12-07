@@ -1,5 +1,64 @@
 # План реалізації Continuum
 
+## Робочий контекст та інтегроване середовище розробки
+
+База — `20c7d417869d1c9d19c40da63832229af412e146` у `main` і наявні зміни Hybrid UI та міграції вкладень. Вони очікують окремої детермінованої й візуальної перевірки. Новий інтерфейс залежить від них.
+
+| Етап | Файли | Залежність і критерій завершення | Статус |
+|---|---|---|---|
+| A. Контекст | `src/main/projects.ts`, `src/main/runtime.ts`, `src/main/core.ts`, `src/ui/App.tsx` | Чат визначає доступ, результати попереднього контексту відкидаються | Готово до локальної перевірки |
+| B. Життєвий цикл | `src/main/projects.ts`, `src/main/database.ts` | A. Від’єднання й видалення зберігають спільні записи та фізичні файли | Готово до локальної перевірки |
+| C. Навігація | `src/ui/App.tsx`, `src/ui/ChatLifecycle.tsx`, `src/ui/ProjectView.tsx` | B. Проєкт відкриває розмову, налаштування доступні окремо | Очікує візуального приймання |
+| D. Термінал | `src/main/manual-terminal.ts`, `src/main/main.ts`, `src/preload.ts`, `src/ui/TerminalPanel.tsx`, `scripts/package.ps1` | A. Окремі PTY на чат, перевірені власник і початкова папка | Очікує запуску Windows Live |
+| E. Редактор | `src/main/workspaces.ts`, `src/ui/Editor.tsx`, `src/ui/WorkspaceFiles.tsx` | A. Вкладки, перевірка ревізій, конфлікти та автозбереження | Готово до локальної перевірки |
+| F. Файлова активність | `src/main/runtime.ts`, `src/main/workspace-watch.ts`, `src/ui/WorkspaceFiles.tsx` | A, E. Фактичні операції мають шлях і статус, дерево оновлюється за подіями | Готово до локальної перевірки |
+| G. Перегляд змін | `src/main/file-review.ts`, `src/ui/Editor.tsx` | E, F. Git і підтверджені операції показуються окремо | Готово до локальної перевірки |
+| H. Інтеграція | `src/contracts.ts`, `src/ui/App.tsx`, `src/ui/style.scss` | D–G. Області гібридного інтерфейсу ізольовані за контекстом | Очікує візуального приймання |
+| I. Test Center | `tests/`, `tools/test-center/` | A–H. Детерміновані, Windows та візуальні сценарії в реєстрі | Реєстр перевірено, сценарії очікують запуску |
+| J. Документація | `README.md`, `PROJECT_STATUS.md` | A–I. Описано правила, перевірки та критерії приймання | Готово до передачі |
+
+# Hybrid UI/UX Consolidation & Visual Refinement
+
+Початковий стан: гілка `main`, базова точка перед змінами — контрольна точка `20c7d417869d1c9d19c40da63832229af412e146` + незакомічене підтверджене виправлення **Project Creation UX & Legacy Attachment Workspace Fix** (не відкочується; сторонній файл `-` збережено).
+
+## Послідовність 18 етапів
+
+| Етап | Компоненти | Залежності | Конкретні зміни | Критерії приймання | Статус |
+|---|---|---|---|---|---|
+| 1. Аудит UI-компонентів та станів | `App.tsx`, `Conversation.tsx`, `ChatLifecycle.tsx`, `controls.tsx`, `contracts.ts` | Поточний стан репозиторію | Зафіксовано 12 візуальних і структурних дублювань у верхній панелі, Composer і правій панелі | Карта відповідності старих і нових функцій без втрати логіки | Виконано |
+| 2. Загальна структура Chat Layout | `App.tsx`, `style.scss` | Етап 1 | 3 області (`sidebar`, `main`, `inspector`), центральна область лише Header + скрол повідомлень + Composer | Немає постійних технічних панелей між Header і історією | Виконано |
+| 3. Спрощення верхньої панелі | `App.tsx`, `style.scss` | Етап 2 | Компактний `50px` однорядковий Header, breadcrumbs із tooltip/ellipsis, компактні кнопки дій справа | Висота 44–56px, перехід у проєкт по breadcrumb, без старих барів | Виконано |
+| 4. Налаштування чату (`ChatSettingsPopover`) | `ChatSettingsPopover.tsx`, `OverlayMenu.tsx`, `App.tsx`, `core.ts` | Етапи 1, 3 | Єдиний Portal popover із кнопкою `SlidersHorizontal`: папки (з блокуванням за активного плану), пам’ять/temporary, Skills, продуктивність | Закриття по Escape/outside click, без зсуву історії й збереження обмежень | Виконано |
+| 5. Перероблення Message Composer | `Conversation.tsx`, `style.scss` | Етапи 1, 2 | Єдина нижня панель: `[Вкладення] [Модель ▾] [Дозволи ▾] [Spacer] [Надіслати/Стоп]`, авторозширення до `180px` | Відсутні дублікати статусів/режимів, кнопка надсилання не обрізається | Виконано |
+| 6. Новий селектор моделей | `model-presentation.ts`, `ModelSelector.tsx`, `Conversation.tsx` | Етап 5 | Короткі назви, усунення колізій, 1 єдиний статус сумісності (`presentation mapping`), можливості, пошук, Model Locking | Коректна навігація з клавіатури, відсутні embedding-only, не підміняє модель | Виконано |
+| 7. Консолідація дозволів | `Conversation.tsx`, `controls.tsx` | Етапи 3, 5 | Короткі назви у кнопці Composer (`Без доступу`, `Тільки читання`, `За дозволом`, `Повний доступ`, `Власні дозволи`), повні описи в меню | Єдиний основний контрол у Composer, без дублю у Header чи другій панелі | Виконано |
+| 8. Організація вкладень | `Conversation.tsx`, `style.scss` | Етап 5 | Компактна кнопка скріпки, прев’ю зображень і чіпи файлів над полем введення з видаленням | Drag-drop, paste, Vision збережені; вкладення не створюють Workspace/Project | Виконано |
+| 9. Перероблення правої панелі | `WorkspaceInspector.tsx`, `App.tsx`, `style.scss` | Етап 2 | 3 вкладки («Файли», «Активність», «Ресурси»), «Недоступно» для невідомих метрик, спільне перемикання з Browser без втрати вкладок | Відсутнє дублювання повного `ActivityBlock`, розділення Dedicated/Shared VRAM | Виконано |
+| 10. Управління шириною панелей | `contracts.ts`, `App.tsx`, `style.scss` | Етап 9 | За замовчуванням права панель згорнута (`right: 0`), `rightPreferredWidth` (`240–480px`), `inspectorTab`, клавіатурний resize handle | Персистентність без перезапису збережених налаштувань, безпечний drag/cleanup | Виконано |
+| 11. Покращення лівої панелі | `App.tsx`, `ChatLifecycle.tsx`, `style.scss` | Етап 2 | Чіткі розділи навігації, проєктів та історії зі стабільним статусом Ollama знизу | Збережені закріплення, архів, перенесення, створення проєктів | Виконано |
+| 12. Empty State | `Conversation.tsx`, `style.scss` | Етапи 5, 8 | Мінімалістичний екран: логотип, «Чим займемося?», компактний контекст активної папки без зайвого «Відкрити папку» / «Додати файл» | При активній папці проєкту немає хибного заклику вибрати папку | Виконано |
+| 13. Responsive Layout | `App.tsx`, `style.scss` | Етапи 2–12 | Підтримка від `2560×1440` до `≤900px`: авто-згортання правої панелі при вузькому вікні без зміни `settings.right`, ellipsis, компактний Composer | 0 горизонтального скролу документа на всіх підтримуваних ширинах | Виконано |
+| 14. Доступність | `OverlayMenu.tsx`, `ModelSelector.tsx`, `ChatSettingsPopover.tsx`, `WorkspaceInspector.tsx` | Етапи 4–10 | `tablist/tab/tabpanel`, `listbox/option`, `dialog`, `separator`, Arrow/Home/End/Escape, `aria-expanded`, `aria-controls`, focus return | Усі основні дії й меню доступні з клавіатури | Виконано |
+| 15. Electron та Web Integration | `App.tsx`, `preload.ts`, `web-api.ts`, `core.ts` | Етапи 1–14 | Єдиний React-код для Electron і Web, коректні стани без небезпечних Web API | Повний паритет між десктопним і вебрежимом | Виконано |
+| 16. Регресійні тести та Visual Acceptance | `hybrid-ui-presentation.test.ts`, `hybrid-ui-ux.spec.ts`, `hybrid-ui-visual.spec.ts`, існуючі E2E | Етапи 1–15 | Модульні тести, детермінований E2E (розміри 900..2560, геометрія Overlay), 13 скриншотів Visual Acceptance | Повний набір перевірок без реальної Ollama | Виконано |
+| 17. Test Center Integration | `tools/test-center/` | Етап 16 | Категорії UI/UX, метадані, `Hybrid UI/UX — Deterministic` та `Hybrid UI/UX — Visual Acceptance` | `issues: []`, `uncategorized: 0`, 0 Ollama-залежностей | Виконано |
+| 18. Документація | `IMPLEMENTATION_PLAN.md`, `PROJECT_STATUS.md`, `README.md` | Етап 17 | Повна документація, таблиця відповідності старих і нових елементів, звіт без запуску тестів | Повний фінальний аудит і передача в Test Center | Виконано |
+
+---
+
+# Project Creation UX & Legacy Attachment Workspace Fix
+
+Початковий стан: гілка `main`, контрольна точка `20c7d417869d1c9d19c40da63832229af412e146`.
+
+## Виявлені дефекти та першопричини
+
+| Дефект | Першопричина | Рішення | Статус |
+|---|---|---|---|
+| Старі вкладення зображень (`*.webp`, `*.png`, `chrome_game`) з’являються у селекторі робочих просторів нового проєкту | `Store.migrateWorkspaces()` помилково ставив `origin: 'explicit_file'` для всіх старих записів із `mode !== 'chat'`, а селектор у UI не фільтрував суворо за `directory === 1` | Переписано `Store.migrateWorkspaces()`, `inspectWorkspaceRecord()` та `auditLegacyWorkspaces()` з доказовою SHA-256 перевіркою (`image_artifacts`, inline `messages.images`, `'Вкладення …'`), збереженням Vision/планів і строгою фільтрацією `directory === 1 && origin !== 'attachment_legacy'` | Виконано |
+| У `CreateProjectDialog` немає очевидного вибору нової локальної папки без попереднього створення `Workspace` | Діалог мав лише `<select>` поверх уже наявних просторів і не мав прев’ю вибору папки чи пресета доступу | Додано 3 явні варіанти (`Без папки`, `Вибрати папку на комп’ютері` через Electron/Web прев’ю + пресет доступу за замовчуванням `read_only`, `Використати наявний робочий простір`), транзакційне `ProjectService.create()`, а також прямий `attach-folder` у `ProjectView` | Виконано |
+
+---
+
 # Project-Centric UX, Chat Permission Management & Background Isolation
 
 Початковий стан: гілка `main`, контрольна точка `016d14baad1e5249a1427b8fa788ce36cde4452e`, підтверджений детермінований відбиток `sha256:af2d60500eaa81c1e951eeec7f3a32dbf7bf13fbdba13984eeff8771dfc88804`.

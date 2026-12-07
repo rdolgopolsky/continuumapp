@@ -106,7 +106,9 @@ export const settingsSchema = z.object({
   backgroundMaxContext: z.number().int().min(2048).max(32768).default(8192),
   backgroundMaxCallsPerCycle: z.number().int().min(1).max(20).default(4),
   left: z.number().int().min(0).max(380).default(235),
-  right: z.number().int().min(0).max(520).default(290),
+  right: z.number().int().min(0).max(520).default(0),
+  rightPreferredWidth: z.number().int().min(240).max(480).default(310),
+  inspectorTab: z.enum(['files', 'activity', 'resources']).default('files'),
 });
 
 export const modes = ['chat', 'read', 'write', 'execute', 'full'] as const;
@@ -374,6 +376,8 @@ export interface Project {
   defaultPermissionPreset: ChatPermissionPreset;
   defaultPermissions?: WorkspacePermissions;
   workspaceIds: string[];
+  primaryWorkspaceId?: string | null;
+  workspacePermissions?: Record<string, WorkspacePermissions>;
   skillIds: string[];
   resources?: ProjectResource[];
 }
@@ -403,6 +407,14 @@ export interface LegacyWorkspaceClassification {
   kind: 'folder' | 'explicit_file' | 'attachment_artifact' | 'ambiguous';
   referencedByActivePlan: boolean;
   referencedByChats: number;
+  reason?: string;
+}
+export interface PickedFolderPreview {
+  path: string;
+  name: string;
+  existingWorkspaceId?: string;
+  existingWorkspaceName?: string;
+  existingMode?: Mode;
 }
 export interface MemorySource {
   profileId: string;
@@ -600,13 +612,13 @@ export interface ResourceDecision {
 
 export interface Chat { id: string; title: string; customTitle?: boolean; created: number; autonomous: number; unread: number; workspace: string; projectId?: string | null; permissionPolicy?: ChatPermissionPolicy; model?: string; modelSelectedAt?: number; autonomousAt?: number; preview?: string; pinnedSkillIds?: string[]; browserOrigins?: string[]; pinned?: boolean; archived?: boolean; temporary?: boolean; retention?: ChatRetention; memoryPolicy?: ChatMemoryPolicy; retentionSince?: number; deleting?: boolean; privateHistory?: boolean; dependencies?: MemorySource }
 export interface Message { id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; attachments?: ImageAttachment[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string; private?: boolean; dependencies?: MemorySource; revokedContext?: boolean }
-export interface Workspace { id: string; root: string; name: string; mode: Mode; directory: number; background: number; permissions?: WorkspacePermissions; origin?: 'folder' | 'explicit_file' | 'attachment_legacy' }
+export interface Workspace { id: string; root: string; name: string; mode: Mode; directory: number; background: number; permissions?: WorkspacePermissions; origin?: 'folder' | 'project_folder' | 'explicit_file' | 'attachment_legacy' | 'quarantine' }
 export interface Entry { path: string; name: string; directory: boolean }
 export interface Revision { id: string; path: string; created: number; before: string | null; after: string | null }
 export type TaskGrant = z.output<typeof taskGrantSchema>;
 export interface Task { id: string; title: string; status: 'open' | 'done'; created: number; grant?: TaskGrant; result?: {text:string;files:string[];finished:number;chat?:string;dependencies?:MemorySource}; sourceChatId?: string; projectId?: string | null; private?: boolean; dependencies?: MemorySource }
 export interface Memory { id: string; kind: MemoryKind; text: string; source: string; link: string; workspace: string; projectId?: string | null; created: number; used: number; importance: number; confidence: number; tags: string; related: string; changes: string; sources?: MemorySource[]; provenance?: 'known' | 'legacy'; status?: 'active' | 'review'; updatedAt?: number }
-export interface Audit { id: number; kind: string; body: string; created: number }
+export interface Audit { id: number; kind: string; body: string; created: number; chat?: string | null }
 export interface CycleReport { dependencies?: MemorySource; id: number; created: number; trigger: string; contextChars: number; promptTokens: number; memoriesLoaded: number; conversationsLoaded: number; openTasksLoaded: number; action: Decision['action'] | 'DEFERRED'; reason: string; outcome: string; blockedReason: string | null; nextActivation: number | null; tokens: number }
 export interface Profile { id: string; name: string; created: number }
 export interface ModelCapabilities {
@@ -707,7 +719,7 @@ export interface Metrics {
 }
 export type OperationStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'awaiting_approval';
 export type FileChangeKind = 'create' | 'edit' | 'delete' | 'rename';
-export interface FileChange { path: string; kind: FileChangeKind; added: number; removed: number; revisionId?: string; previousPath?: string }
+export interface FileChange { path: string; kind: FileChangeKind; added: number; removed: number; revisionId?: string; previousPath?: string; beforeHash?: string | null; afterHash?: string | null }
 export interface AgentOperation {
   operationId: string;
   stageId?: string;
@@ -773,6 +785,7 @@ export interface AgentRun {
   modelBinding?: ModelExecutionBinding;
   resourceDecision?: ResourceDecision;
   projectId?: string | null;
+  planId?: string;
   projectInstructionsSnapshot?: string;
   iterations: number;
   modelCalls?: number;
@@ -796,6 +809,7 @@ export interface ManagedProcess {
 }
 export interface ActivityEvent {
   chat: string;
+  profile?: string;
   run: AgentRun;
   operation?: AgentOperation;
 }
@@ -925,7 +939,7 @@ export interface PlanEvent {
   chat: string;
   plan: ExecutionPlan;
 }
-export interface State { settings: Settings; projects?: Project[]; chats: Chat[]; workspaces: Workspace[]; tasks: Task[]; processes: ManagedProcess[]; skills: SkillRecord[]; skillProposals: SkillProposal[]; audit: Audit[]; autonomyLog: CycleReport[]; identity: Audit[]; profile: string; profiles: Profile[]; next: number | null; busy: boolean; analytics: {cycles:number; messages:number; proposals:number; errors:number; memories:number; tokens:number; tokensPerSecond:number|null; started:number} }
+export interface State { version?: number; settings: Settings; projects?: Project[]; chats: Chat[]; workspaces: Workspace[]; tasks: Task[]; processes: ManagedProcess[]; skills: SkillRecord[]; skillProposals: SkillProposal[]; audit: Audit[]; autonomyLog: CycleReport[]; identity: Audit[]; profile: string; profiles: Profile[]; next: number | null; busy: boolean; analytics: {cycles:number; messages:number; proposals:number; errors:number; memories:number; tokens:number; tokensPerSecond:number|null; started:number} }
 export interface StreamEvent { chat: string; content?: string; thinking?: string; done?: boolean; error?: string; message?: Message; runId?: string }
 export type TerminalAction = 'git-status' | 'git-diff' | 'git-log' | 'npm-build' | 'npm-test' | 'npm-dev' | 'node-check';
 export interface Approval { id: string; workspace: string; label: string }
@@ -953,8 +967,50 @@ export interface BrowserReport {
   screenshot?: string;
   allowedOrigins?: string[];
 }
+export type ChatFileLocation = {profile: string; chat: string; id: string; path: string};
+export type EditorFile =
+  | {kind: 'text'; text: string; hash: string; readOnly: boolean; manualEdit?: boolean}
+  | {kind: 'image'; src: string}
+  | {kind: 'unsupported'; reason: string};
+export type EditorSave = {status: 'saved' | 'unchanged'; hash: string} | {status: 'conflict'};
+export type FileReview = {path: string; before: string | null; after: string | null; added: number; removed: number};
+export interface GitFileChange {path: string; previousPath?: string; status: string; source: 'staged' | 'unstaged' | 'untracked'}
+
+export interface ManualTerminal {
+  id: string;
+  title: string;
+  cwd: string;
+  shell: string;
+  pid: number;
+  created: number;
+  status: 'running' | 'exited';
+  exitCode?: number;
+}
+
+type TerminalOwnerInput = { profile: string; chat: string };
+type TerminalTargetInput = TerminalOwnerInput & { terminal: string };
+export type ManualTerminalRequest =
+  | (TerminalOwnerInput & { action: 'list' })
+  | (TerminalOwnerInput & { action: 'create'; path?: string })
+  | (TerminalTargetInput & { action: 'read'; offset: number })
+  | (TerminalTargetInput & { action: 'write'; text: string })
+  | (TerminalTargetInput & { action: 'resize'; cols: number; rows: number })
+  | (TerminalTargetInput & { action: 'rename'; title: string })
+  | (TerminalTargetInput & { action: 'close' });
+
+export interface ManualTerminalResult {
+  list: ManualTerminal[];
+  create: ManualTerminal;
+  read: { text: string; offset: number; reset: boolean; terminal: ManualTerminal };
+  write: void;
+  resize: void;
+  rename: void;
+  close: boolean;
+}
+
 export interface Continuum {
   desktop?: boolean;
+  manualTerminal?<T extends ManualTerminalRequest>(input: T): Promise<ManualTerminalResult[T['action']]>;
   state(): Promise<State>;
   copyText(text: string): Promise<void>;
   readClipboardImage?(): Promise<string | null>;
@@ -962,11 +1018,15 @@ export interface Continuum {
   newChat(workspace?: string, projectId?: string | null): Promise<Chat>;
   newTemporaryChat(workspace?: string, projectId?: string | null): Promise<Chat>;
   projects?(): Promise<Project[]>;
+  pickProjectFolder?(): Promise<PickedFolderPreview | null>;
+  inspectProjectFolder?(path: string): Promise<PickedFolderPreview>;
   createProject?(input: {
     name: string;
     description?: string;
     instructions?: string;
     workspaceId?: string;
+    folderPath?: string;
+    confirmFullAccess?: boolean;
     defaultModel?: string | null;
     memoryScope?: ProjectMemoryScope;
     defaultMemoryPolicy?: ChatMemoryPolicy;
@@ -987,6 +1047,7 @@ export interface Continuum {
     defaultPermissionPreset?: ChatPermissionPreset;
     defaultPermissions?: WorkspacePermissions;
     skillIds?: string[];
+    primaryWorkspaceId?: string | null;
   }): Promise<State>;
   deleteProject?(input: {
     id: string;
@@ -994,14 +1055,24 @@ export interface Continuum {
     memoryMode?: 'keep' | 'forget' | 'select';
     keepIds?: string[];
     cancelActive?: boolean;
+    keepFolderBindings?: boolean;
   }): Promise<State>;
-  projectWorkspace?(input: { projectId: string; workspaceId: string; action: 'attach' | 'detach' }): Promise<State>;
+  projectWorkspace?(input: {
+    projectId: string;
+    workspaceId?: string;
+    folderPath?: string;
+    action: 'attach' | 'detach' | 'attach-folder';
+    permissionPreset?: ChatPermissionPreset;
+    permissions?: WorkspacePermissions;
+    confirmFullAccess?: boolean;
+    replacePrimary?: boolean;
+  }): Promise<State>;
   projectResource?(input: { projectId: string; action: 'add' | 'remove'; path?: string; resourceId?: string }): Promise<State>;
   moveChat?(input: { chatId: string; projectId: string | null; newProjectName?: string; workspaceAction?: 'keep' | 'detach' | 'bind'; bindWorkspaceId?: string }): Promise<State>;
   chatPermissions?(input: { chatId: string; preset: ChatPermissionPreset; permissions?: WorkspacePermissions; grantWorkspace?: boolean }): Promise<State>;
   pickAttachments?(): Promise<Array<{ path: string; name: string; size: number; ext: string }>>;
   legacyWorkspaceAudit?(): Promise<LegacyWorkspaceClassification[]>;
-  migrateLegacyWorkspaces?(input: { hideAttachmentWorkspaceIds: string[] }): Promise<State>;
+  migrateLegacyWorkspaces?(input: { hideAttachmentWorkspaceIds: string[]; confirmExplicitFileIds?: string[] }): Promise<State>;
   updateChat(input: ChatUpdate): Promise<State>;
   previewChatDeletion(chat: string): Promise<{ entries: ChatMemoryEntry[]; active: boolean; unfinished: boolean; version: string }>;
   deleteChat(input: ChatDelete): Promise<State>;
@@ -1026,7 +1097,7 @@ export interface Continuum {
   resumePlan(planId: string): Promise<void>;
   updatePlanBudget(planId: string, maxTaskTokens: number): Promise<ExecutionPlan>;
   cancelPlan(planId: string): Promise<ExecutionPlan>;
-  send(input: {chat: string; text: string; attachments: string[]; images?: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string; forcePlan?: boolean}): Promise<void>;
+  send(input: {chat: string; text: string; attachments: string[]; images?: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string; forcePlan?: boolean; privateContext?: boolean}): Promise<void>;
   retry(chat: string): Promise<void>;
   stop(): Promise<void>;
   emergency(): Promise<void>;
@@ -1034,6 +1105,17 @@ export interface Continuum {
   attachmentPath(file: File): string;
   workspace(input: {id: string; mode: Mode; background: boolean; permissions?: WorkspacePermissions}): Promise<State>;
   tree(input: {id: string; path: string}): Promise<Entry[]>;
+  chatTree(input: ChatFileLocation): Promise<Entry[]>;
+  chatFile(input: ChatFileLocation): Promise<EditorFile>;
+  saveChatFile(input: ChatFileLocation & {text: string; expectedHash: string}): Promise<EditorSave>;
+  trackChatFileDraft(input: ChatFileLocation & {dirty: boolean}): Promise<void>;
+  chatFilePermission(input: ChatFileLocation & {allowEdit: boolean}): Promise<EditorFile>;
+  chatSearch(input: ChatFileLocation & {query: string}): Promise<Entry[]>;
+  chatWatch(input: ChatFileLocation): Promise<number | null>;
+  chatFileAction(input: ChatFileLocation & {action: 'create' | 'mkdir' | 'move' | 'delete' | 'path' | 'reveal'; to?: string; text?: string}): Promise<string | void>;
+  agentFileReview(input: ChatFileLocation & {run: string; revision: string}): Promise<FileReview>;
+  gitChanges(input: ChatFileLocation): Promise<GitFileChange[] | null>;
+  gitFileReview(input: ChatFileLocation & {source: GitFileChange['source']}): Promise<FileReview>;
   file(input: {id: string; path: string}): Promise<string>;
   search(input: {id: string; query: string}): Promise<Entry[]>;
   save(input: {id: string; path: string; text: string}): Promise<Revision>;

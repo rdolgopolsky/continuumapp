@@ -94,13 +94,20 @@ test.describe('Intelligent Resource Management & Chat Model Selector E2E (Mocked
       await page.goto(web.url);
       await expect(page.getByRole('navigation')).toBeVisible();
 
-      const selector = page.getByLabel('Модель чату');
+      const selector = page.locator('[data-model-selector-trigger]');
       await expect(selector).toBeVisible();
-      await expect(selector.locator('option[value="beta:latest"]')).toBeAttached({ timeout: 15000 });
-      const optionTexts = await selector.locator('option').allTextContents();
+      await expect.poll(async () => {
+        await selector.click();
+        const count = await page.locator('#continuum-overlay-root [data-model-option="beta:latest"]').count();
+        await page.keyboard.press('Escape');
+        return count;
+      }, { timeout: 15000 }).toBe(1);
+      await selector.click();
+      const optionTexts = await page.locator('#continuum-overlay-root [role="option"]').allTextContents();
       expect(optionTexts.some(t => t.includes('embeddinggemma'))).toBe(false);
       expect(optionTexts.some(t => t.includes('alpha:latest'))).toBe(true);
       expect(optionTexts.some(t => t.includes('beta:latest'))).toBe(true);
+      await page.keyboard.press('Escape');
 
       await page.getByRole('textbox', { name: 'Повідомлення' }).fill('Перший чат');
       await page.getByRole('button', { name: 'Надіслати' }).click();
@@ -111,11 +118,12 @@ test.describe('Intelligent Resource Management & Chat Model Selector E2E (Mocked
       expect(seenChatModels[0]).toBe('alpha:latest');
 
       await page.getByRole('button', { name: 'Новий чат' }).click();
-      await selector.selectOption('beta:latest');
-      await expect(selector).toHaveValue('beta:latest');
+      await selector.click();
+      await page.locator('#continuum-overlay-root [data-model-option="beta:latest"]').click();
+      await expect(selector).toHaveAttribute('data-model-value', 'beta:latest');
 
       await page.getByRole('button', { name: 'Перший чат', exact: true }).click();
-      await expect(selector).toHaveValue('alpha:latest');
+      await expect(selector).toHaveAttribute('data-model-value', 'alpha:latest');
 
       await page.evaluate(() => {
         const area = document.querySelector('textarea[aria-label="Повідомлення"]');
@@ -125,7 +133,7 @@ test.describe('Intelligent Resource Management & Chat Model Selector E2E (Mocked
         area?.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }));
       });
       await expect(page.locator('.capability-warning')).toBeVisible({ timeout: 5000 });
-      await expect(selector).toHaveValue('alpha:latest');
+      await expect(selector).toHaveAttribute('data-model-value', 'alpha:latest');
 
       await page.getByRole('navigation').getByRole('button', { name: 'Налаштування', exact: true }).click();
       await expect(page.getByRole('region', { name: 'Основні налаштування' })).toBeVisible();

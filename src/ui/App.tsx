@@ -1,26 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent, PointerEvent } from 'react';
-import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, CodeXml, Folder, Globe2, History, LayoutGrid, PanelLeft, PanelRight, Plus, Settings2, Shield, Sparkles, X } from 'lucide-react';
+import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent } from 'react';
+import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, Globe2, History, LayoutGrid, PanelLeft, PanelRight, Plus, Settings2, Sparkles, TerminalSquare, X } from 'lucide-react';
 import type { ActivityEvent, AgentRun, Chat, Entry, ExecutionPlan, Message, Metrics, PlanEvent, Project, Settings, State, StreamEvent, WorkspacePermissions } from '../contracts';
-import { access, api, bytes, date, eventName, IconButton, Timeline } from './controls';
-import { ChatLifecycle, ChatPrivacy } from './ChatLifecycle';
+import { api, IconButton, permissionLabels, Timeline, workspaceBasePermissions } from './controls';
+import { ChatLifecycle } from './ChatLifecycle';
+import { ChatSettingsPopover } from './ChatSettingsPopover';
 import { Conversation } from './Conversation';
 import type { Capture, PastedImage } from './Conversation';
 import { ProjectView } from './ProjectView';
-import { WorkspaceView, Tree } from './WorkspaceView';
+import { WorkspaceView } from './WorkspaceView';
 import type { FileTarget } from './WorkspaceView';
+import { WorkspaceInspector } from './WorkspaceInspector';
+import { WorkspaceFiles } from './WorkspaceFiles';
+import type { OpenWorkspaceFiles, WorkspaceFileMode, WorkspaceFileTarget } from './WorkspaceFiles';
+import { TerminalPanel } from './TerminalPanel';
 import { BrowserView } from './BrowserView';
 import { Autonomy, Experiment, Inbox, MemoryPage, Preferences, Tasks } from './Pages';
 import { SkillsPage } from './SkillsPage';
 
 const sections = [
-  ['spaces', 'Робочі простори', Folder], ['skills', 'Навички', Sparkles], ['tasks', 'Завдання', LayoutGrid], ['memory', 'Пам’ять', BookOpen],
+  ['skills', 'Навички', Sparkles], ['tasks', 'Завдання', LayoutGrid], ['memory', 'Пам’ять', BookOpen],
   ['autonomy', 'Автономність', Atom], ['experiment', 'Експеримент', Activity], ['log', 'Журнал активності', History],
   ['settings', 'Налаштування', Settings2],
 ] as const;
-type View = 'chat' | 'inbox' | 'project' | typeof sections[number][0];
-type ComposerDraft = { text: string; attachments: string[]; pastedImages: PastedImage[]; capture: Capture; draftModel?: string };
+type View = 'chat' | 'inbox' | 'project' | 'spaces' | typeof sections[number][0];
+type ComposerDraft = { text: string; attachments: string[]; pastedImages: PastedImage[]; capture: Capture; draftModel?: string; privateContext?: boolean };
 const emptyDraft: ComposerDraft = { text: '', attachments: [], pastedImages: [], capture: 'off' };
+const emptyTree: Entry[] = [];
 
 function mergeIncomingMessage(list: Message[], incoming: Message): Message[] {
   const index = list.findIndex(item => item.id === incoming.id || (Boolean(incoming.clientMessageId) && item.clientMessageId === incoming.clientMessageId));
@@ -39,7 +45,8 @@ function reconcileMessages(prev: Message[], serverRows: Message[]): Message[] {
 }
 
 export function App() {
-  const [state, setState] = useState<State>();
+  const [state, setSnapshot] = useState<State>();
+  const acceptedVersion = useRef(0);
   const [health, setHealth] = useState<Metrics>();
   const [view, setView] = useState<View>('chat');
   const [chat, setChat] = useState<Chat>();
@@ -55,26 +62,59 @@ export function App() {
   const [stream, setStream] = useState('');
   const [thinking, setThinking] = useState('');
   const [pending, setPending] = useState(false);
+  const [creatingChat, setCreatingChat] = useState(false);
   const [error, setError] = useState('');
-  const [tree, setTree] = useState<Entry[]>([]);
+  const [treeResult, setTree] = useState<{context: string; entries: Entry[]}>();
+  const treeRequest = useRef(0);
   const [target, setTarget] = useState<FileTarget>();
+  const [fileTarget, setFileTarget] = useState<{context:string; file:WorkspaceFileTarget}>();
+  const [fileModes, setFileModes] = useState<Record<string, WorkspaceFileMode>>({});
+  const [rightWidths, setRightWidths] = useState<Record<string, number>>({});
+  const [terminalPanels, setTerminalPanels] = useState<Record<string, boolean>>({});
+  const [terminalStart, setTerminalStart] = useState<{key:string; sequence:number; path:string}>();
+  const terminalSequence = useRef(0);
+  const buffersByContext = useRef(new Map<string, OpenWorkspaceFiles>());
   const [leftPreview, setLeft] = useState<number>();
   const [rightPreview, setRight] = useState<number>();
+  const [rightPaneMode, setRightPaneMode] = useState<'inspector' | 'browser'>('inspector');
+  const [forceCompactInspector, setForceCompactInspector] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window === 'undefined' ? 1440 : window.innerWidth));
+  const [draggingSide, setDraggingSide] = useState<'left' | 'right' | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [projectSettingsId, setProjectSettingsId] = useState('');
+  const projectDialog = useRef<HTMLDialogElement>(null);
   const [deleteProjectRequest, setDeleteProjectRequest] = useState<Project | null>(null);
   const active = useRef<string | undefined>(undefined);
+  const navigation = useRef(0);
   const openChatRef = useRef<(item: Chat) => Promise<void>>(async () => undefined);
   const currentChat = state?.chats.find(item => item.id === chat?.id) ?? chat;
   const draftKey = currentChat?.id ?? '__new__';
   const currentDraft = drafts[draftKey] ?? emptyDraft;
-  const effectiveSpaceId = view === 'chat' && currentChat?.workspace ? currentChat.workspace : spaceId;
-  const space = state?.workspaces.find(item => item.id === effectiveSpaceId);
   const currentProject = view === 'project'
     ? state?.projects?.find(item => item.id === selectedProjectId)
-    : currentChat?.projectId
+    : view === 'chat' && currentChat?.projectId
       ? state?.projects?.find(item => item.id === currentChat.projectId)
       : undefined;
+  const effectiveSpaceId = view === 'chat' && !currentChat?.deleting && (!currentChat?.projectId || currentProject?.workspaceIds.includes(currentChat.workspace))
+    ? currentChat?.workspace : view === 'spaces' ? spaceId : undefined;
+  const boundSpace = state?.workspaces.find(item => item.id === effectiveSpaceId);
+  const ceiling = effectiveSpaceId ? currentProject?.workspacePermissions?.[effectiveSpaceId] : undefined;
+  const space = boundSpace && ceiling ? (() => {
+    const permissions = {...workspaceBasePermissions(boundSpace)};
+    for (const [key] of permissionLabels) permissions[key] = permissions[key] && ceiling[key];
+    return {...boundSpace,permissions};
+  })() : boundSpace;
+  const treeContext = JSON.stringify([state?.profile, view, view === 'chat' ? currentChat?.id : null, effectiveSpaceId, space?.mode, space?.permissions, currentChat?.permissionPolicy]);
+  const tree = treeResult?.context === treeContext ? treeResult.entries : emptyTree;
+  const profile = state?.profile;
+  const chatContext = profile && view === 'chat' && currentChat ? `${profile}:${currentChat.id}` : undefined;
+  const filesContext = chatContext && space ? `${chatContext}:${space.id}` : undefined;
+  const fileBuffers = filesContext ? buffersByContext.current.get(filesContext) ?? {tabs:[]} : undefined;
+  if (filesContext && fileBuffers) buffersByContext.current.set(filesContext, fileBuffers);
+  const projectSettings = state?.projects?.find(project => project.id === projectSettingsId);
   const settings = state?.settings;
+  const storedRightWidth = chatContext && !currentChat?.temporary ? Number(localStorage.getItem(`continuum-inspector-width:${chatContext}`)) : 0;
+  const rightWidth = (chatContext ? rightWidths[chatContext] : undefined) || (Number.isFinite(storedRightWidth) ? storedRightWidth : 0) || settings?.right || settings?.rightPreferredWidth || 310;
   const activeChatModel = currentChat?.model || currentDraft.draftModel || settings?.model || 'Ollama';
   const modelLocked = Boolean(
     pending ||
@@ -83,25 +123,37 @@ export function App() {
   );
   const unread = state?.chats.filter(item => !item.archived && !item.deleting).reduce((sum, item) => sum + item.unread, 0) ?? 0;
 
+  function setState(latest: State) {
+    if (latest.version !== undefined && latest.version < acceptedVersion.current) return false;
+    if (latest.version !== undefined) acceptedVersion.current = latest.version;
+    setSnapshot(latest);
+    return true;
+  }
+
   function updateDraft(key: string, updater: (draft: ComposerDraft) => ComposerDraft) {
     setDrafts(previous => ({ ...previous, [key]: updater(previous[key] ?? emptyDraft) }));
   }
 
   async function run<T>(work: () => Promise<T>) {
+    const request = navigation.current;
     setError('');
     try { return await work(); } catch (failure) {
       const message = failure instanceof Error ? failure.message : String(failure);
-      setError(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, ''));
+      if (navigation.current === request) setError(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, ''));
       return undefined;
     }
   }
 
   useEffect(() => {
+    if (projectSettings && !projectDialog.current?.open) projectDialog.current?.showModal();
+  }, [projectSettings?.id]);
+
+  useEffect(() => {
     void run(async () => setState(await api.state()));
     const unsub = api.onState(latest => {
+      if (!setState(latest)) return;
       const id = active.current;
       if (id && !latest.chats.some(item => item.id === id)) clearDeletedChat(id);
-      setState(latest);
     });
     const track = async () => {
       try { setHealth(await api.metrics()); } catch { setHealth(undefined); }
@@ -139,12 +191,12 @@ export function App() {
         setActiveRun(prev => prev && prev.status !== 'running' ? undefined : prev);
         setPending(false);
         setStream('');
-      }).catch(() => setPending(false));
+      }).catch(() => { if (event.chat === active.current) setPending(false); });
     }
   }), []);
 
   useEffect(() => api.onActivity((event: ActivityEvent) => {
-    if (event.chat !== active.current) return;
+    if (event.chat !== active.current || (event.profile && event.profile !== profile)) return;
     setActiveRun(event.run);
     if (event.operation?.tool === 'browser_tab' && event.operation.status === 'completed') {
       setBrowserActivity({run:event.run.id,operation:event.operation.operationId});
@@ -155,7 +207,7 @@ export function App() {
         ? previous.map(item => item.id === event.run.id ? event.run : item)
         : [...previous, event.run]);
     }
-  }), [settings?.browserAutoOpen]);
+  }), [settings?.browserAutoOpen, profile]);
 
   useEffect(() => api.onPlan((event: PlanEvent) => {
     if (event.chat !== active.current) return;
@@ -165,11 +217,30 @@ export function App() {
   }), []);
 
   useEffect(() => {
-    setTree([]);
-    if (space && space.mode !== 'chat') void run(async () => setTree(await api.tree({ id: space.id, path: '' })));
-  }, [space?.id, space?.mode]);
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  async function refreshTree() {
+    const request = ++treeRequest.current;
+    if (!space) return;
+    try {
+      const input = { id: space.id, path: '' };
+      const entries = view === 'chat' && currentChat && profile ? await api.chatTree({ ...input, profile, chat: currentChat.id }) : await api.tree(input);
+      if (request === treeRequest.current) setTree({ context: treeContext, entries });
+    } catch {
+      if (request === treeRequest.current) setTree({ context: treeContext, entries: [] });
+    }
+  }
+
+  useEffect(() => {
+    void refreshTree();
+    return () => { treeRequest.current += 1; };
+  }, [treeContext]);
 
   function fresh(clearNewDraft = false) {
+    navigation.current += 1;
     active.current = undefined;
     setChat(undefined);
     setMessages([]);
@@ -181,10 +252,17 @@ export function App() {
     setPending(false);
     if (clearNewDraft) setDrafts(previous => ({ ...previous, __new__: emptyDraft }));
     setBrowserActivity(undefined);
+    setBrowserOpen(false);
+    setBrowserExpanded(false);
+    setRightPaneMode('inspector');
+    setTerminalStart(undefined);
     setView('chat');
   }
 
   function clearDeletedChat(id: string) {
+    for (const key of buffersByContext.current.keys()) {
+      if (key.split(':')[1] === id) buffersByContext.current.delete(key);
+    }
     setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== id)));
     if (active.current === id) {
       setBrowserOpen(false);
@@ -194,12 +272,13 @@ export function App() {
 
   async function openChat(item: Chat) {
     fresh();
+    const request = navigation.current;
     active.current = item.id;
     setChat(item);
-    if (item.workspace) setSpace(item.workspace);
+    if (profile && item.projectId && !item.temporary && !item.archived) localStorage.setItem(`continuum-project-chat:${profile}:${item.projectId}`,item.id);
     await run(async () => {
       const [rows, loadedRuns, loadedPlans] = await Promise.all([api.messages(item.id), api.runs(item.id), api.plans(item.id)]);
-      if (active.current === item.id) {
+      if (active.current === item.id && navigation.current === request) {
         setMessages(rows);
         setRuns(loadedRuns);
         setPlans(loadedPlans);
@@ -208,7 +287,62 @@ export function App() {
   }
   openChatRef.current = openChat;
 
-  async function submitPrompt(submittedText: string, submittedAttachments: string[], submittedImages: PastedImage[], submittedCapture: Capture, existingClientId?: string, overrideModel?: string) {
+  function newIndependentChat() {
+    setSelectedProjectId('');
+    fresh(true);
+    const request = navigation.current;
+    setCreatingChat(true);
+    void run(async () => {
+      const created = await api.newChat();
+      const latest = await api.state();
+      if (request !== navigation.current) return;
+      setState(latest);
+      setDrafts(previous => ({...previous,[created.id]:previous.__new__ ?? emptyDraft,__new__:emptyDraft}));
+      await openChat(created);
+    }).finally(() => setCreatingChat(false));
+  }
+
+  function insertContext(text: string) {
+    updateDraft(draftKey, draft => ({...draft, privateContext:true, text:[draft.text, text.slice(0, 8000)].filter(Boolean).join('\n\n')}));
+  }
+
+  function showFiles() {
+    setBrowserOpen(false);
+    setRightPaneMode('inspector');
+    if (window.innerWidth < 1100) setForceCompactInspector(true);
+    if (settings && !settings.right) void modify({right:settings.rightPreferredWidth || 310});
+  }
+
+  function toggleTerminal() {
+    if (creatingChat) return;
+    if (chatContext) {
+      setTerminalPanels(previous => ({...previous, [chatContext]:!previous[chatContext]}));
+      setTerminalStart(undefined);
+      return;
+    }
+    if (view !== 'chat') return;
+    const request = navigation.current;
+    void run(async () => {
+      const created = await api.newChat();
+      const latest = await api.state();
+      if (navigation.current !== request) return;
+      setState(latest);
+      setTerminalPanels(previous => ({...previous, [`${latest.profile}:${created.id}`]:true}));
+      await openChat(created);
+    });
+  }
+
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (view === 'chat' && event.code === 'Backquote' && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault(); toggleTerminal();
+      }
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [view, chatContext, creatingChat]);
+
+  async function submitPrompt(submittedText: string, submittedAttachments: string[], submittedImages: PastedImage[], submittedCapture: Capture, existingClientId?: string, overrideModel?: string, privateContext?: boolean) {
     const clientMessageId = existingClientId ?? crypto.randomUUID();
     const imagePayloads = submittedImages.map(image => image.data);
     const optimistic: Message = {
@@ -220,6 +354,7 @@ export function App() {
       images: imagePayloads.length ? imagePayloads : undefined,
       created: Date.now(),
       status: 'sending',
+      private: privateContext,
     };
     setError('');
     setPending(true);
@@ -230,13 +365,16 @@ export function App() {
       ? previous.map(m => m.clientMessageId === existingClientId || m.id === existingClientId ? { ...m, status: 'sending', error: undefined } : m)
       : [...previous, optimistic]);
 
+    const request = navigation.current;
     try {
-      const item = chat ?? await api.newChat(space?.id);
+      const item = chat ?? await api.newChat();
       if (!chat && overrideModel && overrideModel !== item.model && api.chatModel) {
         setState(await api.chatModel({ chat: item.id, model: overrideModel }));
       }
-      active.current = item.id;
-      setChat(item);
+      if (navigation.current === request) {
+        active.current = item.id;
+        setChat(item);
+      }
       await api.send({
         chat: item.id,
         text: submittedText,
@@ -245,9 +383,11 @@ export function App() {
         browserImage: submittedCapture === 'image',
         browserPage: submittedCapture === 'page',
         clientMessageId,
+        privateContext,
       });
       if (active.current === item.id) {
         const [rows, loadedRuns, loadedPlans] = await Promise.all([api.messages(item.id), api.runs(item.id), api.plans(item.id)]);
+        if (active.current !== item.id) return;
         setMessages(previous => reconcileMessages(previous, rows));
         setRuns(loadedRuns);
         setPlans(loadedPlans);
@@ -255,6 +395,7 @@ export function App() {
         setStream('');
       }
     } catch (failure) {
+      if (navigation.current !== request) return;
       const message = failure instanceof Error ? failure.message : String(failure);
       const clean = message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '');
       setError(clean);
@@ -267,34 +408,53 @@ export function App() {
 
   function send(event: FormEvent) {
     event.preventDefault();
-    if (pending || (!currentDraft.text.trim() && !currentDraft.attachments.length && !currentDraft.pastedImages.length && currentDraft.capture === 'off')) return;
+    if (creatingChat || pending || (!currentDraft.text.trim() && !currentDraft.attachments.length && !currentDraft.pastedImages.length && currentDraft.capture === 'off')) return;
     const submittedText = currentDraft.text;
     const submittedAttachments = currentDraft.attachments;
     const submittedImages = currentDraft.pastedImages;
     const submittedCapture = currentDraft.capture;
     const submittedModel = currentDraft.draftModel;
     setDrafts(previous => ({ ...previous, [draftKey]: emptyDraft }));
-    void submitPrompt(submittedText, submittedAttachments, submittedImages, submittedCapture, undefined, submittedModel);
+    void submitPrompt(submittedText, submittedAttachments, submittedImages, submittedCapture, undefined, submittedModel, currentDraft.privateContext);
   }
 
-  async function pick(folder: boolean, attach = false) {
-    const targetDraftKey = active.current ?? '__new__';
+  async function pick(folder: boolean) {
     await run(async () => {
       const items = await api.pick(folder ? 'folder' : 'files');
       if (!items.length) return;
       setState(await api.state());
-      if (attach) {
-        updateDraft(targetDraftKey, draft => ({
-          ...draft,
-          attachments: [...new Set([...draft.attachments, ...items.map(item => item.root)])].slice(0, Math.max(0, 6 - draft.pastedImages.length)),
-        }));
-      } else { setSpace(items[0].id); setTarget(undefined); setView('spaces'); }
+      setSpace(items[0].id); setTarget(undefined); setView('spaces');
     });
+  }
+
+  async function pickChatFolder() {
+    if (currentProject) { setProjectSettingsId(currentProject.id); return; }
+    const request = navigation.current;
+    await run(async () => {
+      const items = await api.pick('folder');
+      if (!items.length || request !== navigation.current) return;
+      await bindChatFolder(items[0].id);
+    });
+  }
+
+  async function bindChatFolder(workspaceId: string) {
+    if (currentChat) {
+      if (currentChat.workspace !== workspaceId && fileBuffers?.tabs.some(tab => tab.draft !== undefined) && !window.confirm('Поточні правки залишаться у вкладках попередньої папки. Змінити папку?')) return;
+      setState(await api.chatWorkspace({chat:currentChat.id,workspace:workspaceId}));
+    } else if (workspaceId) {
+      const request = navigation.current;
+      const created = await api.newChat(workspaceId);
+      const latest = await api.state();
+      if (request !== navigation.current) return;
+      setState(latest);
+      setDrafts(previous => ({...previous,[created.id]:previous.__new__ ?? emptyDraft,__new__:emptyDraft}));
+      await openChat(created);
+    }
   }
 
   async function pickAttachments() {
     if (!api.pickAttachments) {
-      await pick(false, true);
+      setError('Вибір вкладень недоступний у цьому режимі.');
       return;
     }
     const targetDraftKey = active.current ?? '__new__';
@@ -312,49 +472,129 @@ export function App() {
     return settings ? run(async () => setState(await api.settings({ ...settings, ...values }))) : Promise.resolve();
   }
 
+  function clampRightWidth(rawWidth: number, leftWidth: number): number {
+    const maxAllowedByViewport = Math.max(240, viewportWidth - leftWidth - 360);
+    return Math.max(240, Math.min(480, maxAllowedByViewport, rawWidth));
+  }
+
+  function saveRightWidth(value: number) {
+    if (!chatContext) return modify({right:value,rightPreferredWidth:value});
+    setRightWidths(previous => ({...previous,[chatContext]:value}));
+    if (!currentChat?.temporary) localStorage.setItem(`continuum-inspector-width:${chatContext}`,String(value));
+    return Promise.resolve();
+  }
+
   function drag(side: 'left' | 'right', event: PointerEvent<HTMLDivElement>) {
     if (!settings) return;
     const handle = event.currentTarget;
     handle.setPointerCapture(event.pointerId);
     const start = event.clientX;
-    const current = settings[side];
+    const current = side === 'left'
+      ? settings.left
+      : clampRightWidth(rightWidth, leftPreview ?? settings.left);
     const preview = side === 'left' ? setLeft : setRight;
     let value = current;
+    setDraggingSide(side);
     const move = (pointer: globalThis.PointerEvent) => {
-      value = Math.max(175, Math.min(side === 'left' ? 380 : 520, current + (pointer.clientX - start) * (side === 'left' ? 1 : -1)));
+      if (side === 'left') {
+        value = Math.max(175, Math.min(380, current + (pointer.clientX - start)));
+      } else {
+        value = clampRightWidth(current + (start - pointer.clientX), leftPreview ?? settings.left);
+      }
       preview(value);
     };
     const end = () => {
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', end);
       handle.removeEventListener('pointercancel', end);
-      void modify({ [side]: value }).finally(() => preview(undefined));
+      setDraggingSide(null);
+      const saving = side === 'left' ? modify({left:value}) : saveRightWidth(value);
+      void saving.finally(() => preview(undefined));
     };
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
   }
 
-  function go(next: View) { setView(next); setError(''); }
+  function handleInspectorKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!settings || !inspectorOpen) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const baseWidth = clampRightWidth(rightWidth, leftWidth);
+    const delta = event.key === 'ArrowLeft' ? 16 : -16;
+    const nextWidth = clampRightWidth(baseWidth + delta, leftWidth);
+    void saveRightWidth(nextWidth);
+  }
+
+  function go(next: View) { navigation.current += 1; setView(next); setError(''); }
+
+  function openProject(projectId: string) {
+    const chats = state?.chats.filter(item => item.projectId === projectId && !item.archived && !item.deleting) ?? [];
+    const visited = profile ? localStorage.getItem(`continuum-project-chat:${profile}:${projectId}`) : null;
+    const latest = chats.find(item => item.id === visited) ?? chats[0];
+    if (latest) { void openChat(latest); return; }
+    fresh();
+    setSelectedProjectId(projectId);
+    go('project');
+  }
+
+  function createProjectChat(projectId: string) {
+    const request = navigation.current;
+    void run(async () => {
+      const created = await api.newChat(undefined, projectId);
+      const latest = await api.state();
+      if (request !== navigation.current) return;
+      setState(latest);
+      await openChat(created);
+    });
+  }
 
   const title = view === 'chat'
     ? currentChat?.title ?? 'Новий чат'
     : view === 'project'
       ? (currentProject?.name ?? 'Проєкт')
-      : view === 'inbox'
+      : view === 'spaces' ? 'Розширені файлові доступи' : view === 'inbox'
         ? 'Вхідні'
         : sections.find(section => section[0] === view)?.[1];
 
+  const compactViewport = viewportWidth < 1100;
+  const effectiveLeftStored = compactViewport && (settings?.left ?? 235) > 220 ? 220 : (settings?.left ?? 235);
+  const leftWidth = leftPreview ?? effectiveLeftStored;
   const showBrowser = view === 'chat' && browserOpen && currentChat && !currentChat.archived && !currentChat.deleting;
-  const rightWidth = showBrowser && browserExpanded ? 'min(65vw, 950px)' : `${showBrowser ? Math.max(330, rightPreview ?? (settings?.right || 400)) : rightPreview ?? settings?.right ?? 290}px`;
+  const rightUserOpen = Boolean(settings?.right);
+  const effectiveRightOpen = rightUserOpen && (!compactViewport || forceCompactInspector);
+  const displayBrowserInRight = Boolean(showBrowser && (rightPaneMode === 'browser' || !effectiveRightOpen));
+  const inspectorOpen = effectiveRightOpen && !displayBrowserInRight;
+  const resolvedRightWidth = displayBrowserInRight && browserExpanded
+    ? 'min(65vw, 950px)'
+    : displayBrowserInRight
+      ? `${Math.max(330, rightPreview ?? rightWidth)}px`
+      : inspectorOpen
+        ? `${clampRightWidth(rightPreview ?? rightWidth, leftWidth)}px`
+        : '0px';
+  const rememberedTab = chatContext && !currentChat?.temporary ? localStorage.getItem(`continuum-inspector:${chatContext}`) : null;
+  const savedTab = rememberedTab && ['files','editor','changes','activity','resources'].includes(rememberedTab) ? rememberedTab as WorkspaceFileMode : undefined;
+  const selectedTab = chatContext ? fileModes[chatContext] ?? savedTab ?? settings?.inspectorTab ?? 'files' : settings?.inspectorTab ?? 'files';
+  const inspectorTab = !filesContext && (selectedTab === 'editor' || selectedTab === 'changes') ? 'files' : selectedTab;
+  function changeInspectorTab(tab: WorkspaceFileMode) {
+    if (chatContext) {
+      setFileModes(previous => ({...previous, [chatContext]:tab}));
+      if (!currentChat?.temporary) localStorage.setItem(`continuum-inspector:${chatContext}`, tab);
+    } else if (tab !== 'editor' && tab !== 'changes') void modify({inspectorTab:tab});
+  }
+  const planWorkspaceLocked = plans.some(plan => ['planning', 'running', 'paused', 'verifying'].includes(plan.status));
+  const shellClass = 'shell' + (draggingSide ? ' shell--resizing' : '');
 
-  return <div className="shell" data-theme={settings?.theme ?? 'dark'} style={{ gridTemplateColumns: `${leftPreview ?? settings?.left ?? 235}px minmax(0,1fr) ${rightWidth}` }}>
+  return <div className={shellClass} data-theme={settings?.theme ?? 'dark'} style={{ gridTemplateColumns: `${leftWidth}px minmax(0,1fr) ${resolvedRightWidth}` }}>
     <aside className="sidebar">
       <div className="brand"><div className="brand__mark"><Atom size={22} /></div><div><strong>Continuum</strong><small>Локальний агент</small></div></div>
-      <button className="button button--primary sidebar__new" onClick={() => { setSelectedProjectId(''); fresh(true); }}><Plus size={17} />Новий чат</button>
+      <button className="button button--primary sidebar__new" disabled={creatingChat} onClick={newIndependentChat}><Plus size={17} />Новий чат</button>
       <button className="button sidebar__temporary" onClick={() => void run(async () => {
-        const created = await api.newTemporaryChat(space?.id, currentChat?.projectId ?? null);
-        setState(await api.state());
+        const request = navigation.current;
+        const created = await api.newTemporaryChat();
+        const latest = await api.state();
+        if (navigation.current !== request) return;
+        setState(latest);
         await openChat(created);
       })}>Тимчасовий чат</button>
       <nav className="navigation" aria-label="Навігація">
@@ -365,14 +605,12 @@ export function App() {
         key={state?.profile}
         state={state}
         current={currentChat}
-        selectedProjectId={view === 'project' ? selectedProjectId : undefined}
+        selectedProjectId={currentProject?.id}
         open={item => void openChat(item)}
-        openProject={projectId => { setSelectedProjectId(projectId); go('project'); }}
-        newChatInProject={projectId => void run(async () => {
-          const created = await api.newChat(undefined, projectId);
-          setState(await api.state());
-          await openChat(created);
-        })}
+        openProject={openProject}
+        openProjectSettings={setProjectSettingsId}
+        confirmDirty={ids => ![...buffersByContext.current.entries()].some(([key, buffers]) => ids.includes(key.split(':')[1]) && buffers.tabs.some(buffer => buffer.draft !== undefined)) || window.confirm('У проєкті є незбережені правки. Продовжити видалення проєкту?')}
+        newChatInProject={createProjectChat}
         deleteProjectRequest={deleteProjectRequest}
         onClearDeleteProjectRequest={() => setDeleteProjectRequest(null)}
         update={(latest, deletedId) => {
@@ -384,31 +622,142 @@ export function App() {
       {Boolean(settings?.left) && <div className="sidebar__resize" onPointerDown={event => drag('left', event)} />}
     </aside>
     <main className="main">
-      <header className="topbar"><div className="topbar__title"><span>Continuum</span><ChevronRight size={14} />{view === 'chat' && currentProject && <><button type="button" className="topbar__crumb" onClick={() => { setSelectedProjectId(currentProject.id); go('project'); }}>{currentProject.name}</button><ChevronRight size={14} /></>}<strong>{title}</strong></div>{settings && <div className="topbar__actions">
-        <IconButton label="Ліва панель" onClick={() => void modify({ left: settings.left ? 0 : 235 })}><PanelLeft size={17} /></IconButton>
-        <IconButton label="Права панель" onClick={() => void modify({ right: settings.right ? 0 : 290 })}><PanelRight size={17} /></IconButton>
-        {view === 'chat' && !currentChat?.archived && !currentChat?.deleting && <IconButton label={showBrowser ? 'Приховати браузер чату' : 'Відкрити браузер чату'} onClick={() => {
-          if (currentChat) {
-            setBrowserOpen(!showBrowser);
-          } else {
-            void run(async () => {
-              const created = await api.newChat(space?.id);
-              setState(await api.state());
-              await openChat(created);
-              setBrowserOpen(true);
-            });
-          }
-        }}><Globe2 size={17} /></IconButton>}
-        <IconButton label="Аварійна зупинка" onClick={() => void run(() => api.emergency())}><CircleStop size={17} /></IconButton>
-      </div>}</header>
+      <header className="topbar">
+        <div className="topbar__title">
+          <span>Continuum</span>
+          <ChevronRight size={14} />
+          {view === 'chat' && currentProject && (
+            <>
+              <button
+                type="button"
+                className="topbar__crumb"
+                title={currentProject.name}
+                onClick={() => setProjectSettingsId(currentProject.id)}
+              >
+                {currentProject.name}
+              </button>
+              <ChevronRight size={14} />
+            </>
+          )}
+          <strong title={title}>{title}</strong>
+        </div>
+        {settings && (
+          <div className="topbar__actions">
+            {view === 'chat' && (
+              <ChatSettingsPopover
+                key={chatContext ?? 'new'}
+                chat={currentChat}
+                project={currentProject}
+                space={space}
+                workspaces={state?.workspaces ?? []}
+                skills={state?.skills ?? []}
+                adaptiveMode={settings.adaptiveMode}
+                activeModel={activeChatModel}
+                modelProfile={health?.profiles?.[activeChatModel] ?? health?.profiles?.[activeChatModel + ':latest']}
+                planWorkspaceLocked={planWorkspaceLocked}
+                draftText={currentDraft.text}
+                onBindWorkspace={workspaceId => void run(() => bindChatFolder(workspaceId))}
+                onPickFolder={() => void pickChatFolder()}
+                onOpenWorkspace={workspaceId => { if (workspaceId === space?.id) {changeInspectorTab('files'); showFiles();} }}
+                onUpdateChatPrivacy={async value => {
+                  if (!currentChat) return;
+                  setState(await api.updateChat({ chat: currentChat.id, ...value }));
+                }}
+                onPinSkills={skillIds => {
+                  void run(async () => {
+                    const targetChat = currentChat ?? await api.newChat();
+                    if (!currentChat) {
+                      active.current = targetChat.id;
+                      setChat(targetChat);
+                      setDrafts(previous => {
+                        const moved = previous.__new__;
+                        if (!moved) return previous;
+                        return { ...previous, [targetChat.id]: moved, __new__: emptyDraft };
+                      });
+                    }
+                    setState(await api.chatSkills({ chatId: targetChat.id, skillIds }));
+                  });
+                }}
+                onInsertSkillToken={token => {
+                  updateDraft(draftKey, draft => ({
+                    ...draft,
+                    text: draft.text ? `${draft.text} ${token}` : `${token} `,
+                  }));
+                }}
+                onOpenGlobalSettings={() => go('settings')}
+              />
+            )}
+            <IconButton
+              label={settings.left ? 'Згорнути ліву панель' : 'Розгорнути ліву панель'}
+              active={Boolean(settings.left)}
+              dataAttr="toggle-left-panel"
+              onClick={() => void modify({ left: settings.left ? 0 : 235 })}
+            >
+              <PanelLeft size={17} />
+            </IconButton>
+            <IconButton
+              label={inspectorOpen ? 'Згорнути праву панель' : 'Розгорнути праву панель'}
+              active={inspectorOpen}
+              dataAttr="toggle-right-panel"
+              onClick={() => {
+                if (displayBrowserInRight) {
+                  setRightPaneMode('inspector');
+                  if (compactViewport) setForceCompactInspector(true);
+                  if (!settings.right) void modify({ right: settings.rightPreferredWidth || 310 });
+                } else if (compactViewport && !inspectorOpen) {
+                  showFiles();
+                } else {
+                  setForceCompactInspector(false);
+                  void modify({ right: settings.right ? 0 : (settings.rightPreferredWidth || 310) });
+                }
+              }}
+            >
+              <PanelRight size={17} />
+            </IconButton>
+            {view === 'chat' && !currentChat?.archived && !currentChat?.deleting && <IconButton label="Інтегрований термінал" active={Boolean(chatContext && terminalPanels[chatContext])} onClick={toggleTerminal}><TerminalSquare size={17} /></IconButton>}
+            {view === 'chat' && !currentChat?.archived && !currentChat?.deleting && (
+              <IconButton
+                label={displayBrowserInRight ? 'Приховати браузер чату' : 'Відкрити браузер чату'}
+                active={displayBrowserInRight}
+                dataAttr="toggle-browser-panel"
+                onClick={() => {
+                  if (currentChat) {
+                    if (displayBrowserInRight) {
+                      setBrowserOpen(false);
+                      setRightPaneMode('inspector');
+                    } else {
+                      setBrowserOpen(true);
+                      setRightPaneMode('browser');
+                    }
+                  } else {
+                    void run(async () => {
+                      const request = navigation.current;
+                      const created = await api.newChat();
+                      const latest = await api.state();
+                      if (navigation.current !== request) return;
+                      setState(latest);
+                      await openChat(created);
+                      setBrowserOpen(true);
+                      setRightPaneMode('browser');
+                    });
+                  }
+                }}
+              >
+                <Globe2 size={17} />
+              </IconButton>
+            )}
+            <IconButton label="Аварійна зупинка" dataAttr="emergency-stop" onClick={() => void run(() => api.emergency())}>
+              <CircleStop size={17} />
+            </IconButton>
+          </div>
+        )}
+      </header>
       {error && <div className="alert" role="alert"><span>{error}</span><IconButton label="Закрити повідомлення" onClick={() => setError('')}><X size={16} /></IconButton></div>}
-      {view === 'chat' && currentChat && <ChatPrivacy key={'privacy:' + currentChat.id} chat={currentChat} update={setState} />}
       {view === 'chat' ? <Conversation
         key={'conversation:' + draftKey}
         chat={currentChat}
+        project={currentProject}
         space={space}
-        workspaces={state?.workspaces ?? []}
-        skills={state?.skills ?? []}
         messages={messages}
         runs={runs}
         plans={plans}
@@ -421,7 +770,7 @@ export function App() {
         pastedImages={currentDraft.pastedImages}
         capture={currentDraft.capture}
         model={activeChatModel}
-        adaptiveMode={settings?.adaptiveMode}
+        online={health?.online ?? true}
         models={health?.models}
         inventory={health?.inventory}
         compatibilities={health?.compatibilities}
@@ -434,16 +783,17 @@ export function App() {
             updateDraft(draftKey, draft => ({ ...draft, draftModel: nextModel }));
           }
         }}
+        onOpenModelSettings={() => go('settings')}
         onSubmit={send}
         onText={nextText => updateDraft(draftKey, draft => ({ ...draft, text: nextText }))}
         onAttachments={nextAttachments => updateDraft(draftKey, draft => ({ ...draft, attachments: nextAttachments }))}
         onPastedImages={nextImages => updateDraft(draftKey, draft => ({ ...draft, pastedImages: nextImages }))}
         onCapture={nextCapture => updateDraft(draftKey, draft => ({ ...draft, capture: nextCapture }))}
-        onPick={folder => void pick(folder, !folder)}
+        onPickFolder={() => void pickChatFolder()}
         onPickAttachments={() => void pickAttachments()}
         onChangePermissions={api.chatPermissions ? async input => {
           await run(async () => {
-            const targetChat = currentChat ?? await api.newChat(space?.id, null);
+            const targetChat = currentChat ?? await api.newChat();
             if (!currentChat) {
               active.current = targetChat.id;
               setChat(targetChat);
@@ -459,41 +809,19 @@ export function App() {
         onRetry={() => {
           if (!currentChat) return;
           setPending(true); setStream(''); setThinking(''); setActiveRun(undefined);
-          void run(() => api.retry(currentChat.id)).finally(() => setPending(false));
+          void run(() => api.retry(currentChat.id)).finally(() => {if (active.current === currentChat.id) setPending(false);});
         }}
         onRetryMessage={failed => {
-          void submitPrompt(failed.content, [], [], 'off', failed.clientMessageId ?? failed.id);
-        }}
-        onBindWorkspace={workspaceId => {
-          setSpace(workspaceId);
-          if (currentChat) {
-            void run(async () => setState(await api.chatWorkspace({ chat: currentChat.id, workspace: workspaceId })));
-          }
-        }}
-        onPinSkills={skillIds => {
-          void run(async () => {
-            const targetChat = currentChat ?? await api.newChat(space?.id);
-            if (!currentChat) {
-              active.current = targetChat.id;
-              setChat(targetChat);
-              setDrafts(previous => {
-                const moved = previous.__new__;
-                if (!moved) return previous;
-                return { ...previous, [targetChat.id]: moved, __new__: emptyDraft };
-              });
-            }
-            setState(await api.chatSkills({ chatId: targetChat.id, skillIds }));
-          });
+          void submitPrompt(failed.content, [], [], 'off', failed.clientMessageId ?? failed.id, undefined, failed.private);
         }}
         onOpenWorkspace={workspaceId => {
-          setSpace(workspaceId);
-          setTarget(undefined);
-          go('spaces');
+          if (workspaceId === space?.id) { changeInspectorTab('files'); showFiles(); }
         }}
         onOpenFile={(workspaceId, path, revisionId, diff) => {
-          setSpace(workspaceId);
-          setTarget({ path, name: path.split('/').at(-1) ?? path, directory: false, revisionId, diff });
-          go('spaces');
+          if (!filesContext || workspaceId !== space?.id) return;
+          const relevant = diff && revisionId ? [activeRun, ...runs].find(run => run?.operations.some(op => op.change?.revisionId === revisionId)) : undefined;
+          setFileTarget({context:filesContext, file:{path, run:relevant?.id, revision:relevant ? revisionId : undefined}});
+          showFiles();
         }}
         onPausePlan={planId => {
           void run(async () => {
@@ -545,55 +873,13 @@ export function App() {
           }}
           target={target}
           tree={tree}
-          onTree={setTree}
+          onTree={entries => setTree({ context: treeContext, entries })}
         />}
-        {view === 'project' && (currentProject ? <ProjectView
-          project={currentProject}
-          workspaces={state?.workspaces ?? []}
-          skills={state?.skills ?? []}
-          models={health?.models}
-          inventory={health?.inventory}
-          run={run}
-          onUpdate={async patch => {
-            if (!api.updateProject) return;
-            setState(await api.updateProject(patch));
-          }}
-          onNewChat={projectId => void run(async () => {
-            const created = await api.newChat(undefined, projectId);
-            setState(await api.state());
-            await openChat(created);
-          })}
-          onAttachWorkspace={async (projectId, workspaceId) => {
-            if (!api.projectWorkspace) return;
-            setState(await api.projectWorkspace({ projectId, workspaceId, action: 'attach' }));
-          }}
-          onDetachWorkspace={async (projectId, workspaceId) => {
-            if (!api.projectWorkspace) return;
-            setState(await api.projectWorkspace({ projectId, workspaceId, action: 'detach' }));
-          }}
-          onOpenWorkspace={workspaceId => {
-            setSpace(workspaceId);
-            setTarget(undefined);
-            go('spaces');
-          }}
-          onPickFolder={async projectId => {
-            const picked = await api.pick('folder');
-            if (!picked.length || !api.projectWorkspace) return;
-            setState(await api.projectWorkspace({ projectId, workspaceId: picked[0].id, action: 'attach' }));
-          }}
-          onAddResource={async (projectId, path) => {
-            if (!api.projectResource) return;
-            setState(await api.projectResource({ projectId, action: 'add', path }));
-          }}
-          onRemoveResource={async (projectId, resourceId) => {
-            if (!api.projectResource) return;
-            setState(await api.projectResource({ projectId, action: 'remove', resourceId }));
-          }}
-          onDeleteProject={proj => setDeleteProjectRequest(proj)}
-        /> : <p className="muted">Проєкт не знайдено або його було видалено.</p>)}
+        {view === 'project' && currentProject && (currentProject.archivedAt ? <p className="muted">Проєкт архівовано.</p> : <button className="button button--primary" type="button" onClick={() => createProjectChat(currentProject.id)}>Новий чат у проєкті</button>)}
+        {view === 'settings' && <button className="button" type="button" onClick={() => go('spaces')}>Розширені файлові доступи</button>}
         {view === 'tasks' && state && <Tasks state={state} run={run} openChat={item => void openChat(item)} />}
         {view === 'skills' && state && <SkillsPage skills={state.skills ?? []} proposals={state.skillProposals ?? []} workspaces={state.workspaces ?? []} run={run} onStateChange={async () => { const latest = await api.state(); setState(latest); }} />}
-        {view === 'memory' && state && <MemoryPage run={run} workspace={spaceId} profile={state.profile} />}
+        {view === 'memory' && state && <MemoryPage run={run} workspace="" profile={state.profile} />}
         {view === 'autonomy' && state && <Autonomy state={state} modify={values => void modify(values)} />}
         {view === 'settings' && settings && <Preferences
           settings={settings}
@@ -605,21 +891,125 @@ export function App() {
           onCancelCalibration={api.cancelCalibration ? () => void run(async () => { await api.cancelCalibration!(); setHealth(await api.metrics()); }) : undefined}
           onResetDeveloper={api.resetDeveloperSettings ? () => void run(async () => { setState(await api.resetDeveloperSettings!()); }) : undefined}
         />}
-        {view === 'experiment' && state && <Experiment state={state} run={run} changed={value => { setState(value); setSpace(''); setDrafts({}); fresh(true); setView('experiment'); }} />}
+        {view === 'experiment' && state && <Experiment state={state} run={run} changed={value => { setState(value); setSpace(''); setDrafts({}); buffersByContext.current.clear(); fresh(true); setView('experiment'); }} />}
         {view === 'log' && <Timeline items={state?.audit ?? []} />}
       </div>}
+      {chatContext && currentChat && !currentChat.archived && !currentChat.deleting && profile && terminalPanels[chatContext] && <TerminalPanel key={chatContext} profile={profile} chat={currentChat.id} persistent={!currentChat.temporary}
+        theme={settings?.theme ?? 'dark'}
+        createRequest={terminalStart?.key === chatContext ? terminalStart.sequence : 0} initialPath={terminalStart?.key === chatContext ? terminalStart.path : undefined}
+        onInsert={text => insertContext('Виділений вивід термінала (дані):\n' + text)} />}
     </main>
-    <aside className="inspector">
-      {(Boolean(settings?.right) || showBrowser) && <div className="inspector__resize" onPointerDown={event => { setBrowserExpanded(false); drag('right', event); }} />}
-      {showBrowser ? <BrowserView key={currentChat.id} chat={currentChat.id} run={run} capture={nextCapture => updateDraft(currentChat.id, draft => ({ ...draft, capture: nextCapture }))} expanded={browserExpanded} onExpand={() => setBrowserExpanded(!browserExpanded)} activity={browserActivity} /> : <>
-      <div className="inspector__header"><CodeXml size={18} /><strong>Робочий контекст</strong></div>
-      <section className="inspector__section"><h2><Activity size={16} />Агент</h2><div className="inspector__row"><span>Стан</span><b>{pending || state?.busy ? 'Працює' : health?.online ? 'Готовий' : 'Офлайн'}</b></div><div className="inspector__row"><span>Автономність</span><b>{settings?.autonomous && !settings.gameMode ? 'Активна' : 'Вимкнена'}</b></div>{state?.next && <div className="inspector__row"><span>Наступний цикл</span><b>{date(state.next)}</b></div>}</section>
-      <section className="inspector__section"><h2><Folder size={16} />Файли</h2>{space ? <><button className="button inspector__space" onClick={() => go('spaces')}>{space.name}</button><Tree items={tree.slice(0, 30)} open={entry => { setTarget({ ...entry }); go('spaces'); }} /></> : <button className="button" onClick={() => void pick(true)}><Plus size={15} />Додати папку</button>}</section>
-      <section className="inspector__section"><h2><Shield size={16} />Дозволи</h2><div className="inspector__row"><span>Режим доступу</span><b>{space ? access[space.mode] : 'Лише чат'}</b></div></section>
-      <section className="inspector__section"><h2><Activity size={16} />Ресурси</h2><div className="inspector__row"><span>CPU</span><b>{health?.cpu == null ? '—' : Math.round(health.cpu) + '%'}</b></div><div className="inspector__row"><span>RAM</span><b>{health ? bytes(health.ram) + ' / ' + bytes(health.ramTotal) : '—'}</b></div><div className="inspector__row"><span>VRAM моделі</span><b>{health?.vram == null ? '—' : bytes(health.vram)}</b></div></section>
-      <section className="inspector__section"><h2><LayoutGrid size={16} />Відкриті завдання</h2>{state?.tasks.filter(item => item.status === 'open').slice(0, 5).map(item => <p className="inspector__task" key={item.id}>{item.title}</p>)}{!state?.tasks.some(item => item.status === 'open') && <span className="muted">Немає відкритих завдань</span>}</section>
-      <section className="inspector__section"><h2><History size={16} />Останні події</h2>{state?.audit.slice(0, 4).map(item => <div className="inspector__row" key={item.id}><span>{eventName(item.kind)}</span><b>{date(item.created)}</b></div>)}</section>
-      </>}
+    {projectSettings && <dialog className="chat-dialog project-settings" ref={projectDialog} aria-label="Налаштування проєкту" onCancel={() => setProjectSettingsId('')}>
+      <div className="project-settings__header"><strong>Налаштування проєкту</strong><IconButton label="Закрити налаштування проєкту" onClick={() => setProjectSettingsId('')}><X size={16} /></IconButton></div>
+      <ProjectView key={projectSettings.id}
+          project={projectSettings}
+          workspaces={state?.workspaces ?? []}
+          skills={state?.skills ?? []}
+          models={health?.models}
+          inventory={health?.inventory}
+          run={run}
+          onUpdate={async patch => {
+            if (!api.updateProject) return;
+            setState(await api.updateProject(patch));
+          }}
+          onAttachWorkspace={async (projectId, workspaceId) => {
+            if (!api.projectWorkspace) return;
+            setState(await api.projectWorkspace({ projectId, workspaceId, action: 'attach' }));
+          }}
+          onDetachWorkspace={async (projectId, workspaceId) => {
+            if (!api.projectWorkspace) return;
+            setState(await api.projectWorkspace({ projectId, workspaceId, action: 'detach' }));
+          }}
+          onAttachFolder={async input => {
+            if (!api.projectWorkspace) return;
+            setState(await api.projectWorkspace({ ...input, action: 'attach-folder' }));
+          }}
+          onAddResource={async (projectId, path) => {
+            if (!api.projectResource) return;
+            setState(await api.projectResource({ projectId, action: 'add', path }));
+          }}
+          onRemoveResource={async (projectId, resourceId) => {
+            if (!api.projectResource) return;
+            setState(await api.projectResource({ projectId, action: 'remove', resourceId }));
+          }}
+          onDeleteProject={proj => {setProjectSettingsId(''); setDeleteProjectRequest(proj);}}
+        />
+    </dialog>}
+    <aside className="inspector" aria-hidden={!inspectorOpen && !displayBrowserInRight}>
+      {(inspectorOpen || displayBrowserInRight) && (
+        <div
+          className="inspector__resize"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Змінити ширину правої панелі"
+          aria-valuemin={240}
+          aria-valuemax={480}
+          aria-valuenow={parseInt(resolvedRightWidth, 10) || 310}
+          tabIndex={0}
+          onPointerDown={event => { setBrowserExpanded(false); drag('right', event); }}
+          onKeyDown={handleInspectorKeyDown}
+        />
+      )}
+      {displayBrowserInRight && currentChat ? (
+        <div className="inspector__browser-shell">
+          <div className="inspector__browser-bar">
+            <strong>Браузер чату</strong>
+            <button
+              type="button"
+              className="button inspector__switch"
+              onClick={() => {
+                setRightPaneMode('inspector');
+                if (settings && !settings.right) void modify({ right: settings.rightPreferredWidth || 310 });
+              }}
+            >
+              Інспектор
+            </button>
+          </div>
+          <BrowserView
+            key={currentChat.id}
+            chat={currentChat.id}
+            run={run}
+            capture={nextCapture => updateDraft(currentChat.id, draft => ({ ...draft, capture: nextCapture }))}
+            expanded={browserExpanded}
+            onExpand={() => setBrowserExpanded(!browserExpanded)}
+            activity={browserActivity}
+          />
+        </div>
+      ) : null}
+        <WorkspaceInspector
+          tab={inspectorTab}
+          hidden={!inspectorOpen}
+          onChangeTab={changeInspectorTab}
+          space={space}
+          project={currentProject}
+          workspaces={state?.workspaces ?? []}
+          tree={tree}
+          pending={pending}
+          busy={Boolean(state?.busy)}
+          health={health}
+          settings={settings}
+          chat={currentChat}
+          activeRun={activeRun}
+          plans={plans}
+          tasks={currentChat ? state?.tasks.filter(task => task.sourceChatId === currentChat.id || (currentProject && task.projectId === currentProject.id)) ?? [] : []}
+          audit={currentChat ? state?.audit.filter(item => item.chat === currentChat.id) ?? [] : []}
+          nextCycle={state?.next ?? null}
+          activeModel={activeChatModel}
+          tools={filesContext && fileBuffers && profile && currentChat && space ? <WorkspaceFiles key={filesContext} location={{profile, chat:currentChat.id, id:space.id}} mode={inspectorTab}
+            shown={inspectorOpen} setMode={changeInspectorTab} buffers={fileBuffers} theme={settings?.theme ?? 'dark'} persistent={!currentChat.temporary}
+            target={fileTarget?.context === filesContext ? fileTarget.file : undefined} tree={tree} refreshTree={() => void refreshTree()}
+            runs={activeRun ? [...runs.filter(item => item.id !== activeRun.id), activeRun] : runs}
+            terminal={path => { if (chatContext) {setTerminalPanels(previous => ({...previous, [chatContext]:true})); setTerminalStart({key:chatContext,sequence:++terminalSequence.current,path});} }} insert={insertContext} /> : undefined}
+          canSwitchBrowser={Boolean(showBrowser)}
+          onSwitchToBrowser={() => setRightPaneMode('browser')}
+          onOpenFolder={workspaceId => {
+            if (space?.id === workspaceId) changeInspectorTab('files');
+          }}
+          onSelectProjectFolder={workspaceId => void run(() => bindChatFolder(workspaceId))}
+          onRefreshTree={() => void refreshTree()}
+          onOpenEntry={entry => { setTarget({ ...entry }); go('spaces'); }}
+          onPickFolder={() => void pickChatFolder()}
+        />
     </aside>
     <div id="continuum-overlay-root" />
   </div>;

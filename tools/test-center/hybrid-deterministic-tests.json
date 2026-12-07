@@ -1,0 +1,54 @@
+{
+  "name": "Hybrid UI/UX — Deterministic",
+  "description": "Детермінована регресійна перевірка консолідованого UI/UX (Chat Header, ChatSettingsPopover, Composer, ModelSelector, PermissionSelector, WorkspaceInspector, Overlay, Responsive, Accessibility), проєктів, міграції вкладень, прав, ресурсів і ізоляції фону без Ollama.",
+  "include": [
+    {
+      "file": "tsconfig.json"
+    },
+    {
+      "file": "package.json"
+    },
+    {
+      "file": "tests/unit/hybrid-ui-presentation.test.ts"
+    },
+    {
+      "file": "tests/e2e/hybrid-ui-ux.spec.ts"
+    },
+    {
+      "file": "tests/unit/project-creation-migration.test.ts"
+    },
+    {
+      "file": "tests/unit/project-management.test.ts"
+    },
+    {
+      "file": "tests/e2e/project-ux-overlay.spec.ts"
+    },
+    {
+      "file": "tests/unit/background-isolation.test.ts"
+    },
+    {
+      "file": "tests/unit/resource-management.test.ts"
+    },
+    {
+      "file": "tests/e2e/resource-management.spec.ts"
+    },
+    {
+      "file": "tests/unit/chat-lifecycle.test.ts"
+    },
+    {
+      "file": "tests/unit/storage.test.ts"
+    },
+    {
+      "file": "tests/unit/desktop-ux.test.ts"
+    },
+    {
+      "file": "tests/unit/deterministic-agent-execution.test.ts"
+    },
+    {
+      "file": "tools/test-center/tests/registry.test.ts"
+    },
+    {
+      "file": "tools/test-center/tests/test-center.test.ts"
+    }
+  ]
+}

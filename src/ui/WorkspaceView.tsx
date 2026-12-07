@@ -9,8 +9,21 @@ const Editor = lazy(() => import('./Editor'));
 
 export type FileTarget = Entry & { revisionId?: string; diff?: boolean };
 
-export function Tree({ items, open }: { items: Entry[]; open: (entry: Entry) => void }) {
-  return <div className="tree">{items.map(entry => <button type="button" key={entry.path} className="tree__row" onClick={() => open(entry)}>{entry.directory ? <Folder size={15} /> : <File size={15} />}<span>{entry.name}</span>{entry.directory && <ChevronRight size={13} />}</button>)}</div>;
+export function Tree({ items, open, select, statuses, expanded }: {
+  items: Entry[]; open: (entry: Entry) => void; select?: (entry: Entry) => void;
+  statuses?: Map<string, {activity?:string; git?:string}>; expanded?: ReadonlySet<string>;
+}) {
+  return <div className="tree">{items.map(entry => {
+    const status = statuses?.get(entry.path);
+    const isExpanded = expanded && entry.directory ? expanded.has(entry.path) : undefined;
+    const indent = expanded ? Math.min(5,entry.path.split('/').length - 1) * 12 : 0;
+    const description = [status?.git ? `Статус Git: ${status.git}` : undefined, status?.activity].filter(Boolean).join('. ');
+    return <button type="button" key={entry.path} className="tree__row" aria-label={entry.name} aria-description={description || undefined} aria-expanded={isExpanded} style={indent ? {marginInlineStart:indent} : undefined}
+      onClick={() => open(entry)} onContextMenu={select ? event => {event.preventDefault(); select(entry);} : undefined}>
+      {entry.directory ? <Folder size={15} /> : <File size={15} />}<span>{entry.name}</span>{status?.git && <small aria-hidden="true">{status.git}</small>}
+      {status?.activity && <small aria-hidden="true">{status.activity}</small>}{entry.directory && <ChevronRight size={13} className={isExpanded ? 'tree__chevron--expanded' : undefined} />}
+    </button>;
+  })}</div>;
 }
 
 export function WorkspaceView({
@@ -55,6 +68,7 @@ export function WorkspaceView({
   const [activeLogId, setActiveLogId] = useState<string>();
   const [legacyAudit, setLegacyAudit] = useState<LegacyWorkspaceClassification[]>();
   const [selectedLegacy, setSelectedLegacy] = useState<string[]>([]);
+  const [selectedExplicitFiles, setSelectedExplicitFiles] = useState<string[]>([]);
 
   const effective = space ? (space.permissions ?? permissionsForMode(space.mode, Boolean(space.directory))) : undefined;
   const allowRead = Boolean(effective?.read);
@@ -93,28 +107,52 @@ export function WorkspaceView({
   );
 
   return <>
-    <div className="toolbar"><button className="button button--primary" onClick={() => pick(true)}><Folder size={16} />Додати папку</button><button className="button" onClick={() => pick(false)}><File size={16} />Додати файли</button>{api.legacyWorkspaceAudit && <button type="button" className="button" onClick={() => void run(async () => { const rows = await api.legacyWorkspaceAudit!(); setLegacyAudit(rows); setSelectedLegacy(rows.filter(r => r.kind === 'attachment_artifact').map(r => r.workspaceId)); })}>Перевірити застарілі вкладення</button>}</div>
-    {legacyAudit && (
+    <div className="toolbar"><button className="button button--primary" onClick={() => pick(true)}><Folder size={16} />Додати папку</button><button className="button" onClick={() => pick(false)}><File size={16} />Додати файли</button>{api.legacyWorkspaceAudit && <button type="button" className="button" onClick={() => void run(async () => { const rows = await api.legacyWorkspaceAudit!(); setLegacyAudit(rows); setSelectedLegacy(rows.filter(r => r.kind === 'attachment_artifact').map(r => r.workspaceId)); setSelectedExplicitFiles([]); })}>Перевірити застарілі вкладення</button>}</div>
+    {legacyAudit && (() => {
+      const legacyCandidates = legacyAudit.filter(r => r.kind === 'attachment_artifact' || r.kind === 'ambiguous');
+      return (
       <div className="card workspace__legacy">
         <div className="card__heading">
           <strong>Аудит застарілих записів просторів</strong>
-          <small>Файли на диску не видаляються — приховується лише помилкова категорія «Робочий простір» для вкладень.</small>
+          <small>Файли на диску не видаляються — приховується лише помилкова категорія «Робочий простір» або підтверджується окремий файловий ресурс.</small>
         </div>
-        {legacyAudit.filter(r => r.kind === 'attachment_artifact').length === 0 ? (
-          <p className="muted">Застарілих вкладень, записаних як робочі простори, не виявлено.</p>
+        {legacyCandidates.length === 0 ? (
+          <p className="muted">Застарілих вкладень або неоднозначних файлових записів, записаних як робочі простори, не виявлено.</p>
         ) : <>
           <div className="project-view__list">
-            {legacyAudit.filter(r => r.kind === 'attachment_artifact').map(row => (
-              <label className="card--row" key={row.workspaceId}>
-                <input
-                  type="checkbox"
-                  checked={selectedLegacy.includes(row.workspaceId)}
-                  onChange={event => {
-                    setSelectedLegacy(prev => event.target.checked ? [...prev, row.workspaceId] : prev.filter(id => id !== row.workspaceId));
-                  }}
-                />
-                <span><strong>{row.name}</strong> · {row.root}{row.referencedByActivePlan ? ' (активний план — спочатку завершіть або призупиніть)' : ''}</span>
-              </label>
+            {legacyCandidates.map(row => (
+              <div className="workspace__legacy-item" key={row.workspaceId}>
+                <label className="card--row">
+                  <input
+                    type="checkbox"
+                    checked={selectedLegacy.includes(row.workspaceId)}
+                    onChange={event => {
+                      const checked = event.target.checked;
+                      setSelectedLegacy(prev => checked ? [...prev, row.workspaceId] : prev.filter(id => id !== row.workspaceId));
+                      if (checked) setSelectedExplicitFiles(prev => prev.filter(id => id !== row.workspaceId));
+                    }}
+                  />
+                  <span>
+                    <strong>{row.name}</strong> ({row.kind === 'ambiguous' ? 'потрібне ручне підтвердження' : 'вкладення'}) · {row.root}
+                    {row.reason ? ` — ${row.reason}` : ''}
+                    {row.referencedByActivePlan ? ' (активний план — спочатку завершіть або призупиніть)' : ''}
+                  </span>
+                </label>
+                {row.kind === 'ambiguous' && (
+                  <label className="card--row">
+                    <input
+                      type="checkbox"
+                      checked={selectedExplicitFiles.includes(row.workspaceId)}
+                      onChange={event => {
+                        const checked = event.target.checked;
+                        setSelectedExplicitFiles(prev => checked ? [...prev, row.workspaceId] : prev.filter(id => id !== row.workspaceId));
+                        if (checked) setSelectedLegacy(prev => prev.filter(id => id !== row.workspaceId));
+                      }}
+                    />
+                    <span>Підтвердити як явний файловий ресурс (не пропонувати як папку проєкту)</span>
+                  </label>
+                )}
+              </div>
             ))}
           </div>
           {api.migrateLegacyWorkspaces && (
@@ -122,20 +160,24 @@ export function WorkspaceView({
               <button
                 type="button"
                 className="button button--primary"
-                disabled={selectedLegacy.length === 0}
+                disabled={selectedLegacy.length === 0 && selectedExplicitFiles.length === 0}
                 onClick={() => void run(async () => {
-                  await api.migrateLegacyWorkspaces!({ hideAttachmentWorkspaceIds: selectedLegacy });
+                  await api.migrateLegacyWorkspaces!({
+                    hideAttachmentWorkspaceIds: selectedLegacy,
+                    confirmExplicitFileIds: selectedExplicitFiles,
+                  });
                   setLegacyAudit(undefined);
                 })}
               >
-                Приховати вибрані вкладення зі списку просторів ({selectedLegacy.length})
+                Застосувати рішення ({selectedLegacy.length + selectedExplicitFiles.length})
               </button>
               <button type="button" className="button" onClick={() => setLegacyAudit(undefined)}>Закрити</button>
             </div>
           )}
         </>}
       </div>
-    )}
+      );
+    })()}
     <div className="toolbar">{items.map(item => <button className={space?.id === item.id ? 'button button--primary' : 'button'} key={item.id} onClick={() => { choose(item); setFolder(''); setPath(undefined); setOutput(''); }}>{item.name}</button>)}</div>
     {space && effective && <div className="card">
       <div className="card__heading"><strong>{space.name}</strong><small>{space.root}</small></div>

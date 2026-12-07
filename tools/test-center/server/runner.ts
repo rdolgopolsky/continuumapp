@@ -540,7 +540,7 @@ export class TestRunner {
       run.environment.completedCodeFingerprint = await fingerprintSources(this.rootDir);
       const sourceChanged = run.environment.codeFingerprint !== run.environment.completedCodeFingerprint;
       if (sourceChanged) this.pushLog(run, paths, null, 'system', 'Вихідні файли змінилися під час запуску.');
-      const requireAll = ['full-regression', 'recommended', 'continuum-focused', 'retry-failed'].includes(run.profileId ?? '');
+      const requireAll = ['full-regression', 'recommended', 'hybrid-visual', 'continuum-focused', 'retry-failed'].includes(run.profileId ?? '');
       const requiredIncomplete = run.items.some(item => (item.requiredRegression || requireAll) && item.status !== 'passed');
       if (this.cancelRequested) {
         run.status = 'cancelled';

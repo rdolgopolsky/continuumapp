@@ -1,10 +1,12 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { existsSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { createCore } from './core';
+import { ManualTerminalService, terminalRequest } from './manual-terminal';
 import { appId, windowsLaunch } from './windows-launch';
 
 const customPath = process.env.CONTINUUM_DATA_DIR;
@@ -38,8 +40,16 @@ void app.whenReady().then(() => {
   };
   const icon = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAlklEQVR42mNgGAVQYKAR9J+eeOg54NTu/3BMiRqSHYBsKDomRQ1NHEAMppoDqClHFQcQ8ilVHUDIcHyOoKoDSI13ih1AasIiRT1eB+AyhFgH4DODoAPwWUpMAYNLH7ojsDoAl2vxiZGjftQBg9cBA54IB0U2HBQF0aApigdNZTTg1fGgaJAMeJNswBqlA94sHzk9oxELAOriBjLiWETCAAAAAElFTkSuQmCC');
   app.setAppUserModelId(appId);
+  const requireNative = createRequire(__filename);
+  const terminals = new ManualTerminalService((shell, args, options) => {
+    const native = requireNative('node-pty') as typeof import('node-pty');
+    return native.spawn(shell, args, options);
+  });
   const core = createCore({
     directory:app.getPath('userData'),
+    releaseTerminals: (profile, chats) => terminals.release(profile, chats),
+    hasLiveTerminal: (profile, chats) => terminals.hasLive(profile, chats),
+    revealFile: path => shell.showItemInFolder(path),
     publish(channel,value) {
       if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel,value);
     },
@@ -82,6 +92,19 @@ void app.whenReady().then(() => {
       return true;
     },
   });
+  ipcMain.handle('manual-terminal',async (event:IpcMainInvokeEvent,value:unknown) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');
+    const request = terminalRequest.parse(value);
+    const cwdPath = request.action === 'create' ? request.path : undefined;
+    let context = core.terminalContext(request.profile, request.chat, cwdPath, request.action === 'create');
+    if (request.action === 'close' && terminals.isRunning(context,request.terminal)) {
+      const answer = await dialog.showMessageBox(window,{type:'question',title:'Закрити термінал',message:'Завершити PowerShell і процеси цієї вкладки?',buttons:['Скасувати','Завершити'],defaultId:0,cancelId:0});
+      if (answer.response !== 1) return false;
+      context = core.terminalContext(request.profile, request.chat);
+    }
+    if (request.action === 'close') { terminals.execute(context,request); return true; }
+    return terminals.execute(context, request);
+  });
   for (const channel of core.channels) ipcMain.handle(channel,(event:IpcMainInvokeEvent,value:unknown) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');
     return core.invoke(channel,value);
@@ -113,6 +136,9 @@ void app.whenReady().then(() => {
     webPreferences:{preload:join(__dirname,'preload.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true,spellcheck:false},
   });
   window.webContents.setWindowOpenHandler(() => ({action:'deny'}));
+  function releaseRendererResources() { terminals.release(); core.releaseEditorDrafts(); }
+  window.webContents.once('destroyed', releaseRendererResources);
+  window.webContents.on('render-process-gone', releaseRendererResources);
   window.webContents.on('will-navigate',event => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents,_permission,callback) => callback(false));
   window.webContents.session.setPermissionCheckHandler(() => false);
@@ -133,6 +159,7 @@ void app.whenReady().then(() => {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
+    terminals.release();
     void core.close().finally(() => app.quit());
   });
   try {

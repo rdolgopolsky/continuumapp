@@ -1,0 +1,15 @@
+{
+  "name": "Hybrid UI/UX — Visual Acceptance",
+  "description": "Детермінований набір візуального приймання (13 скриншотів у тестових артефактах) для перевірки нового Chat Layout, Composer, поповерів, правої панелі, темної й світлої тем та компактного вікна без реальної Ollama.",
+  "include": [
+    {
+      "file": "tsconfig.json"
+    },
+    {
+      "file": "package.json"
+    },
+    {
+      "file": "tests/e2e/hybrid-ui-visual.spec.ts"
+    }
+  ]
+}

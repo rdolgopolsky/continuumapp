@@ -103,14 +103,24 @@ test.describe('Project-Centric UX & Portal OverlayMenu E2E (Mocked Ollama)', () 
       await expect(page.locator('#continuum-overlay-root')).toBeAttached();
 
       await page.locator('[data-new-project]').click();
+      const createDialog = page.locator('dialog.chat-dialog');
+      await expect(createDialog).toBeVisible();
+      const dialogScrollMetrics = await createDialog.evaluate(el => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        nameWidth: el.querySelector('input')?.getBoundingClientRect().width ?? 0,
+      }));
+      expect(dialogScrollMetrics.scrollWidth).toBeLessThanOrEqual(dialogScrollMetrics.clientWidth);
+      expect(dialogScrollMetrics.nameWidth).toBeGreaterThanOrEqual(280);
       await page.getByPlaceholder('Напр., Мій веб-застосунок').fill('Проєкт Альфа');
       await page.getByRole('button', { name: 'Створити', exact: true }).click();
-      await expect(page.getByRole('region', { name: 'Основні налаштування проєкту' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Проєкт Альфа' })).toBeVisible();
 
       await page.getByRole('button', { name: 'Новий чат у проєкті', exact: true }).click();
       await expect(page.locator('.topbar__crumb')).toHaveText('Проєкт Альфа');
       await page.locator('.topbar__crumb').click();
       await expect(page.getByRole('region', { name: 'Основні налаштування проєкту' })).toBeVisible();
+      await page.keyboard.press('Escape');
 
       const firstMenuBtn = page.locator(`[data-chat-menu="${chatIds[0]}"]`);
       await firstMenuBtn.scrollIntoViewIfNeeded();
@@ -182,8 +192,9 @@ test.describe('Project-Centric UX & Portal OverlayMenu E2E (Mocked Ollama)', () 
       expect((permBox?.y ?? -1)).toBeGreaterThanOrEqual(0);
       expect((permBox?.y ?? 0) + (permBox?.height ?? 0)).toBeLessThanOrEqual(720);
 
-      await permMenu.locator('[data-permission-preset="read_only"]').click();
-      await expect(permTrigger).toContainText('Лише читання');
+      await expect(permTrigger).toContainText('Без доступу');
+      await expect(permMenu.getByRole('button',{name:'Вибрати робочу папку'})).toBeVisible();
+      await page.keyboard.press('Escape');
 
       await page.getByRole('navigation').getByRole('button', { name: 'Налаштування', exact: true }).click();
       await page.getByRole('combobox', { name: 'Тема' }).selectOption('light');
@@ -198,6 +209,128 @@ test.describe('Project-Centric UX & Portal OverlayMenu E2E (Mocked Ollama)', () 
       await browser.close();
       await web.close();
       ollamaMock.close();
+    }
+  });
+
+  test('діалог створення проєкту вибирає нову папку з прев’ю та виключає старі зображення і файли зі списку робочих просторів', async () => {
+    const dir = tempDir('proj-folder-e2e-');
+    const folderExisting = join(dir, 'existing-folder');
+    const folderFresh = join(dir, 'fresh-project-dir');
+    mkdirSync(folderExisting, { recursive: true });
+    mkdirSync(folderFresh, { recursive: true });
+    writeFileSync(join(folderFresh, 'index.ts'), 'export const fresh = true;\n');
+
+    const imgBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+    const webpBytes = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64');
+    const legacyWebpPath = join(dir, 'cf4f0dcce41099d6de99b7a27e00b48568e4fd295c361567fb5a6c659f8d7900_600.webp');
+    const legacyPngPath = join(dir, 'Портрет упевненої моделі в чорному бікіні.png');
+    const legacyGamePath = join(dir, 'chrome_game');
+    const explicitFilePath = join(dir, 'Упевнена поза в студії.png');
+    writeFileSync(legacyWebpPath, webpBytes);
+    writeFileSync(legacyPngPath, imgBytes);
+    writeFileSync(legacyGamePath, 'saved game');
+    writeFileSync(explicitFilePath, imgBytes);
+
+    const seeded = new Store(join(dir, 'continuum.sqlite'));
+    seeded.settings({ ...seeded.settings(), model: 'alpha:latest' });
+    const legacyChat = seeded.put('chats', {
+      id: '12121212-1212-4121-8121-121212121212',
+      title: 'Чат зі старими картинками',
+      created: Date.now() - 1000,
+      autonomous: 0,
+      unread: 0,
+      workspace: '',
+    });
+    const refs = seeded.attachImages(legacyChat.id, [webpBytes.toString('base64')]);
+    seeded.put('messages', {
+      id: '23232323-2323-4232-8232-232323232323',
+      chat: legacyChat.id,
+      role: 'user',
+      content: `Вкладення ${legacyGamePath}\nПереглянь`,
+      created: Date.now(),
+      images: [imgBytes.toString('base64')],
+      attachments: refs,
+    });
+    seeded.put('workspaces', {
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001',
+      name: 'cf4f0dcce41099d6de99b7a27e00b48568e4fd295c361567fb5a6c659f8d7900_600.webp',
+      root: legacyWebpPath,
+      directory: 0,
+      mode: 'read',
+      background: 0,
+    });
+    seeded.put('workspaces', {
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000002',
+      name: 'Портрет упевненої моделі в чорному бікіні.png',
+      root: legacyPngPath,
+      directory: 0,
+      mode: 'read',
+      background: 0,
+    });
+    seeded.put('workspaces', {
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000003',
+      name: 'chrome_game',
+      root: legacyGamePath,
+      directory: 0,
+      mode: 'read',
+      background: 0,
+    });
+    seeded.put('workspaces', {
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000004',
+      name: 'Упевнена поза в студії.png',
+      root: explicitFilePath,
+      directory: 0,
+      mode: 'read',
+      background: 0,
+      origin: 'explicit_file',
+    });
+    seeded.put('workspaces', {
+      id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      name: 'existing-folder',
+      root: folderExisting,
+      directory: 1,
+      mode: 'read',
+      background: 0,
+      origin: 'folder',
+    });
+    seeded.db.close();
+
+    const web = await startWeb(dir, resolve('dist/renderer'), 0);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await page.goto(web.url);
+
+      await page.locator('[data-new-project]').click();
+      const createDialog = page.locator('dialog.chat-dialog');
+      await expect(createDialog).toBeVisible();
+
+      await expect(createDialog.getByText('Використати наявний робочий простір')).toHaveCount(0);
+
+      await createDialog.getByLabel('Вибрати папку на комп’ютері').check();
+      await createDialog.getByLabel('Шлях до папки проєкту').fill(folderFresh);
+      await createDialog.getByRole('button', { name: 'Перевірити папку' }).click();
+      await expect(createDialog.locator('.create-project__picked')).toContainText('fresh-project-dir');
+      await expect(createDialog.locator('.create-project__picked')).toContainText(folderFresh);
+      await expect(createDialog.getByLabel('Назва проєкту')).toHaveValue('fresh-project-dir');
+
+      await createDialog.getByLabel('Початковий доступ до папки').selectOption('read_only');
+      await page.getByPlaceholder('Напр., Мій веб-застосунок').fill('Проєкт Бета');
+
+      const scrollCheck = await createDialog.evaluate(el => el.scrollWidth <= el.clientWidth);
+      expect(scrollCheck).toBe(true);
+
+      await createDialog.getByRole('button', { name: 'Створити' }).click();
+      await expect(createDialog).toHaveCount(0);
+      await expect(page.getByRole('heading',{name:'Проєкт Бета'})).toBeVisible();
+      await page.getByRole('button', { name: 'Новий чат у проєкті', exact: true }).click();
+      await expect(page.locator('.topbar__crumb')).toHaveText('Проєкт Бета');
+      await page.locator('.topbar__crumb').click();
+      await expect(page.getByRole('region', { name: 'Робочі папки проєкту' })).toContainText('fresh-project-dir');
+      await expect(page.getByRole('region', { name: 'Робочі папки проєкту' })).toContainText('Лише читання');
+    } finally {
+      await browser.close();
+      await web.close();
     }
   });
 });

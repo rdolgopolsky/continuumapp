@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { permissionsForMode } from '../contracts';
-import type { Entry, Mode, Revision, Workspace, WorkspacePermissionKey } from '../contracts';
+import type { EditorFile, EditorSave, Entry, Mode, Revision, Workspace, WorkspacePermissionKey } from '../contracts';
 import type { Store } from './database';
 
 const safeDotfiles = /^(?:\.gitignore|\.gitattributes|\.editorconfig|\.nvmrc|\.npmignore|\.browserslistrc|\.(?:prettier|eslint|stylelint)rc(?:\.(?:json|js|cjs|mjs|yml|yaml))?)$/iu;
@@ -136,6 +136,15 @@ export function projectPathFor(space: Workspace, name: string, perm: WorkspacePe
   return resolveInside(space, name, allowMissing);
 }
 
+export class EditorDraftConflict extends Error {
+  constructor() { super('Файл має незбережені правки користувача. Дочекайтеся збереження або закриття вкладки та перечитайте файл.'); }
+}
+
+export function assertNoEditorDraft(store: Store, space: Workspace, name: string, childPaths = false) {
+  const path = resolve(space.root, workspaceRelativePath(space, name));
+  if (store.hasEditorDraft(path, childPaths)) throw new EditorDraftConflict();
+}
+
 function ensureDirectoryWithPermission(space: Workspace, name: string) {
   if (!hasPermission(space, 'mkdir')) throw new Error('Робочий простір не має дозволу на створення папок.');
   if (!space.directory) throw new Error('Для створення папок потрібен робочий простір папки.');
@@ -173,6 +182,60 @@ export function readText(path: string, limit = softLimit) {
 
 export function fileHash(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+const imageMimes: Record<string, string> = {'.png':'png', '.jpeg':'jpeg', '.jpg':'jpeg', '.webp':'webp', '.gif':'gif'};
+
+function decodeEditorText(bytes: Buffer): string {
+  if (bytes.includes(0)) throw new Error('Бінарний файл або непідтримуване кодування.');
+  return new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes);
+}
+
+function editorHash(bytes: Buffer) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+export function openEditorFile(space: Workspace, name: string): EditorFile {
+  const path = projectPathFor(space, name, 'read');
+  const stat = lstatSync(path);
+  if (!stat.isFile()) return {kind:'unsupported', reason:'Виберіть звичайний файл.'};
+  const mime = imageMimes[extname(path).toLowerCase()];
+  if (mime) {
+    if (stat.size > softLimit * 4) return {kind:'unsupported', reason:'Зображення перевищує 4 МіБ.'};
+    return {kind:'image', src:`data:image/${mime};base64,${readFileSync(path).toString('base64')}`};
+  }
+  if (stat.size > softLimit) return {kind:'unsupported', reason:'Текстовий файл перевищує 1 МіБ.'};
+  const bytes = readFileSync(path);
+  try {
+    return {kind:'text', text:decodeEditorText(bytes), hash:editorHash(bytes), readOnly:!hasPermission(space, 'edit')};
+  } catch {
+    return {kind:'unsupported', reason:'Бінарний файл або непідтримуване кодування. Редактор підтримує UTF-8.'};
+  }
+}
+
+export function saveEditorFile(store: Store, space: Workspace, name: string, text: string, expectedHash: string): EditorSave {
+  const normalized = workspaceRelativePath(space, name);
+  if (text.includes('\0') || Buffer.byteLength(text) > softLimit) throw new Error('Потрібен текст UTF-8 розміром до 1 МіБ.');
+  const allowed = projectPathFor(space, normalized, 'edit', true);
+  const stat = lstatSync(allowed, {throwIfNoEntry:false});
+  if (!stat?.isFile() || stat.size > softLimit) return {status:'conflict'};
+  const bytes = readFileSync(allowed);
+  if (editorHash(bytes) !== expectedHash) return {status:'conflict'};
+  const previous = decodeEditorText(bytes);
+  if (previous === text) return {status:'unchanged', hash:expectedHash};
+  const temp = join(dirname(allowed), '.continuum-' + randomUUID());
+  writeFileSync(temp, text, {encoding:'utf8', flag:'wx', mode:stat.mode});
+  try {
+    const current = projectPathFor(space, normalized, 'edit', true);
+    const latest = lstatSync(current, {throwIfNoEntry:false});
+    if (!latest?.isFile() || latest.size > softLimit || editorHash(readFileSync(current)) !== expectedHash) return {status:'conflict'};
+    renameSync(temp, current);
+  } finally {
+    if (existsSync(temp)) unlinkSync(temp);
+  }
+  const revision = store.put('revisions', {id:randomUUID(), path:space.id + ':' + normalized, created:Date.now(), before:previous, after:text});
+  store.log('file.write', {workspace:space.id, path:normalized, revision:revision.id, source:'editor'});
+  return {status:'saved', hash:fileHash(text)};
 }
 
 function splitLines(text: string | null): string[] {
@@ -327,8 +390,8 @@ export function createFile(store: Store, space: Workspace, name: string, text: s
   const path = projectPathFor(space, normalized, 'create', true);
   if (existsSync(path)) throw new Error('Файл уже існує: ' + normalized + '. Використайте точкове редагування або запис.');
   const revision: Revision = { id: randomUUID(), path: space.id + ':' + normalized, created: Date.now(), before: null, after: text };
+  writeFileSync(path, text, {encoding:'utf8',flag:'wx'});
   store.put('revisions', revision);
-  replace(path, text);
   store.log('file.write', { workspace: space.id, path: normalized, revision: revision.id, kind: 'create' });
   const stats = computeLineDiff(null, text);
   return { revision, added: stats.added, removed: stats.removed, hash: fileHash(text) };
@@ -347,12 +410,12 @@ export function save(store: Store, space: Workspace, name: string, text: string,
   const alreadyExists = existsSync(targetCandidate);
   const path = projectPathFor(space, normalized, alreadyExists ? 'edit' : (hasPermission(space, 'create') ? 'create' : 'edit'), true);
   const previous = alreadyExists ? readText(path) : null;
-  if (expectedHash && previous !== null && fileHash(previous) !== expectedHash) {
+  if (expectedHash && (previous === null || fileHash(previous) !== expectedHash)) {
     throw new Error('Файл ' + normalized + ' був змінений після останнього читання. Перечитайте файл перед записом.');
   }
   const revision: Revision = { id: randomUUID(), path: space.id + ':' + normalized, created: Date.now(), before: previous, after: text };
-  store.put('revisions', revision);
   replace(path, text);
+  store.put('revisions', revision);
   store.log('file.write', { workspace: space.id, path: normalized, revision: revision.id });
   return revision;
 }
@@ -445,7 +508,7 @@ export function countDeleteTargets(space: Workspace, name: string): number {
   return 0;
 }
 
-export function remove(store: Store, space: Workspace, name: string): string[] {
+export function remove(store: Store, space: Workspace, name: string, recordRevision?: (revision:Revision) => void): string[] {
   const normalized = workspaceRelativePath(space, name);
   if (!space.directory) throw new Error('Видалення доступне лише всередині робочої папки.');
   if (!normalized) throw new Error('Не можна видалити кореневу папку простору.');
@@ -458,8 +521,11 @@ export function remove(store: Store, space: Workspace, name: string): string[] {
       const revision: Revision = { id: randomUUID(), path: space.id + ':' + normalized, created: Date.now(), before: previous, after: null };
       store.put('revisions', revision);
       revisionId = revision.id;
+      unlinkSync(target);
+      recordRevision?.(revision);
+    } else {
+      unlinkSync(target);
     }
-    unlinkSync(target);
     store.log('file.delete', { workspace: space.id, path: normalized, revision: revisionId });
     return [normalized];
   }
@@ -502,14 +568,15 @@ export function move(store: Store, space: Workspace, from: string, to: string) {
   const stat = lstatSync(source);
   if (stat.isFile()) {
     const previous = readOptionalText(source);
+    renameSync(source, destination);
+    let revision: Revision | undefined;
     if (previous !== null) {
       const now = Date.now();
       store.put('revisions', { id: randomUUID(), path: space.id + ':' + normalizedFrom, created: now, before: previous, after: null });
-      store.put('revisions', { id: randomUUID(), path: space.id + ':' + normalizedTo, created: now, before: null, after: previous });
+      revision = store.put('revisions', { id: randomUUID(), path: space.id + ':' + normalizedTo, created: now, before: null, after: previous });
     }
-    renameSync(source, destination);
     store.log('file.move', { workspace: space.id, from: normalizedFrom, to: normalizedTo });
-    return;
+    return revision;
   }
   if (stat.isDirectory()) {
     if (inside(source, destination)) throw new Error('Не можна перемістити папку всередину самої себе.');

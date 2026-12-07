@@ -97,7 +97,7 @@ test.describe('Adaptive Model Parameter Management E2E (Electron + Web)', () => 
       await expect(page.getByLabel('Режим Thinking')).toHaveValue('off');
       await expect(page.getByText(/програмним орієнтиром/u)).toBeVisible();
 
-      await page.getByRole('button', { name: 'Новий чат', exact: true }).click();
+      await page.locator('.sidebar__new').click();
       await page.getByRole('textbox', { name: 'Повідомлення', exact: true }).fill('Відповідай одним словом: УКРАЇНА');
       await page.getByRole('button', { name: 'Надіслати', exact: true }).click();
 

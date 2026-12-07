@@ -1,0 +1,12 @@
+{
+  "name": "Integrated Development Environment — Deterministic",
+  "description": "Ізоляція ручних PTY-сесій з контрольованим адаптером, ревізії редактора, відкладені відповіді File Explorer, Git, гібридний інтерфейс і доступність без Ollama.",
+  "include": [
+    {"file":"tsconfig.json"},
+    {"file":"package.json"},
+    {"file":"tests/unit/manual-terminal.test.ts"},
+    {"file":"tests/unit/workspace-architecture.test.ts"},
+    {"file":"tests/e2e/workspace-ide.spec.ts","scenario":"Web: відкидає застаріле дерево проєкту A та ізолює редактор, Git і незалежний чат"},
+    {"file":"tests/e2e/hybrid-ui-ux.spec.ts"}
+  ]
+}

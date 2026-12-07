@@ -1,42 +1,17 @@
 {
-  "name": "Project-Centric UX — Deterministic",
-  "description": "Детермінована перевірка проєктів, перенесення чатів, проєктної пам’яті, вкладень без workspace, прав доступу чату, портального OverlayMenu, ізоляції фонової автономності та попередньої регресії без реальної Ollama.",
+  "name": "Workspace Architecture — Deterministic",
+  "description": "Контекст чату, проєктні папки й дозволи, міграція вкладень, життєвий цикл, ізоляція фону та пам’яті, статичні перевірки й виробнича збірка без Ollama.",
   "include": [
-    {
-      "file": "tsconfig.json"
-    },
-    {
-      "file": "package.json"
-    },
-    {
-      "file": "tests/unit/project-management.test.ts"
-    },
-    {
-      "file": "tests/unit/background-isolation.test.ts"
-    },
-    {
-      "file": "tests/e2e/project-ux-overlay.spec.ts"
-    },
-    {
-      "file": "tests/unit/chat-lifecycle.test.ts"
-    },
-    {
-      "file": "tests/unit/storage.test.ts"
-    },
-    {
-      "file": "tests/unit/resource-management.test.ts"
-    },
-    {
-      "file": "tests/e2e/resource-management.spec.ts"
-    },
-    {
-      "file": "tests/unit/deterministic-agent-execution.test.ts"
-    },
-    {
-      "file": "tools/test-center/tests/registry.test.ts"
-    },
-    {
-      "file": "tools/test-center/tests/test-center.test.ts"
-    }
+    {"file":"tsconfig.json"},
+    {"file":"package.json"},
+    {"file":"tests/unit/workspace-architecture.test.ts"},
+    {"file":"tests/unit/project-creation-migration.test.ts"},
+    {"file":"tests/unit/project-management.test.ts"},
+    {"file":"tests/unit/background-isolation.test.ts"},
+    {"file":"tests/unit/chat-lifecycle.test.ts"},
+    {"file":"tests/unit/storage.test.ts"},
+    {"file":"tests/e2e/project-ux-overlay.spec.ts"},
+    {"file":"tests/e2e/workspace-ide.spec.ts","scenario":"Web: відкидає застаріле дерево проєкту A та ізолює редактор, Git і незалежний чат"},
+    {"file":"tools/test-center/tests/registry.test.ts"}
   ]
 }

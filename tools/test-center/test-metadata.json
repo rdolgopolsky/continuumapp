@@ -1,4 +1,36 @@
 {
+  "tests/unit/workspace-architecture.test.ts": {
+    "testType": "unit",
+    "categories": ["project-management", "workspace-inspector", "security", "memory-privacy"],
+    "requiredRegression": true
+  },
+  "tests/unit/manual-terminal.test.ts": {
+    "testType": "unit",
+    "categories": ["workspace-terminal", "security"],
+    "requiredRegression": true
+  },
+  "tests/e2e/workspace-ide.spec.ts": {
+    "requiredRegression": true,
+    "cases": {
+      "Web: відкидає застаріле дерево проєкту A та ізолює редактор, Git і незалежний чат": {
+        "testType": "web-e2e",
+        "categories": ["workspace-inspector", "project-management", "git", "ui-ux"],
+        "dependencies": ["chromium"]
+      },
+      "Windows: наскрізний сценарій проєктів, PowerShell, конфлікту та візуальних станів IDE": {
+        "testType": "desktop-e2e",
+        "categories": ["visual-acceptance", "workspace-terminal", "responsive-layout", "accessibility"],
+        "dependencies": ["electron", "windows-session"],
+        "timeoutMs": 140000
+      },
+      "Windows: виробничий ZIP містить native ConPTY та завантажує node-pty з Electron": {
+        "testType": "desktop-e2e",
+        "categories": ["workspace-terminal", "production-build"],
+        "dependencies": ["electron", "windows-session"],
+        "timeoutMs": 140000
+      }
+    }
+  },
   "tests/e2e/adaptive.spec.ts": {
     "testType": "web-e2e",
     "categories": [
@@ -258,6 +290,37 @@
         ]
       }
     }
+  },
+  "tests/e2e/hybrid-ui-ux.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "ui-ux",
+      "chat-layout",
+      "message-composer",
+      "model-selector",
+      "chat-settings",
+      "chat-permissions",
+      "workspace-inspector",
+      "responsive-layout",
+      "accessibility",
+      "overlay-positioning",
+      "web-e2e"
+    ],
+    "dependencies": [
+      "chromium"
+    ],
+    "requiredRegression": true
+  },
+  "tests/e2e/hybrid-ui-visual.spec.ts": {
+    "testType": "web-e2e",
+    "categories": [
+      "visual-acceptance",
+      "ui-ux",
+      "web-e2e"
+    ],
+    "dependencies": [
+      "chromium"
+    ]
   },
   "tests/e2e/long-horizon.spec.ts": {
     "testType": "web-e2e",
@@ -614,6 +677,17 @@
     "dependencies": [],
     "requiredRegression": true
   },
+  "tests/unit/hybrid-ui-presentation.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "ui-ux",
+      "model-selector",
+      "workspace-inspector",
+      "chat-settings"
+    ],
+    "dependencies": [],
+    "requiredRegression": true
+  },
   "tests/unit/long-horizon-live.test.ts": {
     "testType": "unit",
     "categories": [
@@ -670,6 +744,17 @@
         "requiredRegression": true
       }
     }
+  },
+  "tests/unit/project-creation-migration.test.ts": {
+    "testType": "unit",
+    "categories": [
+      "project-management",
+      "memory",
+      "security",
+      "storage-persistence"
+    ],
+    "dependencies": [],
+    "requiredRegression": true
   },
   "tests/unit/project-management.test.ts": {
     "testType": "unit",

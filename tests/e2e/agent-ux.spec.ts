@@ -41,7 +41,9 @@ test('Сценарій D (Desktop): миттєве відображення по
     const { page } = first;
 
     await page.getByRole('button', { name: 'Робота над проєктом', exact: true }).click();
+    await page.locator('[data-chat-settings-trigger]').click();
     await expect(page.getByLabel('Активний робочий простір чату')).toHaveValue(space.id);
+    await page.keyboard.press('Escape');
 
     const promptText = 'Прочитай файл app.js і заміни "broken" на "fixed" через workspace_apply_patch, потім перевір node --check app.js.';
     await page.getByRole('textbox', { name: 'Повідомлення', exact: true }).fill(promptText);
@@ -103,7 +105,9 @@ test('Сценарій D+E (Web SSE): миттєве повідомлення, L
     const page = await browser.newPage();
     await page.goto(server.url);
     await page.getByRole('button', { name: 'Web Agent Chat', exact: true }).click();
+    await page.locator('[data-chat-settings-trigger]').click();
     await expect(page.getByLabel('Активний робочий простір чату')).toHaveValue(space.id);
+    await page.keyboard.press('Escape');
 
     const promptText = 'Ініціалізуй Git у цьому проєкті, створи .gitignore з рядком .env та зроби перший коміт.';
     await page.getByRole('textbox', { name: 'Повідомлення', exact: true }).fill(promptText);
@@ -121,7 +125,8 @@ test('Сценарій D+E (Web SSE): миттєве повідомлення, L
     expect(existsSync(join(project, '.git'))).toBe(true);
     expect(existsSync(join(project, '.gitignore'))).toBe(true);
 
-    await page.getByRole('navigation').getByRole('button', { name: 'Робочі простори', exact: true }).click();
+    await page.getByRole('navigation').getByRole('button', { name: 'Налаштування', exact: true }).click();
+    await page.getByRole('button', { name: 'Розширені файлові доступи', exact: true }).click();
     await page.getByRole('button', { name: 'Відкликати дозволи', exact: true }).click();
     await expect(page.getByLabel('Режим доступу')).toHaveValue('chat');
 

@@ -122,6 +122,12 @@ export function buildRegistryProfiles(rootDir: string, registry: TestRegistrySna
     ['calibration-live', 'tools/test-center/calibration-live-tests.json'],
     ['background-autonomy-ab', 'tools/test-center/background-autonomy-ab-tests.json'],
     ['background-isolation', 'tools/test-center/background-isolation-tests.json'],
+    ['hybrid-visual', 'tools/test-center/hybrid-visual-tests.json'],
+    ['hybrid-deterministic', 'tools/test-center/hybrid-deterministic-tests.json'],
+    ['workspace-ide-deterministic', 'tools/test-center/workspace-ide-tests.json'],
+    ['workspace-ide-visual', 'tools/test-center/workspace-ide-visual-tests.json'],
+    ['workspace-terminal-windows', 'tools/test-center/workspace-terminal-windows-tests.json'],
+    ['workspace-ide-recheck', 'tools/test-center/workspace-ide-recheck-tests.json'],
     ['recommended', recommendationPath],
   ]) {
     const path = join(rootDir, relativePath);

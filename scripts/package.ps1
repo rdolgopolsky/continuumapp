@@ -19,6 +19,12 @@ Copy-Item node_modules\electron\dist\resources\default_app.asar (Join-Path $stag
 Copy-Item dist (Join-Path $application 'dist') -Recurse -Force
 if (Test-Path 'skills') { Copy-Item skills (Join-Path $application 'skills') -Recurse -Force }
 Copy-Item node_modules\playwright,node_modules\playwright-core -Destination $modules -Recurse -Force
+$ptySource = Join-Path $PWD 'node_modules\node-pty'
+$ptyTarget = Join-Path $modules 'node-pty'
+if (!(Test-Path -LiteralPath (Join-Path $ptySource 'prebuilds\win32-x64\conpty.node'))) { throw 'Відсутній node-pty для Windows x64.' }
+New-Item -ItemType Directory -Force (Join-Path $ptyTarget 'prebuilds') | Out-Null
+Copy-Item -LiteralPath (Join-Path $ptySource 'lib'),(Join-Path $ptySource 'package.json') -Destination $ptyTarget -Recurse -Force
+Copy-Item -LiteralPath (Join-Path $ptySource 'prebuilds\win32-x64') -Destination (Join-Path $ptyTarget 'prebuilds') -Recurse -Force
 [IO.File]::WriteAllText((Join-Path $application 'package.json'),'{"name":"continuum","version":"0.1.0","main":"dist/main.cjs"}')
 if (Test-Path $browser) {
     $browserTarget = Join-Path $stage 'chromium'

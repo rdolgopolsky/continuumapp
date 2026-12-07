@@ -1,12 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Archive,
   BookOpen,
   Cpu,
   FileText,
   Folder,
-  MessageSquarePlus,
-  Pin,
   Plus,
   Save,
   Shield,
@@ -24,6 +22,7 @@ import type {
   ChatPermissionPreset,
   Model,
   ModelInventoryItem,
+  PickedFolderPreview,
   Project,
   ProjectMemoryScope,
   SkillRecord,
@@ -31,10 +30,10 @@ import type {
   WorkspacePermissions,
 } from '../contracts';
 import {
+  access,
   api,
   chatMemoryPolicyLabels,
   chatPresetLabels,
-  date,
   permissionLabels,
   projectMemoryScopeLabels,
   resolveUiPresetPermissions,
@@ -49,11 +48,9 @@ export function ProjectView({
   inventory,
   run,
   onUpdate,
-  onNewChat,
   onAttachWorkspace,
+  onAttachFolder,
   onDetachWorkspace,
-  onOpenWorkspace,
-  onPickFolder,
   onAddResource,
   onRemoveResource,
   onDeleteProject,
@@ -65,11 +62,16 @@ export function ProjectView({
   inventory?: ModelInventoryItem[];
   run: Run;
   onUpdate: (patch: Parameters<NonNullable<typeof api.updateProject>>[0]) => Promise<void>;
-  onNewChat: (projectId: string) => void;
   onAttachWorkspace: (projectId: string, workspaceId: string) => Promise<void>;
+  onAttachFolder: (input: {
+    projectId: string;
+    folderPath: string;
+    permissionPreset?: ChatPermissionPreset;
+    permissions?: WorkspacePermissions;
+    confirmFullAccess?: boolean;
+    replacePrimary?: boolean;
+  }) => Promise<void>;
   onDetachWorkspace: (projectId: string, workspaceId: string) => Promise<void>;
-  onOpenWorkspace: (workspaceId: string) => void;
-  onPickFolder: (projectId: string) => Promise<void>;
   onAddResource: (projectId: string, path?: string) => Promise<void>;
   onRemoveResource: (projectId: string, resourceId: string) => Promise<void>;
   onDeleteProject: (project: Project) => void;
@@ -86,22 +88,16 @@ export function ProjectView({
   );
   const [skillIds, setSkillIds] = useState<string[]>(project.skillIds);
   const [attachTarget, setAttachTarget] = useState('');
+  const [folderInput, setFolderInput] = useState('');
+  const [folderPreview, setFolderPreview] = useState<PickedFolderPreview | null>(null);
+  const [folderPreset, setFolderPreset] = useState<ChatPermissionPreset>('read_only');
+  const [folderConfirmFull, setFolderConfirmFull] = useState(false);
   const [resourcePath, setResourcePath] = useState('');
 
-  useEffect(() => {
-    setName(project.name);
-    setDescription(project.description);
-    setInstructions(project.instructions);
-    setDefaultModel(project.defaultModel ?? '');
-    setMemoryScope(project.memoryScope);
-    setDefaultMemoryPolicy(project.defaultMemoryPolicy);
-    setDefaultPermissionPreset(project.defaultPermissionPreset);
-    setDefaultPermissions(project.defaultPermissions ?? resolveUiPresetPermissions(project.defaultPermissionPreset, true));
-    setSkillIds(project.skillIds);
-  }, [project]);
+  const [replacePrimary, setReplacePrimary] = useState(true);
 
-  const attachedWorkspaces = workspaces.filter(ws => project.workspaceIds.includes(ws.id));
-  const availableWorkspaces = workspaces.filter(ws => !project.workspaceIds.includes(ws.id) && ws.origin !== 'attachment_legacy');
+  const attachedWorkspaces = workspaces.filter(ws => project.workspaceIds.includes(ws.id) && ws.directory === 1 && ws.origin !== 'attachment_legacy');
+  const availableWorkspaces = workspaces.filter(ws => !project.workspaceIds.includes(ws.id) && ws.directory === 1 && ws.origin !== 'attachment_legacy');
   const availableSkills = skills.filter(sk => sk.enabled && sk.mode !== 'disabled' && sk.trust !== 'untrusted');
   const eligibleModels = Array.from(new Set([
     ...(defaultModel ? [defaultModel] : []),
@@ -136,43 +132,6 @@ export function ProjectView({
   }
 
   return <div className="project-view">
-    <div className="card project-view__header">
-      <div className="card__heading">
-        <div>
-          <strong>{project.name}</strong>
-          <small>Створено {date(project.createdAt)}{project.archivedAt ? ' · Архівовано' : ''}</small>
-        </div>
-        <div className="toolbar">
-          {!project.archivedAt && (
-            <button type="button" className="button button--primary" onClick={() => onNewChat(project.id)}>
-              <MessageSquarePlus size={15} />Новий чат у проєкті
-            </button>
-          )}
-          <button
-            type="button"
-            className="button"
-            onClick={() => void run(() => onUpdate({ id: project.id, pinned: !project.pinned }))}
-          >
-            <Pin size={15} />{project.pinned ? 'Відкріпити' : 'Закріпити'}
-          </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => void run(() => onUpdate({ id: project.id, archived: !project.archivedAt }))}
-          >
-            <Archive size={15} />{project.archivedAt ? 'Відновити з архіву' : 'Архівувати'}
-          </button>
-          <button
-            type="button"
-            className="button project-view__danger"
-            onClick={() => onDeleteProject(project)}
-          >
-            <Trash2 size={15} />Видалити проєкт
-          </button>
-        </div>
-      </div>
-    </div>
-
     <section className="card project-view__section" aria-label="Основні налаштування проєкту">
       <div className="card__heading"><strong><FileText size={16} /> Основні</strong></div>
       <div className="project-view__grid">
@@ -184,16 +143,6 @@ export function ProjectView({
             value={name}
             onChange={event => setName(event.target.value)}
             aria-label="Назва проєкту"
-          />
-        </label>
-        <label className="field">
-          Короткий опис
-          <input
-            type="text"
-            maxLength={1000}
-            value={description}
-            onChange={event => setDescription(event.target.value)}
-            placeholder="Призначення та межі проєкту"
           />
         </label>
       </div>
@@ -209,19 +158,23 @@ export function ProjectView({
       </label>
     </section>
 
-    <section className="card project-view__section" aria-label="Робочі простори проєкту">
-      <div className="card__heading"><strong><Folder size={16} /> Робочі простори</strong></div>
-      <p className="muted">Робочий простір визначає максимальну межу файлових і командних дозволів. Проєкт може працювати і без прив’язаних папок.</p>
+    <section className="card project-view__section" aria-label="Робочі папки проєкту">
+      <div className="card__heading"><strong><Folder size={16} /> Робочі папки</strong></div>
+      <label className="field">Основна робоча папка
+        <select value={project.primaryWorkspaceId ?? (attachedWorkspaces.length === 1 ? attachedWorkspaces[0].id : '')} onChange={event => void run(() => onUpdate({id:project.id,primaryWorkspaceId:event.target.value || null}))}>
+          <option value="">Вибирати в чаті</option>
+          {attachedWorkspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+        </select>
+      </label>
       <div className="project-view__list">
         {attachedWorkspaces.length === 0 && <span className="muted">До проєкту ще не прив’язано робочих просторів.</span>}
         {attachedWorkspaces.map(ws => (
           <div className="project-view__item" key={ws.id}>
             <div>
               <strong>{ws.name}</strong>
-              <small>{ws.root}</small>
+              <small>{access[ws.mode]} · {ws.root}</small>
             </div>
             <div className="toolbar">
-              <button type="button" className="button" onClick={() => onOpenWorkspace(ws.id)}>Відкрити</button>
               <button type="button" className="button" onClick={() => void run(() => onDetachWorkspace(project.id, ws.id))}>Відв’язати</button>
             </div>
           </div>
@@ -231,7 +184,7 @@ export function ProjectView({
         {availableWorkspaces.length > 0 && <>
           <select aria-label="Додати наявний робочий простір" value={attachTarget} onChange={event => setAttachTarget(event.target.value)}>
             <option value="">Оберіть наявний простір…</option>
-            {availableWorkspaces.map(ws => <option key={ws.id} value={ws.id}>{ws.name}</option>)}
+            {availableWorkspaces.map(ws => <option key={ws.id} value={ws.id}>{ws.name} — {ws.root}</option>)}
           </select>
           <button
             type="button"
@@ -247,12 +200,121 @@ export function ProjectView({
             <Plus size={14} />Прив’язати
           </button>
         </>}
-        <button type="button" className="button" onClick={() => void run(() => onPickFolder(project.id))}>
-          <Folder size={14} />Додати нову папку
-        </button>
+        {api.desktop && api.pickProjectFolder && (
+          <button
+            type="button"
+            className="button"
+            onClick={() => void run(async () => {
+              const preview = await api.pickProjectFolder!();
+              if (preview) {
+                setFolderPreview(preview);
+                setFolderInput(preview.path);
+                setFolderConfirmFull(false);
+              }
+            })}
+          >
+            <Folder size={14} />{attachedWorkspaces.length ? 'Змінити або додати папку…' : 'Вибрати папку на комп’ютері'}
+          </button>
+        )}
       </div>
+      {!api.desktop && (
+        <div className="create-project__path-row">
+          <input
+            type="text"
+            value={folderInput}
+            onChange={event => setFolderInput(event.target.value)}
+            placeholder="Абсолютний шлях локальної папки для прив’язки…"
+            aria-label="Шлях локальної папки для проєкту"
+          />
+          <button
+            type="button"
+            className="button"
+            disabled={!folderInput.trim() || !api.inspectProjectFolder}
+            onClick={() => void run(async () => {
+              const preview = await api.inspectProjectFolder!(folderInput.trim());
+              setFolderPreview(preview);
+              setFolderInput(preview.path);
+              setFolderConfirmFull(false);
+            })}
+          >
+            <Folder size={14} />Перевірити папку
+          </button>
+        </div>
+      )}
+      {folderPreview && (
+        <div className="create-project__folder-card">
+          {attachedWorkspaces.length > 0 && <label className="chat-dialog__check"><input type="checkbox" checked={replacePrimary} onChange={event => setReplacePrimary(event.target.checked)} />Змінити основну папку</label>}
+          <div className="create-project__picked">
+            <strong>{folderPreview.name}</strong>
+            <small>{folderPreview.path}</small>
+            {folderPreview.existingWorkspaceId && (
+              <span className="muted">Наявний робочий простір «{folderPreview.existingWorkspaceName}» буде прив’язано без підвищення його прав.</span>
+            )}
+          </div>
+          <label className="field">
+            Доступ для прив’язаної папки
+            <select
+              value={folderPreset}
+              onChange={event => {
+                setFolderPreset(event.target.value as ChatPermissionPreset);
+                setFolderConfirmFull(false);
+              }}
+            >
+              {chatPermissionPresets.filter(p => p !== 'custom').map(preset => (
+                <option key={preset} value={preset}>{chatPresetLabels[preset]}</option>
+              ))}
+            </select>
+          </label>
+          {folderPreset === 'full' && (
+            <label className="permission-picker__confirm">
+              <span className="chat-dialog__check">
+                <input type="checkbox" checked={folderConfirmFull} onChange={event => setFolderConfirmFull(event.target.checked)} />
+                Я підтверджую надання повного доступу до цієї папки.
+              </span>
+            </label>
+          )}
+          <div className="toolbar">
+            <button
+              type="button"
+              className="button button--primary"
+              disabled={folderPreset === 'full' && !folderConfirmFull}
+              onClick={() => void run(async () => {
+                await onAttachFolder({
+                  projectId: project.id,
+                  folderPath: folderPreview.path,
+                  permissionPreset: folderPreset,
+                  replacePrimary,
+                  ...(folderPreset === 'full' ? { confirmFullAccess: folderConfirmFull } : {}),
+                });
+                setFolderPreview(null);
+                setFolderInput('');
+                setFolderConfirmFull(false);
+              })}
+            >
+              <Plus size={14} />Прив’язати папку
+            </button>
+            <button type="button" className="button" onClick={() => { setFolderPreview(null); setFolderConfirmFull(false); }}>
+              Скасувати
+            </button>
+          </div>
+        </div>
+      )}
     </section>
 
+      <section className="card project-view__section" aria-label="Модель за замовчуванням">
+        <div className="card__heading"><strong><Cpu size={16} /> Модель</strong></div>
+        <label className="field">
+          Модель за замовчуванням для нових чатів
+          <select aria-label="Модель проєкту за замовчуванням" value={defaultModel} onChange={event => setDefaultModel(event.target.value)}>
+            <option value="">Використовувати глобальну модель</option>
+            {eligibleModels.map(model => <option key={model} value={model}>{model}</option>)}
+          </select>
+        </label>
+        <p className="muted">Після старту запуску або плану модель конкретного чату фіксується до його завершення.</p>
+      </section>
+
+    <details className="project-view__advanced"><summary className="project-view__summary">Розширені налаштування</summary>
+    <label className="field">Опис <input type="text" maxLength={1000} value={description} onChange={event => setDescription(event.target.value)} /></label>
     <section className="card project-view__section" aria-label="Довідкові ресурси проєкту">
       <div className="card__heading"><strong><FileText size={16} /> Ресурси проєкту</strong></div>
       <p className="muted">Довідкові файли та зображення зберігаються всередині проєкту і не створюють записів робочих просторів.</p>
@@ -304,18 +366,6 @@ export function ProjectView({
     </section>
 
     <div className="project-view__split">
-      <section className="card project-view__section" aria-label="Модель за замовчуванням">
-        <div className="card__heading"><strong><Cpu size={16} /> Модель</strong></div>
-        <label className="field">
-          Модель за замовчуванням для нових чатів
-          <select aria-label="Модель проєкту за замовчуванням" value={defaultModel} onChange={event => setDefaultModel(event.target.value)}>
-            <option value="">Використовувати глобальну модель</option>
-            {eligibleModels.map(model => <option key={model} value={model}>{model}</option>)}
-          </select>
-        </label>
-        <p className="muted">Після старту запуску або плану модель конкретного чату фіксується до його завершення.</p>
-      </section>
-
       <section className="card project-view__section" aria-label="Пам’ять проєкту">
         <div className="card__heading"><strong><BookOpen size={16} /> Пам’ять</strong></div>
         <label className="field">
@@ -385,11 +435,16 @@ export function ProjectView({
           ))}
         </div>
       )}
-      <div className="toolbar">
+    </section>
+    </details>
+    <div className="toolbar">
         <button type="button" className="button button--primary" disabled={!dirty || !name.trim()} onClick={saveAll}>
           <Save size={15} />Зберегти налаштування проєкту
         </button>
+        <button type="button" className="button" onClick={() => void run(() => onUpdate({id:project.id,archived:!project.archivedAt}))}>
+          <Archive size={15} />{project.archivedAt ? 'Відновити з архіву' : 'Архівувати'}
+        </button>
+        <button type="button" className="button project-view__danger" onClick={() => onDeleteProject(project)}><Trash2 size={15} />Видалити проєкт</button>
       </div>
-    </section>
   </div>;
 }

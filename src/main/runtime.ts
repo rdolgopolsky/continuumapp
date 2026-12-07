@@ -37,6 +37,7 @@ import type {
   PlanEvent,
   PlanStage,
   ResolvedCallParams,
+  Revision,
   ResourceDecision,
   Settings,
   StreamEvent,
@@ -69,7 +70,7 @@ import {
 } from './execution-criteria';
 import {
   resolveChatEffectiveMemoryScope,
-  resolveEffectiveChatPermissions,
+  resolveWorkingContext,
 } from './projects';
 import { addMemory, autonomousMemories, retrieve } from './memory';
 import { complete, inspectModelCapabilities, models } from './ollama';
@@ -106,8 +107,10 @@ import { buildSkillPromptContext, detectWorkspaceTechProfile, resolveSkillsForTu
 import { classifyCommand, ProcessManager, runProcess } from './terminal';
 import {
   applyPatch,
+  assertNoEditorDraft,
   computeLineDiff,
   countDeleteTargets,
+  EditorDraftConflict,
   createFile,
   fileDiff,
   fileHash,
@@ -414,10 +417,13 @@ function effectivePermissions(space: Workspace): WorkspacePermissions {
   return space.permissions ?? permissionsForMode(space.mode, Boolean(space.directory));
 }
 
-function applyChatPermissionsToSpace(chat: Chat | undefined, space: Workspace | undefined): Workspace | undefined {
+function applyChatPermissionsToSpace(store: Store, chat: Chat | undefined, space: Workspace | undefined): Workspace | undefined {
   if (!space) return undefined;
+  if (space.origin === 'attachment_legacy' || space.origin === 'quarantine') throw new Error('Робоча папка недоступна.');
   if (!chat) return space;
-  return { ...space, permissions: resolveEffectiveChatPermissions(chat, space) };
+  const current = resolveWorkingContext(store, chat);
+  if (!current.workspace || current.workspaceId !== space.id) throw new Error('Робоча папка недоступна в цьому чаті.');
+  return current.workspace;
 }
 
 function operationMeta(toolName: string, args: Record<string, unknown>): { label: string; target?: string } {
@@ -776,6 +782,7 @@ function createRunTracker(db: Store, agentRun: AgentRun, emitActivity: (event: A
     db.put('runs', agentRun);
     emitActivity({
       chat: agentRun.chatId,
+      profile: db.profile,
       run: {
         ...agentRun,
         operations: [...agentRun.operations],
@@ -808,8 +815,15 @@ function createRunTracker(db: Store, agentRun: AgentRun, emitActivity: (event: A
     if (detail?.result) op.result = detail.result;
     if (detail?.error) op.error = detail.error;
     if (detail?.change) {
-      op.change = detail.change;
-      agentRun.changes.push(detail.change);
+      const change = detail.change;
+      const revision = change.revisionId && op.tool !== 'workspace_restore_revision' ? db.find('revisions',change.revisionId) : undefined;
+      if (revision) {
+        const before = change.kind === 'rename' ? revision.after : revision.before;
+        change.beforeHash = before === null ? null : fileHash(before);
+        change.afterHash = revision.after === null ? null : fileHash(revision.after);
+      }
+      op.change = change;
+      agentRun.changes.push(change);
     }
     persistRun(op);
   };
@@ -842,6 +856,7 @@ export class Runtime {
   private queue: Promise<void> = Promise.resolve();
   private readonly queuedChats = new Map<string, number>();
   private readonly modelLockSet = new Set<string>();
+  private readonly chatEpochs = new Map<string, number>();
   private readonly cleanup = new Set<Promise<void>>();
   private epoch = 0;
   private closed = false;
@@ -988,8 +1003,9 @@ export class Runtime {
   }
 
   async cleanChat(chat: string, work: () => Promise<void>) {
-    const active = this.active;
-    if (active?.chat === chat || active?.background) active.controller.abort();
+    const active = this.active?.chat === chat || this.active?.background ? this.active : undefined;
+    if (this.activeChat(chat)) this.chatEpochs.set(chat, (this.chatEpochs.get(chat) ?? 0) + 1);
+    active?.controller.abort();
     const job = Promise.resolve().then(async () => {
       await active?.promise.catch(() => undefined);
       await work();
@@ -1211,7 +1227,9 @@ export class Runtime {
         accountTaskCall(plan, pending.estimate, pending.context, undefined, 0, pending.context);
         delete plan.metrics.pendingCall;
       }
-      const space = plan.workspaceId ? (() => { try { return this.db.item('workspaces', plan.workspaceId); } catch { return undefined; } })() : undefined;
+      const chat = this.db.find('chats', plan.chatId);
+      const resolved = chat && resolveWorkingContext(this.db, chat);
+      const space = resolved && resolved.workspaceId === plan.workspaceId ? resolved.workspace : undefined;
       for (const stage of plan.stages) {
         if (stage.status === 'running' || stage.status === 'verifying') {
           stage.status = 'pending';
@@ -1242,7 +1260,7 @@ export class Runtime {
 
   pausePlan(planId: string): ExecutionPlan {
     const plan = this.db.item('plans', planId);
-    this.db.assertChatOpen(plan.chatId);
+    const chat = this.db.assertChatOpen(plan.chatId);
     if (plan.status === 'completed' || plan.status === 'failed' || plan.status === 'cancelled' || plan.status === 'paused') {
       return plan;
     }
@@ -1252,7 +1270,8 @@ export class Runtime {
       this.active.controller.abort();
       return plan;
     }
-    const space = plan.workspaceId ? (() => { try { return this.db.item('workspaces', plan.workspaceId); } catch { return undefined; } })() : undefined;
+    const resolved = resolveWorkingContext(this.db, chat);
+    const space = resolved.workspaceId === plan.workspaceId ? resolved.workspace : undefined;
     for (const stage of plan.stages) {
       if (stage.status === 'running' || stage.status === 'verifying') {
         stage.status = 'pending';
@@ -1309,21 +1328,23 @@ export class Runtime {
     this.db.assertChatOpen(chatId);
     const profile = this.db.profile;
     const at = this.epoch;
+    const chatEpoch = this.chatEpochs.get(chatId);
+    const current = () => at === this.epoch && chatEpoch === this.chatEpochs.get(chatId) && profile === this.db.profile;
     if (this.active?.background) this.active.controller.abort();
     this.resourceServices.cancelCalibration?.();
     this.modelLockSet.add(chatId);
     return this.enqueue(chatId, async () => {
       try {
-        if (at !== this.epoch) return;
+        if (!current()) return;
         await this.active?.promise.catch(() => undefined);
         while (this.cleanup.size) await Promise.allSettled(this.cleanup);
-        if (at !== this.epoch) return;
+        if (!current()) return;
         if (profile !== this.db.profile || !this.db.list('chats').some(chat => chat.id === chatId && !chat.deleting && !chat.archived)) return;
         await this.scheduler.schedule({
           kind: 'plan_resume',
           label: 'plan:' + planId,
           model: this.db.item('plans', planId).modelBinding?.modelName ?? this.db.item('chats', chatId).model ?? this.db.settings().model,
-          run: () => this.run(false, signal => this.resumeQueuedPlan(planId, signal), chatId),
+          run: () => current() ? this.run(false, signal => this.resumeQueuedPlan(planId, signal), chatId) : Promise.resolve(),
         });
       } finally {
         this.modelLockSet.delete(chatId);
@@ -1337,7 +1358,7 @@ export class Runtime {
     if (plan.revokedContext) throw new Error('Джерело контексту плану видалено. Створіть новий план.');
     if (plan.status !== 'paused') throw new Error('Для відновлення план має бути призупинено.');
     const chat = this.db.item('chats', plan.chatId);
-    const space = applyChatPermissionsToSpace(chat, this.db.item('workspaces', plan.workspaceId))!;
+    const space = applyChatPermissionsToSpace(this.db, chat, this.db.item('workspaces', plan.workspaceId))!;
     if (!hasActionableWorkspaceTools(space)) throw new Error('Недостатньо дозволів робочого простору або чату для відновлення плану.');
     await this.runLongHorizonResume(planId, signal);
   }
@@ -1369,32 +1390,14 @@ export class Runtime {
     return false;
   }
 
-  private inferWorkspaceForChat(chat: Chat, history: Message[]): string {
-    if (chat.workspace) {
-      try {
-        this.db.item('workspaces', chat.workspace);
-        return chat.workspace;
-      } catch {
-      }
-    }
-    const workspaces = this.db.list('workspaces');
-    if (!workspaces.length) return '';
-    const haystack = (chat.title + '\n' + history.slice(-6).map(m => m.content).join('\n')).toLowerCase();
-    const matched = workspaces.filter(space => haystack.includes(space.name.toLowerCase()));
-    if (matched.length === 1) {
-      this.db.put('chats', { ...chat, workspace: matched[0].id });
-      this.changed();
-      return matched[0].id;
-    }
-    return '';
-  }
-
-  send(chatId: string, text: string, images: string[], options: { retry?: boolean; page?: string; remember?: string; clientMessageId?: string; forcePlan?: boolean } = {}) {
+  send(chatId: string, text: string, images: string[], options: { retry?: boolean; page?: string; remember?: string; clientMessageId?: string; forcePlan?: boolean; privateContext?: boolean } = {}) {
     const at = this.epoch;
+    const chatEpoch = this.chatEpochs.get(chatId);
     if (this.active?.background) this.active.controller.abort();
     this.resourceServices.cancelCalibration?.();
     const chat = this.db.assertChatOpen(chatId);
     const profile = this.db.profile;
+    const current = () => at === this.epoch && chatEpoch === this.chatEpochs.get(chatId) && profile === this.db.profile;
     let userMessageId = '';
     if (!options.retry) {
       const userMessage: Message = {
@@ -1405,7 +1408,7 @@ export class Runtime {
         created: Date.now(),
         autonomous: false,
         clientMessageId: options.clientMessageId,
-        private: !writesMemory(chat),
+        private: Boolean(options.privateContext) || !writesMemory(chat),
         status: 'sent',
       };
       userMessageId = userMessage.id;
@@ -1413,7 +1416,7 @@ export class Runtime {
         if (images.length) userMessage.attachments = this.db.attachImages(chatId,images);
         this.db.put('messages', userMessage);
       });
-      const nextTitle = !chat.customTitle && chat.title === 'Новий чат' ? (text.trim().slice(0, 55) || 'Вкладення') : chat.title;
+      const nextTitle = !options.privateContext && !chat.customTitle && chat.title === 'Новий чат' ? (text.trim().slice(0, 55) || 'Вкладення') : chat.title;
       if (nextTitle !== chat.title || chat.unread) {
         this.db.put('chats', { ...chat, title: nextTitle, unread: 0 });
       }
@@ -1423,21 +1426,21 @@ export class Runtime {
     this.modelLockSet.add(chatId);
     return this.enqueue(chatId, async () => {
       try {
-        if (at !== this.epoch) return;
+        if (!current()) return;
         await this.active?.promise.catch(() => undefined);
         while (this.cleanup.size) await Promise.allSettled(this.cleanup);
-        if (at !== this.epoch) return;
+        if (!current()) return;
         if (profile !== this.db.profile || !this.db.list('chats').some(chat => chat.id === chatId && !chat.deleting && !chat.archived)) return;
         await this.scheduler.schedule({
           kind: 'interactive_chat',
           label: 'chat:' + chatId,
           model: this.resolveTargetModelName(chat, this.db.settings()),
-          run: () => this.run(false, async signal => {
+          run: () => current() ? this.run(false, async signal => {
             const continuation = !options.forcePlan && !options.page && !images.length &&
               /^(?:продовжуй|продовжити|далі|завершуй|continue|resume)[.!?…]*$/iu.test(text.trim());
             if (continuation && await this.continueFromMessage(chatId, signal)) return;
             await this.generate(chatId, text, { ...options, userMessageId }, signal);
-          }, chatId),
+          }, chatId) : Promise.resolve(),
         });
       } finally {
         this.modelLockSet.delete(chatId);
@@ -1451,7 +1454,7 @@ export class Runtime {
     options: { retry?: boolean; page?: string; remember?: string; userMessageId?: string; forcePlan?: boolean },
     signal: AbortSignal,
   ) {
-    let chat = this.db.item('chats', chatId);
+    const chat = this.db.item('chats', chatId);
     let history = this.messageHistory(chatId).filter(message => !message.revokedContext);
     let effectiveMessageId = options.userMessageId ?? '';
     if (options.retry) {
@@ -1464,11 +1467,8 @@ export class Runtime {
       effectiveMessageId = history.at(-1)?.id ?? randomUUID();
     }
 
-    const boundWorkspaceId = this.inferWorkspaceForChat(chat, history);
-    if (boundWorkspaceId && boundWorkspaceId !== chat.workspace) {
-      chat = this.db.item('chats', chatId);
-    }
-    let space = chat.workspace ? (() => { try { return this.db.item('workspaces', chat.workspace); } catch { return undefined; } })() : undefined;
+    const context = resolveWorkingContext(this.db, chat);
+    let space = context.workspace;
 
     let linkedTaskId: string | undefined;
     let linkedTaskObjective = '';
@@ -1533,16 +1533,16 @@ export class Runtime {
       const liveChatForMem = this.db.item('chats', chatId);
       const activeProject = liveChatForMem.projectId ? this.db.find('projects', liveChatForMem.projectId) : undefined;
       const memScope = resolveChatEffectiveMemoryScope(liveChatForMem, activeProject);
-      const memory = readsMemory(liveChatForMem) && memScope.canRead && memScope.scope !== 'none'
-        ? await retrieve(this.db, text, chat.workspace, signal, false, {
+      const memory = (!liveChatForMem.projectId || activeProject) && readsMemory(liveChatForMem) && memScope.canRead && memScope.scope !== 'none'
+        ? await retrieve(this.db, text, context.workspaceId, signal, false, {
             projectId: liveChatForMem.projectId ?? null,
             scope: memScope.scope === 'profile' ? undefined : memScope.scope,
           })
         : [];
       agentRun.dependencies = combineSources(this.db, history.map(message => message.dependencies), [], memory.map(item => item.id));
       persistRun();
-      const rawSpace = chat.workspace ? (() => { try { return this.db.item('workspaces', chat.workspace); } catch { return undefined; } })() : undefined;
-      space = applyChatPermissionsToSpace(this.db.item('chats', chatId), rawSpace);
+      const refreshedContext = resolveWorkingContext(this.db, this.db.item('chats', chatId));
+      space = context.workspaceId === refreshedContext.workspaceId ? refreshedContext.workspace : undefined;
       const [capabilities, initialResources] = await Promise.all([
         inspectModelCapabilities(installed.name, false, signal).catch(() => null),
         inspectResourceSnapshot(signal).catch(() => null),
@@ -1656,7 +1656,7 @@ export class Runtime {
         let latestToolError = '';
         const evaluateRun = () => {
           const currentChat = this.db.item('chats', chatId);
-          const currentSpace = space ? applyChatPermissionsToSpace(currentChat, this.db.item('workspaces', space.id)) : undefined;
+          const currentSpace = space ? applyChatPermissionsToSpace(this.db, currentChat, this.db.item('workspaces', space.id)) : undefined;
           const evalRes = evaluateExecutionCriteria(runCriteria, {
             space: currentSpace,
             operations: agentRun.operations,
@@ -1931,7 +1931,7 @@ export class Runtime {
         const unmetCriteria = () => {
           const evalRes = evaluateRun();
           const currentChat = this.db.item('chats', chatId);
-          const currentSpace = space ? applyChatPermissionsToSpace(currentChat, this.db.item('workspaces', space.id)) : undefined;
+          const currentSpace = space ? applyChatPermissionsToSpace(this.db, currentChat, this.db.item('workspaces', space.id)) : undefined;
           const browser = offer
             ? verifyBrowserCompletion({
                 text: executionText,
@@ -2028,7 +2028,7 @@ export class Runtime {
             entry.op.status = 'running';
             entry.op.startedAt = Date.now();
             persistRun(entry.op);
-            const currentSpace = space ? applyChatPermissionsToSpace(this.db.item('chats', chatId), this.db.item('workspaces', space.id)) : undefined;
+            const currentSpace = space ? applyChatPermissionsToSpace(this.db, this.db.item('chats', chatId), this.db.item('workspaces', space.id)) : undefined;
             const args = entry.call.function.arguments;
             const requestedCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : '.';
             const guardCheck = repeatGuard.checkBeforeRun(entry.call.function.name, args, currentSpace?.id ?? '', requestedCwd);
@@ -2138,7 +2138,7 @@ export class Runtime {
             agentRun.adaptive.currentParams = activeParams;
           }
 
-          const refreshedSpace = space ? applyChatPermissionsToSpace(this.db.item('chats', chatId), this.db.item('workspaces', space.id)) : undefined;
+          const refreshedSpace = space ? applyChatPermissionsToSpace(this.db, this.db.item('chats', chatId), this.db.item('workspaces', space.id)) : undefined;
           offer = round < maxChatIterations() ? getOffer(refreshedSpace,activeParams.contextWindow <= 4096) : undefined;
           let keepTools = offer && Date.now() < deadline && chatTokens < limit ? offer : undefined;
           const missingEvidence = unmetCriteria();
@@ -2375,12 +2375,13 @@ export class Runtime {
       }
     }
     const chat = this.db.item('chats', plan.chatId);
-    const space = applyChatPermissionsToSpace(chat, this.db.item('workspaces', plan.workspaceId))!;
+    const space = applyChatPermissionsToSpace(this.db, chat, this.db.item('workspaces', plan.workspaceId))!;
     const settings = this.db.settings();
     const runId = randomUUID();
     const agentRun: AgentRun = {
       id: runId,
       taskId: plan.taskId ?? plan.id,
+      planId: plan.id,
       chatId: plan.chatId,
       projectId: plan.projectId ?? chat.projectId ?? null,
       projectInstructionsSnapshot: plan.projectInstructionsSnapshot,
@@ -2736,6 +2737,7 @@ export class Runtime {
       updatedAt: now,
     };
 
+    agentRun.planId = plan.id;
     plan.dependencies = agentRun.dependencies;
     if (plan.modelBinding) {
       plan.modelBinding = { ...plan.modelBinding, planId: plan.id };
@@ -3166,7 +3168,7 @@ export class Runtime {
           return this.formatPlanReport(plan);
         }
 
-        const depSpace = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
+        const depSpace = applyChatPermissionsToSpace(this.db, this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
         const depCheck = checkStageDependencies(depSpace, plan, stage);
         if (!depCheck.ok) {
           const miss = depCheck.missing[0];
@@ -3195,7 +3197,7 @@ export class Runtime {
         stage.startedAt ??= Date.now();
         plan.currentStageId = stage.id;
 
-        let currentSpace = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
+        let currentSpace = applyChatPermissionsToSpace(this.db, this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
         liveResources = await inspectResourceSnapshot(signal).catch(() => liveResources);
         const stack = detectWorkspaceTechProfile(currentSpace);
         const classified = classifyTaskProfile([stage.title, stage.objective, ...stage.acceptanceCriteria].join(' '), {
@@ -3336,7 +3338,7 @@ export class Runtime {
 
         const evaluatePlanCriteria = () => {
           const curChat = this.db.item('chats', plan.chatId);
-          const curSpace = applyChatPermissionsToSpace(curChat, this.db.item('workspaces', space.id))!;
+          const curSpace = applyChatPermissionsToSpace(this.db, curChat, this.db.item('workspaces', space.id))!;
           const res = evaluateExecutionCriteria(plan.criteria ?? [], {
             space: curSpace,
             operations: operations(),
@@ -3587,7 +3589,7 @@ export class Runtime {
           }
 
           if (!result.calls.length) {
-            currentSpace = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
+            currentSpace = applyChatPermissionsToSpace(this.db, this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
             const currentChat = this.db.item('chats', plan.chatId);
             const quickCheck = verifyStageEvidence(currentSpace, stage, stageOps, readHashes, {
               hasBrowserTab: Boolean(this.browserSessions && currentChat.browserOrigins?.length),
@@ -3747,7 +3749,7 @@ export class Runtime {
             op.stageId = stage.id;
             stageOps.push(op);
             this.emitPlanUpdate(plan);
-            currentSpace = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
+            currentSpace = applyChatPermissionsToSpace(this.db, this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
 
             const res = call.function.name === 'browser_tab'
               ? browserUnavailable
@@ -3904,7 +3906,7 @@ export class Runtime {
           if (updatedImages) stageMessages[1].images = this.planImages(plan);
           stageRound++;
           roundsSinceCompact++;
-          currentSpace = this.db.item('workspaces', space.id);
+          currentSpace = applyChatPermissionsToSpace(this.db, this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
           stageTools = this.withVisualTools(plan.chatId,supportsTools,Boolean(capabilities?.capabilities.includes('vision')),currentSpace,selectStageTools(currentSpace, supportsTools, { ...settings, context: stageParams.contextWindow }, plan.stages.length < 12 && !browserFocused, {
             hasSkills: stageHasSkills,
             includeBrowser: stageNeedsBrowser,
@@ -3915,7 +3917,7 @@ export class Runtime {
         if (splitTriggered) continue;
         stage.status = 'verifying';
         this.emitPlanUpdate(plan);
-        currentSpace = this.db.item('workspaces', space.id);
+        currentSpace = applyChatPermissionsToSpace(this.db, this.db.item('chats', plan.chatId), this.db.item('workspaces', space.id))!;
         const currentChatForVerify = this.db.item('chats', plan.chatId);
         const verification = verifyStageEvidence(currentSpace, stage, stageOps, readHashes, {
           hasBrowserTab: Boolean(this.browserSessions && currentChatForVerify.browserOrigins?.length),
@@ -4068,7 +4070,7 @@ export class Runtime {
       agentRun.adaptive.currentParams = verifyParams;
     }
 
-    space = applyChatPermissionsToSpace(this.db.item('chats', plan.chatId), this.db.item('workspaces', plan.workspaceId)) ?? space;
+    space = applyChatPermissionsToSpace(this.db, this.db.item('chats', plan.chatId), this.db.item('workspaces', plan.workspaceId)) ?? space;
     const missingFiles: string[] = [];
     const fileContents: Array<{ path: string; content: string }> = [];
     const maxFileSlice = verifyParams.contextWindow <= 3072 ? 550 : 1200;
@@ -4282,7 +4284,7 @@ export class Runtime {
       signal.throwIfAborted();
       const liveChat = context.chat ? this.db.assertChatOpen(context.chat) : undefined;
       const rawSpace = policy.verify ? policy.verify() : this.db.item('workspaces', workspace);
-      const space = applyChatPermissionsToSpace(liveChat, rawSpace)!;
+      const space = applyChatPermissionsToSpace(this.db, liveChat, rawSpace)!;
       const mustConfirmWrite = policy.confirmWrite || liveChat?.permissionPolicy?.preset === 'ask';
       const isLegacyFull = policy.allowFull && space.mode === 'full' && Boolean(space.directory);
       const canUse = (perm: Parameters<typeof hasPermission>[1]) => {
@@ -4343,8 +4345,9 @@ export class Runtime {
           policy.onApproved?.();
         }
         signal.throwIfAborted();
-        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        const latest = applyChatPermissionsToSpace(this.db, context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
         if (!hasPermission(latest, 'create')) throw new Error('Немає дозволу на створення файлів.');
+        assertNoEditorDraft(this.db, latest, normalized);
         const created = createFile(this.db, latest, normalized, text);
         policy.readHashes?.set(normalized, created.hash);
         policy.onChange?.(normalized);
@@ -4369,8 +4372,9 @@ export class Runtime {
           policy.onApproved?.();
         }
         signal.throwIfAborted();
-        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        const latest = applyChatPermissionsToSpace(this.db, context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
         if (!hasPermission(latest, 'edit')) throw new Error('Немає дозволу на редагування файлів.');
+        assertNoEditorDraft(this.db, latest, normalized);
         const patched = applyPatch(this.db, latest, normalized, edits, effectiveHash);
         policy.readHashes?.set(normalized, patched.hash);
         if (patched.revision.before !== patched.revision.after) {
@@ -4384,6 +4388,7 @@ export class Runtime {
         const normalized = workspaceRelativePath(space, path);
         const effectiveHash = policy.readHashes?.get(normalized) ?? (expectedHash?.trim() || undefined);
         if (!mustConfirmWrite) {
+          assertNoEditorDraft(this.db, space, normalized);
           const revision = save(this.db, space, normalized, text, effectiveHash);
           const stats = computeLineDiff(revision.before, revision.after);
           policy.readHashes?.set(normalized, fileHash(text));
@@ -4399,8 +4404,9 @@ export class Runtime {
           if (!(await this.approveWrite(destination, text))) throw new Error('Користувач не дозволив запис.');
           policy.onApproved?.();
           signal.throwIfAborted();
-          const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+          const latest = applyChatPermissionsToSpace(this.db, context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
           if (!hasPermission(latest, 'edit')) throw new Error('Немає дозволу на редагування файлів.');
+          assertNoEditorDraft(this.db, latest, normalized);
           const revision = save(this.db, latest, normalized, text, effectiveHash);
           const stats = computeLineDiff(revision.before, revision.after);
           policy.readHashes?.set(normalized, fileHash(text));
@@ -4421,7 +4427,7 @@ export class Runtime {
           policy.onApproved?.();
           signal.throwIfAborted();
         }
-        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        const latest = applyChatPermissionsToSpace(this.db, context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
         if (!hasPermission(latest, 'mkdir')) throw new Error('Немає дозволу на створення папок.');
         makeDirectory(latest, rel);
         this.db.log('file.mkdir', { workspace: latest.id, path: rel });
@@ -4440,11 +4446,13 @@ export class Runtime {
           policy.onApproved?.();
         }
         signal.throwIfAborted();
-        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        const latest = applyChatPermissionsToSpace(this.db, context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
         if (!hasPermission(latest, 'delete')) throw new Error('Немає дозволу на видалення.');
-        const removed = remove(this.db, latest, normalized);
+        assertNoEditorDraft(this.db, latest, normalized, true);
+        let revision: Revision | undefined;
+        const removed = remove(this.db, latest, normalized, item => {revision = item;});
         for (const item of removed) policy.onChange?.(item);
-        change = { path: normalized, kind: 'delete', added: 0, removed: targetCount };
+        change = { path: normalized, kind: 'delete', added: 0, removed: revision ? computeLineDiff(revision.before, null).removed : 0, revisionId:revision?.id };
         content = 'Видалено ' + normalized + '. Версії текстових файлів збережено в історії.';
         resultSummary = 'Видалено (' + removed.length + ')';
       } else if (name === 'workspace_move' || name === 'workspace_rename') {
@@ -4459,20 +4467,23 @@ export class Runtime {
           policy.onApproved?.();
           signal.throwIfAborted();
         }
-        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
+        const latest = applyChatPermissionsToSpace(this.db, context.chat ? this.db.assertChatOpen(context.chat) : undefined, policy.verify ? policy.verify() : this.db.item('workspaces', workspace))!;
         if (!hasPermission(latest, 'move')) throw new Error('Немає дозволу на переміщення або перейменування.');
-        move(this.db, latest, normFrom, normTo);
+        assertNoEditorDraft(this.db, latest, normFrom, true);
+        assertNoEditorDraft(this.db, latest, normTo, true);
+        const revision = move(this.db, latest, normFrom, normTo);
         policy.onChange?.(normFrom);
         policy.onChange?.(normTo);
-        change = { path: normTo, previousPath: normFrom, kind: 'rename', added: 0, removed: 0 };
+        change = { path: normTo, previousPath: normFrom, kind: 'rename', added: 0, removed: 0, revisionId:revision?.id };
         content = 'Переміщено ' + normFrom + ' -> ' + normTo;
         resultSummary = normFrom + ' -> ' + normTo;
       } else if (name === 'workspace_restore_revision') {
         if (!canUse('edit')) throw new Error('Немає дозволу на відновлення ревізій.');
         const { revisionId } = z.object({ revisionId: z.string().uuid() }).parse(args);
         const rev = this.db.item('revisions', revisionId);
-        restore(this.db, space, revisionId);
         const rel = rev.path.slice(space.id.length + 1);
+        if (rev.path.startsWith(space.id + ':')) assertNoEditorDraft(this.db, space, rel);
+        restore(this.db, space, revisionId);
         change = { path: rel, kind: 'edit', added: 0, removed: 0, revisionId };
         content = 'Відновлено версію ' + revisionId + ' для ' + rel;
         resultSummary = 'Відновлено ' + rel;
@@ -4494,7 +4505,7 @@ export class Runtime {
           policy.onApproved?.();
         }
         signal.throwIfAborted();
-        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, this.db.item('workspaces', workspace))!;
+        const latest = applyChatPermissionsToSpace(this.db, context.chat ? this.db.assertChatOpen(context.chat) : undefined, this.db.item('workspaces', workspace))!;
         if (!hasPermission(latest, cls.permission)) throw new Error('Дозвіл «' + cls.permission + '» відкликано користувачем.');
         const res = await runProcess(latest, spec, signal);
         command = { cwd: res.workspaceCwd, exitCode: res.exitCode };
@@ -4533,7 +4544,7 @@ export class Runtime {
           policy.onApproved?.();
           signal.throwIfAborted();
         }
-        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, this.db.item('workspaces', workspace))!;
+        const latest = applyChatPermissionsToSpace(this.db, context.chat ? this.db.assertChatOpen(context.chat) : undefined, this.db.item('workspaces', workspace))!;
         if (!hasPermission(latest, 'devServer')) throw new Error('Дозвіл на керування dev-сервером відкликано.');
         const existingIds = new Set(this.processManager.list(latest.id).map(process => process.id));
         const started = this.processManager.start(latest, spec, processOwner);
@@ -4574,7 +4585,7 @@ export class Runtime {
           const inspectScope = (sessionKey: string) => ({
             key:sessionKey,authorize:() => {
               signal.throwIfAborted();
-              if (this.db.profile !== profile || this.db.item('chats',chat.id).workspace !== workspace || !hasPermission(applyChatPermissionsToSpace(this.db.item('chats', chat.id), this.db.item('workspaces',workspace))!,'read')) {
+              if (this.db.profile !== profile || this.db.item('chats',chat.id).workspace !== workspace || !hasPermission(applyChatPermissionsToSpace(this.db, this.db.item('chats', chat.id), this.db.item('workspaces',workspace))!,'read')) {
                 throw new Error('Дозвіл на огляд вкладки змінився.');
               }
             },
@@ -4656,7 +4667,7 @@ export class Runtime {
         if (!approved) throw new Error('Користувач не підтвердив запуск скрипту навички.');
         policy.onApproved?.();
         signal.throwIfAborted();
-        const latest = applyChatPermissionsToSpace(context.chat ? this.db.assertChatOpen(context.chat) : undefined, this.db.item('workspaces', workspace))!;
+        const latest = applyChatPermissionsToSpace(this.db, context.chat ? this.db.assertChatOpen(context.chat) : undefined, this.db.item('workspaces', workspace))!;
         if (!hasPermission(latest, cls.permission)) throw new Error('Дозвіл «' + cls.permission + '» відкликано користувачем.');
         const res = await runProcess(latest, { executable: 'node', args: [resolved.fullPath, ...parsed.args] }, signal);
         this.db.log('skill.script.run', { skillId: skill.id, script: resolved.relPath, exitCode: res.exitCode, durationMs: res.durationMs });
@@ -4695,6 +4706,7 @@ export class Runtime {
           ? missingCommandCwd
             ? formatMissingCwdDiagnostic(this.db.item('workspaces', workspace), missingCwdStr)
             : JSON.stringify({ code: error.code, message: errText, suggestedAction: error.suggestedAction })
+          : error instanceof EditorDraftConflict ? JSON.stringify({ code:'editor_draft_conflict', message:errText })
           : stalePatch ? JSON.stringify({ code: 'stale_patch', message: errText,
             suggestedAction: 'Повторно прочитай діапазон через workspace_read_range та склади патч з актуальним фрагментом і хешем.' })
             : 'Помилка: ' + errText },
@@ -5166,11 +5178,14 @@ export class Runtime {
       signal.throwIfAborted();
       const current = this.db.item('tasks', task.id);
       const space = this.db.item('workspaces', grant.workspace);
+      const source = current.sourceChatId ? this.db.find('chats', current.sourceChatId) : undefined;
+      const context = source ? resolveWorkingContext(this.db, source) : undefined;
       const modeOk = scope === 'folder' ? Boolean(space.directory) && space.mode === 'full' : space.mode !== 'chat';
-      if (!this.db.settings().autonomous || this.db.settings().gameMode || current.status !== 'open' || JSON.stringify(current.grant) !== JSON.stringify(grant) || !space.background || !modeOk) {
+      if (!this.db.settings().autonomous || this.db.settings().gameMode || current.status !== 'open' || JSON.stringify(current.grant) !== JSON.stringify(grant) || !space.background || !modeOk ||
+        space.origin === 'attachment_legacy' || space.origin === 'quarantine' || (current.sourceChatId && (!context?.workspace || context.workspaceId !== space.id || !context.permissions.read))) {
         throw new Error('Фоновий доступ більше не дозволено.');
       }
-      return space;
+      return context?.workspace ?? space;
     };
     let totalTokens = 0;
     try {

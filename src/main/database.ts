@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { settingsSchema } from '../contracts';
+import { lstatSync, readFileSync } from 'node:fs';
+import { isAbsolute, relative, sep } from 'node:path';
+import { permissionsForMode, settingsSchema } from '../contracts';
 import type { AgentRun, Audit, Chat, ExecutionPlan, HardwareProfile, LegacyWorkspaceClassification, Memory, Message, ModelPerformanceProfile, Profile, Project, Revision, Settings, SkillProposal, SkillRecord, SkillRevision, Task, Workspace } from '../contracts';
 import type { ImageAttachment } from '../contracts';
 import { memorySources, usableMemory } from './chat-privacy';
@@ -13,6 +15,7 @@ export class Store {
   readonly db: DatabaseSync;
   profile: string;
   readonly journalScope = new AsyncLocalStorage<string>();
+  private readonly editorDrafts = new Map<string, {profile:string; chat:string; path:string}>();
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
@@ -52,18 +55,194 @@ export class Store {
     this.migrateWorkspaces();
   }
 
+  private fileSha256(filePath: string): string | null {
+    try {
+      const stat = lstatSync(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 12 * 1024 * 1024) return null;
+      return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+    } catch {
+      return null;
+    }
+  }
+
+  private collectProfileAttachmentIndex() {
+    const artifactIds = new Set(
+      (this.db.prepare('SELECT id FROM image_artifacts WHERE profile=?').all(this.profile) as Array<{ id: string }>).map(row => row.id),
+    );
+    const messages = this.list('messages');
+    const inlineImageHashes = new Map<string, Message[]>();
+    for (const msg of messages) {
+      if (!msg.images?.length) continue;
+      for (const b64 of msg.images) {
+        try {
+          const digest = createHash('sha256').update(Buffer.from(b64, 'base64')).digest('hex');
+          const list = inlineImageHashes.get(digest) ?? [];
+          list.push(msg);
+          inlineImageHashes.set(digest, list);
+        } catch {
+        }
+      }
+    }
+    return {
+      artifactIds,
+      inlineImageHashes,
+      messages,
+      plans: this.list('plans'),
+      chats: this.list('chats'),
+      tasks: this.list('tasks'),
+      revisions: this.list('revisions'),
+    };
+  }
+
+  private inspectWorkspaceRecord(
+    ws: Workspace,
+    ctx: ReturnType<Store['collectProfileAttachmentIndex']>,
+  ): {
+    kind: LegacyWorkspaceClassification['kind'];
+    referencedByActivePlan: boolean;
+    referencedByChats: number;
+    hasTaskGrant: boolean;
+    hasRevisions: boolean;
+    hasExplicitPermissions: boolean;
+    sha256Match: string | null;
+    matchedInlineMessages: Message[];
+    matchedTextAttachment: boolean;
+    reason: string;
+  } {
+    const referencedByActivePlan = ctx.plans.some(
+      p => p.workspaceId === ws.id && ['planning', 'running', 'paused', 'verifying'].includes(p.status),
+    );
+    const referencedByChats = ctx.chats.filter(c => c.workspace === ws.id).length;
+    const hasTaskGrant = ctx.tasks.some(t => t.grant?.workspace === ws.id);
+    const hasRevisions = ctx.revisions.some(r => r.path.startsWith(ws.id + ':'));
+    const hasExplicitPermissions = Boolean(
+      ws.permissions || ws.background === 1 || ws.mode === 'write' || ws.mode === 'execute' || ws.mode === 'full',
+    );
+
+    if (ws.directory === 1 || ws.origin === 'folder') {
+      return {
+        kind: 'folder',
+        referencedByActivePlan,
+        referencedByChats,
+        hasTaskGrant,
+        hasRevisions,
+        hasExplicitPermissions,
+        sha256Match: null,
+        matchedInlineMessages: [],
+        matchedTextAttachment: false,
+        reason: 'Робоча папка',
+      };
+    }
+
+    const digest = this.fileSha256(ws.root);
+    const matchedInArtifacts = Boolean(digest && ctx.artifactIds.has(digest));
+    const matchedInlineMessages = digest ? (ctx.inlineImageHashes.get(digest) ?? []) : [];
+    const matchedTextAttachment = ctx.messages.some(
+      msg => msg.role === 'user' && (
+        msg.content.includes('Вкладення ' + ws.name + '\n') ||
+        msg.content.includes('Вкладення ' + ws.root + '\n')
+      ),
+    );
+    const hasAttachmentEvidence = matchedInArtifacts || matchedInlineMessages.length > 0 || matchedTextAttachment;
+    const canAutoClassifyAsAttachment =
+      hasAttachmentEvidence &&
+      ws.origin !== 'explicit_file' &&
+      !referencedByActivePlan &&
+      !hasTaskGrant &&
+      !hasRevisions &&
+      !hasExplicitPermissions &&
+      (ws.mode === 'chat' || ws.mode === 'read');
+
+    if (canAutoClassifyAsAttachment) {
+      return {
+        kind: 'attachment_artifact',
+        referencedByActivePlan,
+        referencedByChats,
+        hasTaskGrant,
+        hasRevisions,
+        hasExplicitPermissions,
+        sha256Match: digest,
+        matchedInlineMessages,
+        matchedTextAttachment,
+        reason: matchedInArtifacts || matchedInlineMessages.length > 0
+          ? 'Збігається SHA-256 із вкладенням чату'
+          : 'Збігається з текстовим вкладенням у повідомленні чату',
+      };
+    }
+
+    if (ws.origin === 'explicit_file' || hasTaskGrant || hasRevisions || hasExplicitPermissions) {
+      return {
+        kind: 'explicit_file',
+        referencedByActivePlan,
+        referencedByChats,
+        hasTaskGrant,
+        hasRevisions,
+        hasExplicitPermissions,
+        sha256Match: digest,
+        matchedInlineMessages,
+        matchedTextAttachment,
+        reason: 'Явно дозволений файловий ресурс',
+      };
+    }
+
+    return {
+      kind: 'ambiguous',
+      referencedByActivePlan,
+      referencedByChats,
+      hasTaskGrant,
+      hasRevisions,
+      hasExplicitPermissions,
+      sha256Match: digest,
+      matchedInlineMessages,
+      matchedTextAttachment,
+      reason: 'Походження файлового запису потребує ручної перевірки',
+    };
+  }
+
   migrateWorkspaces() {
     const savedProfile = this.profile;
     try {
       for (const profile of this.list('profiles')) {
         this.profile = profile.id;
+        const ctx = this.collectProfileAttachmentIndex();
         for (const ws of this.list('workspaces')) {
-          if (ws.origin) continue;
+          if (ws.origin === 'attachment_legacy') continue;
           if (ws.directory === 1) {
-            this.put('workspaces', { ...ws, origin: 'folder' });
-          } else if (ws.mode !== 'chat' || ws.background) {
-            this.put('workspaces', { ...ws, origin: 'explicit_file' });
+            if (!ws.origin) this.put('workspaces', { ...ws, origin: 'folder' });
+            continue;
           }
+          const inspected = this.inspectWorkspaceRecord(ws, ctx);
+          if (inspected.kind === 'attachment_artifact') {
+            this.transaction(() => {
+              for (const msg of inspected.matchedInlineMessages) {
+                if (!msg.attachments?.length && msg.images?.length && !this.find('chats', msg.chat)?.deleting) {
+                  try {
+                    const chatRow = this.find('chats', msg.chat);
+                    if (chatRow && !chatRow.archived) {
+                      const refs = this.attachImages(msg.chat, msg.images);
+                      this.put('messages', { ...msg, attachments: refs });
+                    }
+                  } catch {
+                  }
+                }
+              }
+              this.put('workspaces', { ...ws, origin: 'attachment_legacy', background:0, mode:'chat', permissions:undefined });
+              for (const chat of ctx.chats.filter(chat => chat.workspace === ws.id)) this.put('chats', {...chat,workspace:''});
+              this.removeOrphanWorkspace(ws.id);
+            });
+          } else if ((!ws.origin || ws.origin === 'quarantine') && inspected.kind === 'explicit_file') {
+            this.put('workspaces', { ...ws, origin: 'explicit_file' });
+          } else if (!ws.origin && inspected.kind === 'ambiguous') {
+            this.put('workspaces', { ...ws, origin: 'quarantine' });
+          }
+        }
+        for (const project of this.list('projects')) {
+          if (project.workspacePermissions) continue;
+          const workspacePermissions = Object.fromEntries(project.workspaceIds.flatMap(id => {
+            const workspace = this.find('workspaces', id);
+            return workspace?.directory === 1 ? [[id, workspace.permissions ?? permissionsForMode(workspace.mode, true)]] : [];
+          }));
+          this.put('projects', {...project, workspacePermissions});
         }
       }
     } finally {
@@ -72,46 +251,59 @@ export class Store {
   }
 
   listVisibleWorkspaces(): Workspace[] {
-    return this.list('workspaces').filter(ws => ws.origin !== 'attachment_legacy');
+    const linked = new Set([...this.list('projects').flatMap(project => project.workspaceIds), ...this.list('chats').map(chat => chat.workspace)]);
+    return this.list('workspaces').filter(ws => ws.origin !== 'attachment_legacy' && ws.origin !== 'quarantine' &&
+      (ws.origin !== 'project_folder' || linked.has(ws.id) || ws.background === 1));
+  }
+
+  removeOrphanProjectWorkspace(id: string) {
+    const workspace = this.find('workspaces', id);
+    if (workspace?.origin !== 'project_folder' || workspace.background) return;
+    this.removeOrphanWorkspace(id);
+  }
+
+  private removeOrphanWorkspace(id: string) {
+    if (this.list('projects').some(project => project.workspaceIds.includes(id)) || this.list('chats').some(chat => chat.workspace === id)) return;
+    if (this.list('plans').some(plan => plan.workspaceId === id) || this.list('tasks').some(task => task.grant?.workspace === id)) return;
+    if (this.list('skills').some(skill => skill.workspaceIds?.includes(id)) || this.list('revisions').some(revision => revision.path.startsWith(id + ':'))) return;
+    this.remove('workspaces', id);
+  }
+
+  trackEditorDraft(chat: string, id: string, name: string, path?: string) {
+    const key = JSON.stringify([this.profile,chat,id,name]);
+    if (!path) { this.editorDrafts.delete(key); return; }
+    if (!this.editorDrafts.has(key) && this.editorDrafts.size >= 500) throw new Error('Досягнуто межі відкритих редакторів із правками.');
+    this.editorDrafts.set(key,{profile:this.profile,chat,path});
+  }
+
+  releaseEditorDrafts(chats?: string[]) {
+    for (const [key, item] of this.editorDrafts) {
+      if (item.profile === this.profile && (!chats || chats.includes(item.chat))) this.editorDrafts.delete(key);
+    }
+  }
+
+  hasEditorDraft(path: string, childPaths = false) {
+    return [...this.editorDrafts.values()].some(item => {
+      if (item.profile !== this.profile) return false;
+      const difference = relative(path, item.path);
+      return !difference || (childPaths && difference !== '..' && !difference.startsWith('..' + sep) && !isAbsolute(difference));
+    });
   }
 
   auditLegacyWorkspaces(): LegacyWorkspaceClassification[] {
-    const plans = this.list('plans');
-    const chats = this.list('chats');
-    const tasks = this.list('tasks');
-    const attachmentPattern = /\.(?:png|jpe?g|webp|gif|bmp|pdf|txt|md|csv|json|log)$/iu;
+    const ctx = this.collectProfileAttachmentIndex();
     return this.list('workspaces')
       .filter(ws => ws.origin !== 'attachment_legacy')
       .map(ws => {
-        const referencedByActivePlan = plans.some(
-          p => p.workspaceId === ws.id && ['planning', 'running', 'paused', 'verifying'].includes(p.status),
-        );
-        const referencedByChats = chats.filter(c => c.workspace === ws.id).length;
-        const hasTaskGrant = tasks.some(t => t.grant?.workspace === ws.id);
-        let kind: LegacyWorkspaceClassification['kind'] = 'ambiguous';
-        if (ws.directory === 1 || ws.origin === 'folder') {
-          kind = 'folder';
-        } else if (ws.origin === 'explicit_file' || hasTaskGrant) {
-          kind = 'explicit_file';
-        } else if (
-          ws.directory === 0 &&
-          ws.background === 0 &&
-          !referencedByActivePlan &&
-          referencedByChats === 0 &&
-          (ws.mode === 'chat' || ws.mode === 'read') &&
-          attachmentPattern.test(ws.root)
-        ) {
-          kind = 'attachment_artifact';
-        } else if (ws.mode !== 'chat') {
-          kind = 'explicit_file';
-        }
+        const inspected = this.inspectWorkspaceRecord(ws, ctx);
         return {
           workspaceId: ws.id,
           name: ws.name,
           root: ws.root,
-          kind,
-          referencedByActivePlan,
-          referencedByChats,
+          kind: inspected.kind,
+          referencedByActivePlan: inspected.referencedByActivePlan,
+          referencedByChats: inspected.referencedByChats,
+          reason: inspected.reason,
         };
       });
   }
@@ -124,12 +316,26 @@ export class Store {
         const ws = this.find('workspaces', id);
         const info = auditMap.get(id);
         if (!ws || !info) continue;
-        if (info.referencedByActivePlan || ws.directory === 1) continue;
-        this.put('workspaces', { ...ws, origin: 'attachment_legacy' });
+        if (info.referencedByActivePlan || info.referencedByChats || ws.directory === 1 || !['attachment_artifact','ambiguous'].includes(info.kind)) continue;
+        this.put('workspaces', { ...ws, origin: 'attachment_legacy', mode:'chat', background:0, permissions:undefined });
+        this.removeOrphanWorkspace(id);
         hidden.push(id);
       }
     });
     return hidden;
+  }
+
+  confirmExplicitFileWorkspaces(ids: string[]): string[] {
+    const confirmed: string[] = [];
+    this.transaction(() => {
+      for (const id of ids) {
+        const ws = this.find('workspaces', id);
+        if (!ws || ws.directory === 1 || ws.origin === 'attachment_legacy') continue;
+        this.put('workspaces', { ...ws, origin: 'explicit_file' });
+        confirmed.push(id);
+      }
+    });
+    return confirmed;
   }
 
   migrateSettings() {
@@ -304,7 +510,7 @@ export class Store {
   }
 
   journal(limit = -1): Audit[] {
-    return this.db.prepare('SELECT id,kind,body,created FROM journal WHERE profile=? ORDER BY id DESC LIMIT ?').all(this.profile, limit) as unknown as Audit[];
+    return this.db.prepare('SELECT id,kind,body,created,chat FROM journal WHERE profile=? ORDER BY id DESC LIMIT ?').all(this.profile, limit) as unknown as Audit[];
   }
 
   addMemory(value: Memory) {

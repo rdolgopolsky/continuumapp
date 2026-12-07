@@ -1,0 +1,9 @@
+{
+  "name": "Integrated Terminal — Windows Live",
+  "description": "Локальний PowerShell і ConPTY у Windows із різними папками, Unicode, Ctrl+C та перевіркою запуску native-вкладки з виробничого ZIP.",
+  "include": [
+    {"file":"package.json"},
+    {"file":"tests/e2e/workspace-ide.spec.ts","scenario":"Windows: наскрізний сценарій проєктів, PowerShell, конфлікту та візуальних станів IDE"},
+    {"file":"tests/e2e/workspace-ide.spec.ts","scenario":"Windows: виробничий ZIP містить native ConPTY та завантажує node-pty з Electron"}
+  ]
+}

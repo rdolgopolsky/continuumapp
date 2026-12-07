@@ -22,8 +22,9 @@ export interface OverlayMenuProps {
   minWidth?: number;
   maxWidth?: number;
   className?: string;
+  id?: string;
   ariaLabel?: string;
-  role?: 'menu' | 'dialog';
+  role?: 'menu' | 'dialog' | 'listbox';
   restoreFocusOnClose?: boolean;
   anchorIdentity?: string;
 }
@@ -45,6 +46,7 @@ export function OverlayMenu({
   minWidth = 200,
   maxWidth = 340,
   className = '',
+  id,
   ariaLabel = 'Контекстне меню',
   role = 'menu',
   restoreFocusOnClose = true,
@@ -183,13 +185,16 @@ export function OverlayMenu({
 
   useEffect(() => {
     if (!open) return;
-    const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled]), button:not([disabled])');
+    const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled]), [role="option"][aria-selected="true"]:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), input:not([disabled]), select:not([disabled]), button:not([disabled])');
     first?.focus({ preventScroll: true });
   }, [open]);
 
   const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (role !== 'menu') return;
-    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []);
+    if (role !== 'menu' && role !== 'listbox') return;
+    const selector = role === 'listbox'
+      ? '[role="option"]:not([aria-disabled="true"])'
+      : '[role="menuitem"]:not([disabled])';
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>(selector) ?? []);
     if (!items.length) return;
     const currentIndex = items.indexOf(document.activeElement as HTMLElement);
     if (event.key === 'ArrowDown') {
@@ -213,6 +218,7 @@ export function OverlayMenu({
 
   return createPortal(
     <div
+      id={id}
       ref={menuRef}
       role={role}
       aria-label={ariaLabel}
