@@ -1,0 +1,7 @@
+{
+  "name": "Continuum UI 2.0 — Prototype Visual Acceptance",
+  "description": "Детермінований набір візуального приймання прототипу UI 2.0: 27+ скриншотів усіх станів, темна й світла теми, Component Gallery, розміри 2560x1440, 1920x1080, 1466x913 і 1366x768 без Ollama.",
+  "include": [
+    { "file": "tests/e2e/ui-prototype-visual.spec.ts" }
+  ]
+}

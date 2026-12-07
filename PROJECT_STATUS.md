@@ -1,5 +1,91 @@
 # Стан Continuum
 
+## 7 грудня 2026 — Приймання Continuum UI 2.0 — Phase 1 + Phase 1.1 (`Прийнято та затверджено користувачем`)
+
+Користувач особисто перевірив інтерактивний прототип Continuum UI 2.0 (усі 15 критеріїв, включно з переробленими глобальними налаштуваннями) та виконав контрольні прогони в Test Center:
+
+- **Continuum UI 2.0 — Prototype Deterministic** (`run-2026-12-07T19-53-51-454Z-b55017`): **15/15 passed**, Git HEAD `8d3e48a`, початковий і кінцевий відбиток `sha256:520e5c2cfd52054799353c3a24eeb041babb171f8036683c360c7cbce5272975` збігається з поточним `npm run test-center:fingerprint`.
+- **Continuum UI 2.0 — Prototype Visual Acceptance** (`run-2026-12-07T19-51-04-129Z-7defd4`): **3/3 passed**, Git HEAD `8d3e48a`, початковий і кінцевий відбиток `sha256:dce966c410a369513813aa7b70e52ec14c5b6c8efd3ad7b6f8fc1d5f9b2e695f` (прототип та візуальний сценарій після цього не змінювалися).
+- Production-код `src/` не змінено; сторонній файл `-` збережено. Підготовлено до коміту `feat: introduce continuum ui 2.0 design system and interactive prototype`.
+
+## 7 грудня 2026 — Розбір звітів Test Center для UI 2.0 Prototype та виправлення 2 E2E-локаторів (`готова до повторного локального тестування`)
+
+Проаналізовано актуальні звіти Test Center (`HEAD: 8d3e48a`, початковий і кінцевий відбиток збігався з кодом до виправлення `sha256:dce966c410a369513813aa7b70e52ec14c5b6c8efd3ad7b6f8fc1d5f9b2e695f`):
+
+| Профіль | Run ID | Результат | Коментар |
+|---|---|---|---|
+| **Continuum UI 2.0 — Prototype Visual Acceptance** | `run-2026-12-07T19-51-04-129Z-7defd4` | **3/3 passed** | Повний desktop layout (2560..1366), 27 станів прототипу та 13 скриншотів глобальних налаштувань пройшли |
+| **Continuum UI 2.0 — Prototype Deterministic** | `run-2026-12-07T19-47-28-513Z-cd1f8d` | **13/15 passed** | 1 timeout і 1 failed виключно через неточні кроки в [ui-prototype.spec.ts](tests/e2e/ui-prototype.spec.ts) |
+
+### Виправлення у тестах ([ui-prototype.spec.ts](tests/e2e/ui-prototype.spec.ts))
+
+1. **`Resize панелей перетягуванням і клавіатурою та збереження буферів`:** сценарій `multi-terminal` уже відкриває праву робочу область (`rightOpen: true`), тому повторний клік на `'Відкрити праву робочу область'` очікував закриту панель до таймауту. Перевірено видимість `right-workspace` і збільшено перетягування правого розділювача до `160 px`, щоб ширина перевищила поріг `580 px` для відображення внутрішнього спліттера Explorer/Editor.
+2. **`File Explorer: вкладене дерево, створення, F2 rename та підтвердження видалення`:** створення файла `demo-item.ts` автоматично відкриває його вкладку в `CodeEditor` (`rightMode: 'editor'`), тому спочатку перевірено появу вкладки `demo-item.ts`, потім перемкнуто вкладку на `Файли` і виконано `F2` rename та підтвердження `Delete`.
+
+### Фактичні статичні перевірки після виправлення
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 53`, `totalTests: 217`, `issues: []`, `uncategorized: 0`).
+- `git diff --name-only src/` — **порожній**; `git diff --check` — **exit 0**.
+- **Актуальний відбиток (`npm.cmd run test-center:fingerprint`):** `sha256:520e5c2cfd52054799353c3a24eeb041babb171f8036683c360c7cbce5272975`.
+- Повторні тести в цьому сеансі не запускалися. Потрібен повторний прогін **Continuum UI 2.0 — Prototype Deterministic** (або обох профілів UI 2.0 на актуальному відбитку) перед фінальним комітом.
+
+## 7 грудня 2026 — Continuum UI 2.0 — Phase 1.1: Global Settings Redesign (`Global Settings redesign completed — awaiting user visual approval and prototype validation.`)
+
+Після ручного візуального приймання прототипу користувач затвердив **14 із 15 критеріїв** (загальний вигляд, шрифти та відступи, ліву навігацію, File Explorer, контекстні меню, інтегрований термінал, resize панелей, редактор файлів, Diff Viewer, Message Composer, Agent Activity, налаштування проєктів, світлу тему та Responsive Layout). Не затверджено було лише глобальні налаштування, які повністю перероблено в `tools/ui-prototype/` без змін production UI (`src/`) та без змін 14 затверджених областей.
+
+### Виконані зміни
+
+- **Нова інформаційна архітектура (7 категорій):** об’єднано 10 попередніх секцій у `Загальні`, `Моделі та продуктивність`, `Пам’ять`, `Автономність`, `Робоче середовище`, `Безпека`, `Для розробників`.
+- **Нові presentation-компоненти ([components/settings/](tools/ui-prototype/src/components/settings/), [settings.scss](tools/ui-prototype/src/styles/settings.scss)):** `SettingsLayout` (центрована область до `1100 px`, `220 px` навігація, `<=790 px` контент, без дублюючого `<h1>`), `SettingsNavigation` (клавіатурна навігація), `SettingsSearch` (пошук за назвою, описом, категорією та технічним ключем із фокусом на цільовий параметр), `SettingsSection`, `SettingsGroup`, `SettingsAdvancedSection`, `SettingRow` (вертикальні рядки з делікатними розділювачами), `SettingToggle`, `SettingSelect` (`210 px`), `SettingNumberInput` (`108 px` + валідація), `SettingRadioCard` (візуальні картки тем і 3 картки продуктивності), `SettingsSaveStatus`.
+- **Повне збереження production-контрактів ([settings-meta.ts](tools/ui-prototype/src/fixtures/settings-meta.ts), [SettingsScreen.tsx](tools/ui-prototype/src/screens/SettingsScreen.tsx), [COMPONENT_MAPPING.md](docs/ui-2.0/COMPONENT_MAPPING.md)):** перенесено всі параметри `settingsSchema` (`allowCpuOffload` як «Дозволити більші моделі», `vramBudgetMb` як програмний орієнтир у «Для розробників», повний ручний режим із неактивними контролами при `developerMode = false`). Прибрано кнопку демо-скидання з екрана налаштувань (залишено в `DemoScenarioController`), а в [ChatHeader.tsx](tools/ui-prototype/src/layout/ChatHeader.tsx) прибрано нерелевантні перемикачі робочих панелей лише на екрані `settings`.
+- **Тести та Test Center:** додано перевірки у [ui-prototype.test.ts](tests/unit/ui-prototype.test.ts), 2 детерміновані E2E у [ui-prototype.spec.ts](tests/e2e/ui-prototype.spec.ts) та 13 Visual Acceptance скриншотів у [ui-prototype-visual.spec.ts](tests/e2e/ui-prototype-visual.spec.ts); оновлено [test-metadata.json](tools/test-center/test-metadata.json).
+
+### Фактичні статичні перевірки (тести не запускалися)
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/ui-prototype/tsconfig.json` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- Компіляція `tools/ui-prototype/src/styles/index.scss` через `sass` — **exit 0 (`SCSS OK`)**.
+- Статичний аудит 61 файлу прототипу та 3 тестових файлів — **0 коментарів, 0 `any`, 0 `<input type="range">`**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 53`, `totalTests: 217`, `issues: []`, `uncategorized: 0`, `recommended`: `15`, `ui-prototype-visual`: `3`).
+- `git diff --name-only src/` — **порожній**; `git diff --check` — **exit 0**.
+- **Актуальний Git HEAD:** `8d3e48ad43cae07bb576a043ab3e5ce7598b3030`.
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:dce966c410a369513813aa7b70e52ec14c5b6c8efd3ad7b6f8fc1d5f9b2e695f`.
+- **Поточний статус:** `Global Settings redesign completed — awaiting user visual approval and prototype validation.`
+
+## 7 грудня 2026 — Continuum UI 2.0 — Phase 1: Design System & Interactive Prototype (`UI 2.0 Prototype completed — awaiting user testing and visual design approval.`)
+
+Створено аудит поточного інтерфейсу, повноцінну дизайн-систему Continuum UI 2.0, ізольований інтерактивний прототип у `tools/ui-prototype/`, 20 демонстраційних сценаріїв, документацію та інтеграцію з Continuum Test Center **без жодних змін у production-коді `src/`**.
+
+### Реалізовано
+
+- **Дизайн-система та плоскі BEM-стилі ([tokens.scss](tools/ui-prototype/src/styles/tokens.scss), [DESIGN_SYSTEM.md](docs/ui-2.0/DESIGN_SYSTEM.md)):** семантичні токени темної та світлої тем із фірмовим фіолетовим акцентом (`#a99afa` / `#7655d3`), шкала відступів (`4/8/12/16/24/32 px`), радіуси (`4/6/8/12/16 px`), типографіка (`11.5–24 px`), `lucide-react` іконки без emoji, підтримка `prefers-reduced-motion` та 0 коментарів у коді.
+- **Бібліотека компонентів та Component Gallery ([tools/ui-prototype/src/components/](tools/ui-prototype/src/components/), [ComponentGallery.tsx](tools/ui-prototype/src/screens/ComponentGallery.tsx)):** `Button`, `Input`/`SearchInput`/`Textarea`/`InlineRenameInput`, портальний `Overlay` (`OverlayPopover`, `ContextMenu`, `Dialog` з focus trap, `Tooltip`), `Tabs`, `TreeItem`, `ListItem`, `Splitter`, `Breadcrumbs`, `Toggle`, `Checkbox`, `RadioGroup`, `ProgressBar`, `StatusIndicator`, `EmptyState`/`LoadingState`/`ErrorState`, `ToastStack`.
+- **Application Shell та робочі області:** `AppShell`, `Sidebar`, `ChatHeader` (`44 px`), `StatusBar` (`24 px`), `ChatScreen` + `AgentActivity` + `MessageComposer` (без дублювання моделі та дозволів), `RightWorkspace` (`FileExplorer` із вкладеним деревом `16 px`/рівень, inline create/`F2` rename/`Delete`/ПКМ-меню; `CodeEditor` на Monaco у пам’яті з вкладками, dirty/auto-save/conflict; `DiffViewer` для змін завдання і Git; `BrowserWorkspace` на локальних HTML fixtures; `ActivityPanel`; `ResourcesPanel` із explicit demo-міткою), нижній `IntegratedTerminal` (`34 px` toolbar, 3 незалежні сесії `@xterm/xterm` із симулятором команд, resize через `Splitter` без `<input type="range">`), компактні `ProjectSettingsDialog` і `ChatSettingsPopover`, усі 8 другорядних екранів і `DemoScenarioController` (20 сценаріїв, перемикач теми, viewport presets, приховування `Ctrl+Shift+D`, галерея `Ctrl+Shift+G`).
+- **Запуск прототипу:** `npm run ui:prototype` або [start-ui-prototype.cmd](start-ui-prototype.cmd) (`127.0.0.1:32170`, окремо від Continuum Web `32147` і Test Center `32149`).
+- **Документація:** [DESIGN_SYSTEM.md](docs/ui-2.0/DESIGN_SYSTEM.md), [COMPONENT_MAPPING.md](docs/ui-2.0/COMPONENT_MAPPING.md), [INTEGRATION_PLAN.md](docs/ui-2.0/INTEGRATION_PLAN.md), [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+
+### Test Center та перевірки
+
+- Додано детерміновані тести [ui-prototype.test.ts](tests/unit/ui-prototype.test.ts), [ui-prototype.spec.ts](tests/e2e/ui-prototype.spec.ts) і Visual Acceptance [ui-prototype-visual.spec.ts](tests/e2e/ui-prototype-visual.spec.ts) (27+ скриншотів у `testInfo.attach`, 4 розміри desktop layout: `2560×1440`, `1920×1080`, `1466×913`, `1366×768`).
+- Зареєстровано категорії (`ui-prototype`, `design-system`, `application-shell`, `file-explorer`, `editor-ui`, `terminal-ui`) і два набори без Ollama/PTY: **`Continuum UI 2.0 — Prototype Deterministic`** ([recommended-tests.json](tools/test-center/recommended-tests.json)) та **`Continuum UI 2.0 — Prototype Visual Acceptance`** ([ui-prototype-visual-tests.json](tools/test-center/ui-prototype-visual-tests.json)). Попередній профіль **`Workspace Architecture — Deterministic`** збережено у [workspace-architecture-tests.json](tools/test-center/workspace-architecture-tests.json).
+
+### Фактичні статичні перевірки (тести не запускалися)
+
+- `npx.cmd tsc --noEmit` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/ui-prototype/tsconfig.json` — **exit 0**.
+- `npx.cmd tsc --noEmit -p tools/test-center/tsconfig.json` — **exit 0**.
+- Компіляція `tools/ui-prototype/src/styles/index.scss` через `sass` — **exit 0 (`SCSS OK`)**.
+- `npm.cmd run test-center:build` — **exit 0**.
+- `npm.cmd run test-center:registry` — **exit 0** (`totalFiles: 53`, `totalTests: 213`, `issues: []`, `uncategorized: 0`, `recommended`: `12`, `ui-prototype-visual`: `2`).
+- `git diff --name-only src/` — **порожній** (production `src/` не змінено; сторонній файл `-` збережено).
+- `git diff --check` — **exit 0**.
+- **Актуальний Git HEAD:** `8d3e48ad43cae07bb576a043ab3e5ce7598b3030`.
+- **Актуальний відбиток коду (`npm.cmd run test-center:fingerprint`):** `sha256:260a8dc2345cb91b82de6bc311242955adc8c58eb9cef658da91c373b6d6a622`.
+- **Поточний статус:** `UI 2.0 Prototype completed — awaiting user testing and visual design approval.`
+
 ## 7 грудня 2026 — Приймання інтегрованого робочого середовища
 
 Користувач підтвердив виконання останнього детермінованого прогону та ручного перегляду скриншотів. Новий звіт **Integrated Development Environment — Deterministic** (`run-2026-12-07T18-47-08-120Z-d2129f`) містить **10/10 passed**, включно з трьома раніше непідтвердженими сценаріями.

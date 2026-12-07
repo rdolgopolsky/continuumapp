@@ -15,7 +15,9 @@
     "test-center:build": "tsc -p tools/test-center/tsconfig.json --noEmit && node tools/test-center/build.mjs",
     "test-center:registry": "node dist/test-center/entry.cjs --registry",
     "test-center:fingerprint": "node dist/test-center/entry.cjs --fingerprint",
-    "test-center:test": "vitest run tools/test-center/tests"
+    "test-center:test": "vitest run tools/test-center/tests",
+    "ui:prototype": "vite --config tools/ui-prototype/vite.config.ts",
+    "ui:prototype:build": "tsc -p tools/ui-prototype/tsconfig.json --noEmit && vite build --config tools/ui-prototype/vite.config.ts"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",

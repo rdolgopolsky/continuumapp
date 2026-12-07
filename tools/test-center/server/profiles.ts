@@ -128,6 +128,8 @@ export function buildRegistryProfiles(rootDir: string, registry: TestRegistrySna
     ['workspace-ide-visual', 'tools/test-center/workspace-ide-visual-tests.json'],
     ['workspace-terminal-windows', 'tools/test-center/workspace-terminal-windows-tests.json'],
     ['workspace-ide-recheck', 'tools/test-center/workspace-ide-recheck-tests.json'],
+    ['workspace-architecture', 'tools/test-center/workspace-architecture-tests.json'],
+    ['ui-prototype-visual', 'tools/test-center/ui-prototype-visual-tests.json'],
     ['recommended', recommendationPath],
   ]) {
     const path = join(rootDir, relativePath);

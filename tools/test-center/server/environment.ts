@@ -49,7 +49,7 @@ async function safeExec(
 
 export async function fingerprintSources(rootDir: string): Promise<string> {
   const result = await safeExec('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
-    'src', 'tests', 'tools/test-center', 'scripts', 'skills', 'package.json', 'package-lock.json', 'tsconfig.json',
+    'src', 'tests', 'tools/test-center', 'tools/ui-prototype', 'scripts', 'skills', 'package.json', 'package-lock.json', 'tsconfig.json',
     'playwright.config.*', 'vitest.config.*', 'vite.config.*', 'index.html'], rootDir);
   if (!result.ok) return 'unavailable';
   const hash = createHash('sha256');

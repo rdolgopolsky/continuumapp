@@ -235,7 +235,7 @@ export class TestRunner {
     if (item.dependencies.includes('electron') && !existsSync(resolve(this.rootDir, 'node_modules/electron/dist/electron.exe'))) {
       return 'Бінарник Electron відсутній у node_modules.';
     }
-    if (item.kind === 'benchmark' || item.kind === 'playwright') {
+    if (item.kind === 'benchmark' || (item.kind === 'playwright' && !item.categories?.includes('ui-prototype'))) {
       if (buildFailedInRun) {
         return 'Збірка Continuum не пройшла в цьому запуску.';
       }
@@ -540,7 +540,7 @@ export class TestRunner {
       run.environment.completedCodeFingerprint = await fingerprintSources(this.rootDir);
       const sourceChanged = run.environment.codeFingerprint !== run.environment.completedCodeFingerprint;
       if (sourceChanged) this.pushLog(run, paths, null, 'system', 'Вихідні файли змінилися під час запуску.');
-      const requireAll = ['full-regression', 'recommended', 'hybrid-visual', 'continuum-focused', 'retry-failed'].includes(run.profileId ?? '');
+      const requireAll = ['full-regression', 'recommended', 'hybrid-visual', 'ui-prototype-visual', 'continuum-focused', 'retry-failed'].includes(run.profileId ?? '');
       const requiredIncomplete = run.items.some(item => (item.requiredRegression || requireAll) && item.status !== 'passed');
       if (this.cancelRequested) {
         run.status = 'cancelled';

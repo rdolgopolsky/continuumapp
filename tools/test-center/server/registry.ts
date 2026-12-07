@@ -232,6 +232,42 @@ const CATEGORIES: CategoryMeta[] = [
     emptyReason: 'У цій категорії ще немає сценаріїв Visual Acceptance.',
   },
   {
+    id: 'ui-prototype',
+    name: 'UI Prototype',
+    description: 'Ізольований інтерактивний прототип Continuum UI 2.0, сценарії та ізоляція від production.',
+    emptyReason: 'У цій категорії ще немає тестів UI Prototype.',
+  },
+  {
+    id: 'design-system',
+    name: 'Design System',
+    description: 'Токени темної/світлої тем, типографіка, радіуси, компоненти та Component Gallery.',
+    emptyReason: 'У цій категорії ще немає тестів Design System.',
+  },
+  {
+    id: 'application-shell',
+    name: 'Application Shell',
+    description: 'Композиція оболонки, splitters без повзунків, Status Bar, Header і Sidebar.',
+    emptyReason: 'У цій категорії ще немає тестів Application Shell.',
+  },
+  {
+    id: 'file-explorer',
+    name: 'File Explorer',
+    description: 'Вкладене дерево файлів, компактний toolbar, F2 rename, видалення й контекстні меню.',
+    emptyReason: 'У цій категорії ще немає тестів File Explorer.',
+  },
+  {
+    id: 'editor-ui',
+    name: 'Editor UI',
+    description: 'Вкладки редактора, dirty state, автозбереження, конфлікти та Diff Viewer.',
+    emptyReason: 'У цій категорії ще немає тестів Editor UI.',
+  },
+  {
+    id: 'terminal-ui',
+    name: 'Terminal UI',
+    description: 'Нижня термінальна панель, компактні вкладки, незалежні буфери та симуляція команд.',
+    emptyReason: 'У цій категорії ще немає тестів Terminal UI.',
+  },
+  {
     id: 'desktop-e2e',
     name: 'Desktop E2E',
     description: 'Наскрізні сценарії Electron у звичайному сеансі Windows.',

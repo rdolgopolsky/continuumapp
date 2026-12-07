@@ -974,5 +974,76 @@
         ]
       }
     }
+  },
+  "tests/unit/ui-prototype.test.ts": {
+    "testType": "unit",
+    "categories": ["ui-prototype", "design-system"],
+    "cases": {
+      "Перевіряє сувору типізацію TypeScript та ізольовану збірку прототипу UI 2.0": {
+        "categories": ["typescript", "ui-prototype", "design-system"]
+      },
+      "Гарантує ізоляцію від production-сервісів, відсутність коментарів, any та range-повзунків": {
+        "categories": ["ui-prototype", "design-system", "accessibility"]
+      },
+      "Перевіряє симулятор віртуальної файлової системи, термінала, збереження стану та 20 сценаріїв": {
+        "categories": ["ui-prototype", "file-explorer", "terminal-ui"]
+      },
+      "Перевіряє 7 категорій налаштувань, пошук, валідацію та відповідність production-контрактам": {
+        "categories": ["ui-prototype", "design-system"]
+      }
+    }
+  },
+  "tests/e2e/ui-prototype.spec.ts": {
+    "testType": "web-e2e",
+    "dependencies": ["chromium"],
+    "categories": ["ui-prototype"],
+    "cases": {
+      "Layout, відсутність горизонтального скролу та адаптивність на 1920..1024": {
+        "categories": ["application-shell", "responsive-layout", "ui-prototype"]
+      },
+      "Resize панелей перетягуванням і клавіатурою та збереження буферів": {
+        "categories": ["application-shell", "accessibility", "ui-prototype"]
+      },
+      "Портальні контекстні меню без layout shift, клавіатура та фокусування": {
+        "categories": ["overlay-positioning", "accessibility", "ui-prototype"]
+      },
+      "File Explorer: вкладене дерево, створення, F2 rename та підтвердження видалення": {
+        "categories": ["file-explorer", "accessibility", "ui-prototype"]
+      },
+      "Code Editor: вкладки, dirty state, Ctrl+S, автозбереження, read-only та конфлікти": {
+        "categories": ["editor-ui", "ui-prototype"]
+      },
+      "Integrated Terminal: 3 незалежні сесії, команди, збереження буферів і контекстне меню": {
+        "categories": ["terminal-ui", "accessibility", "ui-prototype"]
+      },
+      "Composer, Model Selector, Permission Selector, Chat Settings та Project Settings": {
+        "categories": ["ui-prototype", "design-system", "overlay-positioning"]
+      },
+      "Теми dark/light, локальне сховище, скидання, додаткові екрани та Component Gallery": {
+        "categories": ["design-system", "ui-prototype", "accessibility"]
+      },
+      "Settings: 7 категорій, обмежена ширина, вертикальні рядки та компактні числові поля": {
+        "categories": ["design-system", "responsive-layout", "ui-prototype"]
+      },
+      "Settings: пошук, вибір теми, режим продуктивності, CPU offload, ручний режим та валідація": {
+        "categories": ["design-system", "accessibility", "ui-prototype"]
+      }
+    }
+  },
+  "tests/e2e/ui-prototype-visual.spec.ts": {
+    "testType": "web-e2e",
+    "dependencies": ["chromium"],
+    "categories": ["ui-prototype", "visual-acceptance"],
+    "cases": {
+      "Формує повний desktop layout у розмірах 2560x1440, 1920x1080, 1466x913 та 1366x768": {
+        "categories": ["visual-acceptance", "responsive-layout", "application-shell", "ui-prototype"]
+      },
+      "Формує 27 скриншотів усіх ключових станів, екранів, світлої теми та Component Gallery": {
+        "categories": ["visual-acceptance", "design-system", "ui-prototype"]
+      },
+      "Формує 13 скриншотів глобальних налаштувань UI 2.0 (категорії, теми, пошук, компактний viewport)": {
+        "categories": ["visual-acceptance", "design-system", "responsive-layout", "ui-prototype"]
+      }
+    }
   }
 }

@@ -66,6 +66,12 @@ export type CategoryId =
   | 'accessibility'
   | 'overlay-positioning'
   | 'visual-acceptance'
+  | 'ui-prototype'
+  | 'design-system'
+  | 'application-shell'
+  | 'file-explorer'
+  | 'editor-ui'
+  | 'terminal-ui'
   | 'desktop-e2e'
   | 'web-e2e'
   | 'practical-benchmarks';

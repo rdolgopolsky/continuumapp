@@ -1,0 +1,151 @@
+:root,
+.c2-shell[data-theme="dark"] {
+  --c2-bg-app: #121318;
+  --c2-bg-sidebar: #16181f;
+  --c2-bg-panel: #171920;
+  --c2-bg-elevated: #1e2029;
+  --c2-bg-input: #1a1c24;
+  --c2-bg-hover: #252834;
+  --c2-bg-selected: #272440;
+  --c2-bg-active: #2e2a4d;
+  --c2-bg-code: #161820;
+
+  --c2-text-primary: #ededf5;
+  --c2-text-secondary: #b8bccd;
+  --c2-text-muted: #858a9f;
+  --c2-text-disabled: #565b6e;
+
+  --c2-border: #2a2d3b;
+  --c2-border-subtle: #212430;
+  --c2-border-strong: #3b3f52;
+  --c2-focus-ring: #a99afa;
+
+  --c2-accent: #a99afa;
+  --c2-accent-hover: #b9adfc;
+  --c2-accent-fg: #151226;
+  --c2-accent-soft: rgba(169, 154, 250, 0.14);
+  --c2-accent-text: #c8bdff;
+
+  --c2-success: #68d3a8;
+  --c2-success-soft: rgba(104, 211, 168, 0.14);
+  --c2-warning: #f2c16b;
+  --c2-warning-soft: rgba(242, 193, 107, 0.14);
+  --c2-danger: #f38b96;
+  --c2-danger-soft: rgba(243, 139, 150, 0.14);
+  --c2-info: #7ab8ff;
+  --c2-info-soft: rgba(122, 184, 255, 0.14);
+
+  --c2-diff-added-bg: rgba(104, 211, 168, 0.14);
+  --c2-diff-added-fg: #7ee0b8;
+  --c2-diff-removed-bg: rgba(243, 139, 150, 0.14);
+  --c2-diff-removed-fg: #f6a4ad;
+
+  --c2-shadow-menu: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--c2-border);
+  --c2-shadow-dialog: 0 24px 56px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--c2-border);
+  --c2-backdrop: rgba(8, 9, 14, 0.62);
+
+  --c2-font-sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --c2-font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+  --c2-fs-page: 24px;
+  --c2-lh-page: 32px;
+  --c2-fs-dialog: 18px;
+  --c2-lh-dialog: 24px;
+  --c2-fs-section: 14px;
+  --c2-lh-section: 20px;
+  --c2-fs-message: 14.5px;
+  --c2-lh-message: 23px;
+  --c2-fs-ui: 13px;
+  --c2-lh-ui: 20px;
+  --c2-fs-secondary: 12px;
+  --c2-lh-secondary: 18px;
+  --c2-fs-status: 11.5px;
+  --c2-lh-status: 16px;
+  --c2-fs-code: 13px;
+  --c2-lh-code: 20px;
+
+  --c2-space-1: 4px;
+  --c2-space-2: 8px;
+  --c2-space-3: 12px;
+  --c2-space-4: 16px;
+  --c2-space-6: 24px;
+  --c2-space-8: 32px;
+
+  --c2-radius-xs: 4px;
+  --c2-radius-sm: 6px;
+  --c2-radius-md: 8px;
+  --c2-radius-lg: 12px;
+  --c2-radius-xl: 16px;
+
+  --c2-header-h: 44px;
+  --c2-toolbar-h: 34px;
+  --c2-statusbar-h: 24px;
+  --c2-tree-row-h: 28px;
+  --c2-tree-indent: 16px;
+  --c2-splitter-hit: 6px;
+
+  --c2-ease: cubic-bezier(0.2, 0, 0, 1);
+  --c2-dur-hover: 120ms;
+  --c2-dur-popover: 140ms;
+  --c2-dur-dialog: 180ms;
+
+  color-scheme: dark;
+}
+
+.c2-shell[data-theme="light"] {
+  --c2-bg-app: #f7f7fb;
+  --c2-bg-sidebar: #efeff6;
+  --c2-bg-panel: #f2f2f8;
+  --c2-bg-elevated: #ffffff;
+  --c2-bg-input: #ffffff;
+  --c2-bg-hover: #e7e6f2;
+  --c2-bg-selected: #ebe7fa;
+  --c2-bg-active: #e0daf8;
+  --c2-bg-code: #f3f3f9;
+
+  --c2-text-primary: #1e1e30;
+  --c2-text-secondary: #4a4e66;
+  --c2-text-muted: #6b7088;
+  --c2-text-disabled: #9ca0b3;
+
+  --c2-border: #dadbe8;
+  --c2-border-subtle: #e7e8f1;
+  --c2-border-strong: #c4c6d8;
+  --c2-focus-ring: #7655d3;
+
+  --c2-accent: #7655d3;
+  --c2-accent-hover: #6443c4;
+  --c2-accent-fg: #ffffff;
+  --c2-accent-soft: rgba(118, 85, 211, 0.12);
+  --c2-accent-text: #5a38b5;
+
+  --c2-success: #1e7e5d;
+  --c2-success-soft: rgba(30, 126, 93, 0.12);
+  --c2-warning: #9e660b;
+  --c2-warning-soft: rgba(158, 102, 11, 0.12);
+  --c2-danger: #b82e3d;
+  --c2-danger-soft: rgba(184, 46, 61, 0.11);
+  --c2-info: #2266b8;
+  --c2-info-soft: rgba(34, 102, 184, 0.12);
+
+  --c2-diff-added-bg: rgba(30, 126, 93, 0.12);
+  --c2-diff-added-fg: #16684c;
+  --c2-diff-removed-bg: rgba(184, 46, 61, 0.11);
+  --c2-diff-removed-fg: #a32432;
+
+  --c2-shadow-menu: 0 12px 30px rgba(20, 22, 36, 0.14), 0 0 0 1px var(--c2-border);
+  --c2-shadow-dialog: 0 24px 52px rgba(20, 22, 36, 0.18), 0 0 0 1px var(--c2-border);
+  --c2-backdrop: rgba(18, 20, 32, 0.36);
+
+  color-scheme: light;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  .c2-shell[data-theme="dark"],
+  .c2-shell[data-theme="light"] {
+    --c2-dur-hover: 0ms;
+    --c2-dur-popover: 0ms;
+    --c2-dur-dialog: 0ms;
+  }
+}
