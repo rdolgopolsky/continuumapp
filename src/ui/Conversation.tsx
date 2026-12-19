@@ -14,6 +14,7 @@ import {
   File,
   Folder,
   Paperclip,
+  Play,
   RotateCcw,
   Shield,
   Sparkles,
@@ -25,6 +26,7 @@ import type {
   Chat,
   ChatPermissionPreset,
   ExecutionPlan,
+  ExecutionStopReason,
   Message,
   Model,
   ModelCompatibility,
@@ -89,6 +91,8 @@ type Props = {
   onChangePermissions?: (input: { preset: ChatPermissionPreset; permissions?: WorkspacePermissions; grantWorkspace?: boolean }) => Promise<void>;
   onRetry: () => void;
   onRetryMessage: (message: Message) => void;
+  onContinueMessage?: (message: Message) => void;
+  activeStreamMessageId?: string;
   onOpenWorkspace: (workspaceId: string) => void;
   onOpenFile: (workspaceId: string, path: string, revisionId?: string, diff?: boolean) => void;
   onPausePlan: (planId: string) => void;
@@ -137,6 +141,28 @@ async function blobToSupportedBase64(blob: Blob): Promise<string> {
   }
 }
 
+const partialStopLabels: Record<ExecutionStopReason, string> = {
+  completed: 'Завершено',
+  partial: 'Відповідь зупинено завчасно',
+  budget_exhausted: 'Призупинено через бюджет',
+  time_limit_reached: 'Досягнуто ліміт часу',
+  token_budget_exhausted: 'Вичерпано бюджет токенів',
+  model_load_error: 'Помилка завантаження моделі',
+  iteration_limit: 'Досягнуто ліміт ітерацій',
+  tool_limit: 'Досягнуто ліміт інструментів',
+  no_progress: 'Зупинено через відсутність прогресу',
+  permission_denied: 'Немає дозволу',
+  dependency_unavailable: 'Недоступна залежність',
+  execution_error: 'Помилка генерації',
+  user_cancelled: 'Зупинено користувачем',
+};
+
+function partialReasonText(stopReason?: ExecutionStopReason, detail?: string): string {
+  const base = stopReason ? partialStopLabels[stopReason] : 'Часткова відповідь';
+  const suffix = detail && detail !== base && !detail.includes(base) ? ` (${detail})` : '';
+  return `${base}${suffix}. Часткову відповідь збережено.`;
+}
+
 function CodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | undefined>(undefined);
@@ -163,6 +189,26 @@ function CodeBlock({ children }: { children?: ReactNode }) {
       <pre>{children}</pre>
     </div>
   );
+}
+
+function DeliveredDocument({ path, text }: { path: string; text: string }) {
+  const [preview, setPreview] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const markdown = /\.(md|markdown)$/iu.test(path);
+  return <div className="c2-document">
+    <div className="c2-document__tools">
+      <strong>{path}</strong>
+      {markdown && <button className="c2-btn c2-btn--ghost c2-btn--sm" type="button" onClick={() => setPreview(!preview)}>
+        {preview ? 'Оригінал' : 'Перегляд Markdown'}
+      </button>}
+      <button type="button" className="c2-btn c2-btn--ghost c2-btn--sm" onClick={() => void api.copyText(text).then(() => setCopied(true), () => setCopied(false))}>
+        <Copy size={13} />{copied ? 'Скопійовано' : 'Копіювати оригінал'}
+      </button>
+    </div>
+    {preview ? <Markdown skipHtml disallowedElements={['img', 'a', 'iframe', 'script', 'style']} unwrapDisallowed>{text}</Markdown>
+      : <pre className="c2-document__text" data-testid="document-original">{text}</pre>}
+    {!text && <span>Порожній файл</span>}
+  </div>;
 }
 
 export function Conversation(props: Props) {
@@ -245,6 +291,7 @@ export function Conversation(props: Props) {
   const assistantRunIds = new Set(messages.map(m => m.runId).filter((id): id is string => Boolean(id)));
   const renderedRunIds = new Set<string>();
   const renderedPlanIds = new Set<string>();
+  const hasInlineStream = Boolean(pending && props.activeStreamMessageId && messages.some(m => m.id === props.activeStreamMessageId));
 
   useEffect(() => {
     const el = scroller.current;
@@ -330,22 +377,49 @@ export function Conversation(props: Props) {
               }
             }
 
+            const isStreamingThis = Boolean(pending && props.activeStreamMessageId && item.id === props.activeStreamMessageId);
+            const displayedContent = isStreamingThis ? (stream || item.content) : item.content;
+
             return (
               <div key={item.id} style={{ display: 'grid', gap: 'var(--c2-space-2)' }}>
                 {preRun && <ActivityBlock run={preRun} onOpenFile={props.onOpenFile} />}
-                <article className={cls}>
+                <article className={cls} data-partial-message={item.partial && !isStreamingThis ? 'true' : undefined}>
                   <div className="c2-msg__meta message__meta">
                     <span className="message__author">{item.role === 'user' ? 'Ти' : isAutonomous ? 'Автономне повідомлення' : 'Continuum'}</span>
                     <span className="message__meta-right">
-                      {item.status === 'sending' && <small className="message__status">Надсилається…</small>}
+                      {isStreamingThis && <small className="message__status">Генерується…</small>}
+                      {!isStreamingThis && item.status === 'sending' && <small className="message__status">Надсилається…</small>}
                       {item.status === 'failed' && <small className="message__status message__status--error">Помилка надсилання</small>}
                       <time className="message__time">{date(item.created)}</time>
                     </span>
                   </div>
                   <div className="c2-msg__body">
-                    <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock>, table: ({ children }) => <table className="c2-msg__table">{children}</table> }}>{item.content}</Markdown>
+                    {item.document ? <DeliveredDocument path={item.document.path} text={item.content} /> : item.sourceQuestion || (item.partial && item.errorDetail === item.content) ? <span>{item.content}</span> : <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock>, table: ({ children }) => <table className="c2-msg__table">{children}</table> }}>{displayedContent}</Markdown>}
                   </div>
                   {Boolean(item.images?.length) && <div className="message__images">{item.images?.map((image, index) => <img key={item.attachments?.[index]?.attachmentId ?? index} src={imageSource(image)} alt={'Вкладення ' + (index + 1)} />)}</div>}
+                  {item.role === 'assistant' && item.partial && !isStreamingThis && (
+                    <div className="c2-msg__partial-bar" role="status">
+                      <div className="c2-msg__partial-reason">{partialReasonText(item.stopReason, item.errorDetail)}</div>
+                      <div className="c2-msg__partial-actions">
+                        {!readOnly && props.onContinueMessage && (
+                          <button type="button" className="c2-btn c2-btn--primary c2-btn--sm" data-testid="continue-response-btn" disabled={pending} onClick={() => props.onContinueMessage!(item)}>
+                            <Play size={13} />
+                            Продовжити відповідь
+                          </button>
+                        )}
+                        {!readOnly && (
+                          <button type="button" className="c2-btn c2-btn--secondary c2-btn--sm" data-testid="retry-response-btn" disabled={pending} onClick={props.onRetry}>
+                            <RotateCcw size={13} />
+                            Повторити генерацію
+                          </button>
+                        )}
+                        <button type="button" className="c2-btn c2-btn--ghost c2-btn--sm" onClick={() => void api.copyText(item.content)}>
+                          <Copy size={13} />
+                          Копіювати текст
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {item.status === 'failed' && !readOnly && (
                     <div className="message__retry-row">
                       {item.error && <small className="message__status--error">{item.error}</small>}
@@ -362,7 +436,7 @@ export function Conversation(props: Props) {
           {plans.filter(plan => !renderedPlanIds.has(plan.id)).map(plan => <PlanBlock key={plan.id} plan={plan} onPause={readOnly ? undefined : props.onPausePlan} onResume={readOnly ? undefined : props.onResumePlan} onUpdateBudget={readOnly ? undefined : props.onUpdatePlanBudget} onCancel={readOnly ? undefined : props.onCancelPlan} onOpenFile={(wsId, path) => props.onOpenFile(wsId, path)} />)}
           {activeRun && !renderedRunIds.has(activeRun.id) && <ActivityBlock run={activeRun} onOpenFile={props.onOpenFile} />}
           {thinking && <details className="message__thinking"><summary>Технічний потік thinking</summary><pre>{thinking}</pre></details>}
-          {pending && <article className="c2-msg c2-msg--agent message"><div className="c2-msg__meta message__meta"><span className="message__author">Continuum</span></div><div className="c2-msg__body">{stream ? <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock>, table: ({ children }) => <table className="c2-msg__table">{children}</table> }}>{stream}</Markdown> : <span className="muted">Обробляю запит…</span>}</div></article>}
+          {pending && !hasInlineStream && <article className="c2-msg c2-msg--agent message"><div className="c2-msg__meta message__meta"><span className="message__author">Continuum</span></div><div className="c2-msg__body">{stream ? <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock>, table: ({ children }) => <table className="c2-msg__table">{children}</table> }}>{stream}</Markdown> : <span className="muted">Обробляю запит…</span>}</div></article>}
           {!readOnly && chat && messages.some(item => item.role === 'user') && !pending && <div style={{ justifySelf: 'start' }}><IconButton label="Повторити відповідь" onClick={props.onRetry}><RotateCcw size={16} /></IconButton></div>}
         </div>
       </div>

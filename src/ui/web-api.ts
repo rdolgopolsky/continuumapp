@@ -113,6 +113,7 @@ export async function connectWeb():Promise<Continuum> {
     cancelPlan:id => post('cancel-plan',id),
     send:input => post('send',input),
     retry:id => post('retry',id),
+    continueMessage: input => post('continue-message', input),
     stop:() => post('stop'),
     emergency:() => post('emergency'),
     async pick(kind) {

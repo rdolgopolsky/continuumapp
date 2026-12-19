@@ -115,6 +115,8 @@ export function extractStageRequiredFiles(text: string): string[] {
   for (const match of text.matchAll(/^\s*\d+[.)]\s+(?:створи|збережи|онови|реалізуй|напиши|create|save|edit|update)[^\n`]*?`?([\w./-]+\.[a-z][\w-]*)`?(?=\s|[.,:;)]|$)/gimu)) {
     addCandidate(match[1]);
   }
+  const declared = /^\s*(?:файл\s+|file\s+)?`?([\w./-]+)`?\s+(?:створено|збережено|існує|наявний|exists|(?:was |is )?(?:created|saved))\s*[.!]?\s*$/iu.exec(text);
+  if (declared) addCandidate(declared[1]);
   return [...found];
 }
 

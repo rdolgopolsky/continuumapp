@@ -1,0 +1,16 @@
+{
+  "name": "Ядро 1 · Відтворення системних дефектів",
+  "description": "Початкові 11 перевірок достовірності й завершення без Ollama і браузера. Після стабілізації всі мають пройти.",
+  "include": [
+    { "file": "tests/unit/runtime-transport.test.ts" },
+    {"file":"tests/unit/runtime-outcome.test.ts","scenario":"Після показу документа вигадка без запиту читання не потрапляє до чату"},
+    {"file":"tests/unit/runtime-outcome.test.ts","scenario":"Справжня цитата про карту не підтверджує вигадане ім’я керівника"},
+    {"file":"tests/unit/runtime-outcome.test.ts","scenario":"Ядро передає доказ із середини документа навіть без ініціативи моделі"},
+    {"file":"tests/unit/runtime-outcome.test.ts","scenario":"Порожня генерація без виконаних дій не закриває доручення"},
+    {"file":"tests/unit/runtime-outcome.test.ts","scenario":"Ліміт генерації після успішного читання залишає відповідь частковою"},
+    {"file":"tests/unit/runtime-outcome.test.ts","scenario":"Повторний ліміт під час ручного продовження не означає завершення"},
+    {"file":"tests/unit/runtime-outcome.test.ts","scenario":"Контроль розмови без джерел зберігає завершену творчу відповідь"},
+    {"file":"tests/unit/runtime-outcome.test.ts","scenario":"Контроль читання з повною відповіддю зберігає успіх"},
+    {"file":"tests/unit/runtime-outcome.test.ts","scenario":"Контроль успішного продовження зберігає одне повідомлення без повтору"}
+  ]
+}

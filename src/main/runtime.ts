@@ -1,3 +1,6 @@
+import { DocumentChoice, clarifyDocument, directIntent, namedPaths, needsNewAction, readDocument, resolveDocument, resultQuery, toolText } from './direct-delivery';
+import { assessOutcome, planVerdict } from './outcome';
+import { analysisFormat, analysisIntent, comparisonFormat, insufficientEvidence, prepareAnalysis, relationFormat, verifiedAnalysis, type Material } from './source-analysis';
 import { planTokenLimitSchema } from '../contracts';
 import {
   accountTaskCall,
@@ -60,7 +63,8 @@ import { ResourceScheduler } from './resource-scheduler';
 import { inspectRenderedPage, safeUrl } from './browser';
 import type { BrowserSessionManager } from './browser';
 import { analyzeBrowserRequirements, verifyBrowserCompletion } from './browser-verification';
-import { ContextBudgetManager, estimateTokens } from './context-budget';
+import { CONTINUATION_INSTRUCTION, ContextBudgetManager, estimateTokens, fitSource, sourceFragment, trimStructured } from './context-budget';
+import type { ContextTrimReport } from './context-budget';
 import {
   evaluateExecutionCriteria,
   extractExecutionCriteria,
@@ -101,7 +105,7 @@ import {
   verifyStageEvidence,
 } from './plan-engine';
 import { SkillEngine } from './skills/skill-engine';
-import { combineSources, readsMemory, schedulerChat, schedulerMessages, usableMemory, writesMemory } from './chat-privacy';
+import { combineSources, memorySources, readsMemory, schedulerChat, schedulerMessages, usableMemory, writesMemory } from './chat-privacy';
 import { proposeSkillFromVerifiedRun } from './skills/skill-experience';
 import { buildSkillPromptContext, detectWorkspaceTechProfile, resolveSkillsForTurn } from './skills/skill-resolver';
 import { classifyCommand, ProcessManager, runProcess } from './terminal';
@@ -223,7 +227,7 @@ const maxBackgroundToolRounds = 8;
 const toolWorkspaceList = { type: 'function', function: { name: 'workspace_list', description: 'Показати файли й підпапки у дозволеному робочому просторі', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: [] } } };
 const toolWorkspaceSearch = { type: 'function', function: { name: 'workspace_search', description: 'Пошук файлів і рядків за текстом у робочому просторі', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } };
 const toolWorkspaceRead = { type: 'function', function: { name: 'workspace_read', description: 'Прочитати текстовий файл і отримати його sha256 hash', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } };
-const toolWorkspaceReadRange = { type: 'function', function: { name: 'workspace_read_range', description: 'Прочитати діапазон рядків файлу з нумерацією', parameters: { type: 'object', properties: { path: { type: 'string' }, startLine: { type: 'integer' }, endLine: { type: 'integer' } }, required: ['path', 'startLine', 'endLine'] } } };
+const toolWorkspaceReadRange = { type: 'function', function: { name: 'workspace_read_range', description: 'Прочитати фрагмент із межами рядків', parameters: { type: 'object', properties: { path: { type: 'string' }, startLine: { type: 'integer' }, endLine: { type: 'integer' } }, required: ['path', 'startLine', 'endLine'] } } };
 const toolWorkspaceGetDiff = { type: 'function', function: { name: 'workspace_get_diff', description: 'Отримати diff останніх змін файлу відносно збереженої ревізії', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } };
 const toolWorkspaceCreateFile = { type: 'function', function: { name: 'workspace_create_file', description: 'Створити новий текстовий файл (лише якщо файл ще не існує)', parameters: { type: 'object', properties: { path: { type: 'string' }, text: { type: 'string' } }, required: ['path', 'text'] } } };
 const toolWorkspaceWrite = { type: 'function', function: { name: 'workspace_write', description: 'Створити або повністю замінити текстовий файл (для наявних файлів краще workspace_apply_patch)', parameters: { type: 'object', properties: { path: { type: 'string' }, text: { type: 'string' }, expectedHash: { type: 'string' } }, required: ['path', 'text'] } } };
@@ -527,6 +531,36 @@ function isAffirmativeReply(text: string): boolean {
     || /^(?:зроби|виконай|налаштуй|ініціалізуй)\b/iu.test(clean);
 }
 
+const incompleteSource = 'Повноту оригіналу не підтверджено. Текст не доставлено як точну копію. Перевірте джерело або вкажіть потрібний файл.';
+
+export function requestsSourceCopy(prompt: string): boolean {
+  const literal = /дослівн|без змін|з точністю|точн[ауий]+ копі|оригінал(?![\p{L}\p{N}_])|без скорочен|verbatim|exact (?:copy|text)|entire (?:file|text)/iu.test(prompt);
+  if (!literal && /переказ|перекажи|резюм|підсум|поясн|проаналіз|напиши|вигадай|придумай|summari[sz]|explain|write a|create a/iu.test(prompt)) return false;
+  if (!literal && /(?:прочита[йт]|read\b).{0,240}(?:назви|знайди|виправ|перевір|запусти|діагност|зміни|онови|extract|fix|report|identify)/isu.test(prompt)) return false;
+  const show = /(?:^|[^\p{L}])(?:покаж|вивед|вивест|видат|видай|навед|надруку|відтвор|нада[йт]|надішл|дай|процит|скопію|прочита[йт]|show|display|print|reproduce|paste|quote|give me|send me|output|return|repeat|render|^cat\s)/iu.test(prompt);
+  const source = /вміст|файл|текст|версі[юяї]|історі|документ|джерел|оригінал|книг|статт|\.[a-z0-9]{1,8}\b|file|contents?|story|source|document/iu.test(prompt);
+  return (show && (source || literal)) || (literal && source) || /(?:^|\s)cat\s+\S+|(?:повний|увесь|весь)\s+(?:текст|вміст)|\b(?:read|copy)\s+(?:the\s+)?(?:file|contents?|[\w.-]+\.\w+)\s*[.!?]?$/iu.test(prompt);
+}
+
+function recordSourceInputs(db: Store, runId: string, messages: ChatInput[]) {
+  const reads: Pick<ReturnType<typeof sourceFragment>, 'path' | 'hash' | 'start' | 'end' | 'total' | 'complete' | 'redacted'>[] = [];
+  for (const message of messages) {
+    if (message.role !== 'tool' || !['workspace_read', 'workspace_read_range'].includes(message.tool_name ?? '')) continue;
+    try {
+      const value = JSON.parse(message.content);
+      if (value?.kind !== 'source') continue;
+      const { path, hash, start, end, total, redacted } = value;
+      const complete = value.complete === true && !redacted && start === 0 && end === total && typeof value.text === 'string' &&
+        value.text.length === total && fileHash(value.text) === hash;
+      reads.push({ path, hash, start, end, total, complete, redacted });
+    } catch {
+      continue;
+    }
+  }
+  if (reads.length) db.log('source.input', { runId, reads: reads.map(({ path, ...bounds }) => bounds) });
+  return reads;
+}
+
 function claimsActionWithoutTools(text: string): boolean {
   return /(?:не маю (?:прямого )?доступу до (?:файлової системи|термінала|команд|git)|виконайте самостійно|виконай самостійно|ініціалізовано|коміт створено|файл (?:створено|оновлено|відредаговано)|я прочитав|я перевірив|міститься в файлі|чи хочеш,\s*щоб я|готовий почати)/iu.test(text);
 }
@@ -828,6 +862,18 @@ function createRunTracker(db: Store, agentRun: AgentRun, emitActivity: (event: A
     persistRun(op);
   };
   return { persistRun, addOperation, finishOperation };
+}
+
+export function mergeContinuationText(existing: string, addition: string): string {
+  if (!existing) return addition;
+  if (!addition) return existing;
+  const maxOverlap = Math.min(120, existing.length, addition.length);
+  for (let len = maxOverlap; len >= 6; len -= 1) {
+    if (existing.endsWith(addition.slice(0, len))) {
+      return existing + addition.slice(len);
+    }
+  }
+  return existing + addition;
 }
 
 interface ToolExecutionResult {
@@ -1219,6 +1265,26 @@ export class Runtime {
   }
 
   reconcileInterruptedPlans(): ExecutionPlan[] {
+    for (const run of this.db.list('runs')) {
+      if (run.status !== 'running' || !run.sourceDelivery?.direct || this.activeChat(run.chatId)) continue;
+      const chat = this.db.find('chats', run.chatId);
+      if (!chat || chat.deleting) continue;
+      const reason = 'Читання перервано перезапуском. Продовжіть відповідь, щоб перевірити ревізію й дочитати документ.';
+      run.status = 'failed';
+      run.stopReason = 'partial';
+      run.error = reason;
+      run.finishedAt = Date.now();
+      for (const op of run.operations) {
+        if (op.status === 'running') { op.status = 'failed'; op.error = reason; }
+      }
+      this.db.transaction(() => {
+        this.db.put('runs', run);
+        if (!this.messageHistory(chat.id).some(message => message.runId === run.id)) {
+          this.db.put('messages', { id: randomUUID(), chat: chat.id, role: 'assistant', content: reason,
+            created: run.finishedAt!, runId: run.id, private: true, partial: true, stopReason: 'partial', errorDetail: reason });
+        }
+      });
+    }
     const recovered: ExecutionPlan[] = [];
     for (const plan of this.db.list('plans')) {
       if (plan.status !== 'planning' && plan.status !== 'running' && plan.status !== 'verifying') continue;
@@ -1390,6 +1456,38 @@ export class Runtime {
     return false;
   }
 
+  continueMessage(chatId: string, messageId: string) {
+    const at = this.epoch;
+    const chatEpoch = this.chatEpochs.get(chatId);
+    if (this.active?.background) this.active.controller.abort();
+    this.resourceServices.cancelCalibration?.();
+    const chat = this.db.assertChatOpen(chatId);
+    const target = this.messageHistory(chatId).find(item => item.id === messageId && item.role === 'assistant');
+    if (!target || !target.content.trim()) {
+      throw new Error('Часткову відповідь для продовження не знайдено.');
+    }
+    const profile = this.db.profile;
+    const current = () => at === this.epoch && chatEpoch === this.chatEpochs.get(chatId) && profile === this.db.profile;
+    this.modelLockSet.add(chatId);
+    return this.enqueue(chatId, async () => {
+      try {
+        if (!current()) return;
+        await this.active?.promise.catch(() => undefined);
+        while (this.cleanup.size) await Promise.allSettled(this.cleanup);
+        if (!current()) return;
+        if (profile !== this.db.profile || !this.db.list('chats').some(item => item.id === chatId && !item.deleting && !item.archived)) return;
+        await this.scheduler.schedule({
+          kind: 'interactive_chat',
+          label: 'continue:' + chatId,
+          model: target.model ?? this.resolveTargetModelName(chat, this.db.settings()),
+          run: () => current() ? this.run(false, signal => this.generate(chatId, '', { continueMessage: target }, signal), chatId) : Promise.resolve(),
+        });
+      } finally {
+        this.modelLockSet.delete(chatId);
+      }
+    });
+  }
+
   send(chatId: string, text: string, images: string[], options: { retry?: boolean; page?: string; remember?: string; clientMessageId?: string; forcePlan?: boolean; privateContext?: boolean } = {}) {
     const at = this.epoch;
     const chatEpoch = this.chatEpochs.get(chatId);
@@ -1448,16 +1546,127 @@ export class Runtime {
     });
   }
 
+  private async deliverDocument(run: AgentRun, space: Workspace, prompt: string, recent: string | undefined,
+    messageId: string, created: number, signal: AbortSignal, resume?: AgentRun['sourceDelivery']) {
+    const { chatId, id: runId } = run;
+    const profile = this.db.profile;
+    const chat = this.db.assertChatOpen(chatId);
+    const authorize = () => {
+      signal.throwIfAborted();
+      const live = this.db.assertChatOpen(chatId);
+      const current = resolveWorkingContext(this.db, live).workspace;
+      if (this.db.profile !== profile || live.projectId !== chat.projectId || current?.id !== space.id ||
+        current.root !== space.root || !hasPermission(current, 'read')) throw new Error('Немає дозволу на читання. Перевірте доступ до папки.');
+      return current;
+    };
+    run.projectId = chat.projectId ?? null;
+    const state: NonNullable<AgentRun['sourceDelivery']> = { ...resume, direct: true, status: 'unverified' };
+    run.sourceDelivery = state;
+    const { addOperation, finishOperation, persistRun } = createRunTracker(this.db, run, this.emitActivity);
+    const query = resultQuery(prompt);
+    let op = addOperation(query?.tool ?? 'workspace_search', query ? 'Отримує результат інструмента' : 'Визначає джерело');
+    let content = '';
+    let document: Message['document'];
+    try {
+      const path = query ? undefined : state.path ?? resolveDocument(authorize(), prompt, recent);
+      const label = query ? (query.tool === 'workspace_search' ? 'Збіги пошуку (до 40)' : 'Список файлів') : path || space.name;
+      state.path = path;
+      if (query) {
+        content = toolText(authorize(), query);
+        state.end = content.length;
+        state.hash = fileHash(content);
+      } else {
+        finishOperation(op, 'completed', { result: label });
+        op = addOperation('workspace_read', 'Читає файл', label);
+        const progress = () => {
+          op.result = 'Прочитано ' + state.offset + ' з ' + state.totalBytes + ' байтів';
+          persistRun(op);
+        };
+        for (let attempt = 0; ; attempt++) {
+          try {
+            content = await readDocument(authorize, path!, state, progress, signal);
+            break;
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException)?.code;
+            if (attempt || !code || !['EBUSY', 'EAGAIN', 'EINTR', 'EMFILE'].includes(code)) throw error;
+            state.retries = (state.retries ?? 0) + 1;
+            this.db.log('source.retry', { runId, code, offset: state.offset ?? 0 });
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+        }
+      }
+      authorize();
+      if (!state.hash || state.hash !== fileHash(content) || state.end !== content.length) throw new Error(incompleteSource);
+      document = { path: label, hash: state.hash, workspace: space.id, tool: query?.tool ?? 'workspace_read' };
+      finishOperation(op, 'completed', { result: (state.retries || resume ? 'Відновлено · ' : '') +
+        'Повністю · UTF-16 [0, ' + content.length + ') · ' + content.split('\n').length + ' рядків' });
+      op = addOperation('source.delivery', 'Доставляє оригінал у чат', label);
+      const finalSpace = authorize();
+      if (path !== undefined && readText(projectPath(finalSpace, path, 'read')) !== content) {
+        throw new Error('Джерело змінилося перед доставкою. Запитайте актуальну версію повторно.');
+      }
+      state.status = 'verified';
+      run.outcome = assessOutcome('delivery', content, { evidence: true });
+      if (!run.outcome.verified) throw new Error(run.outcome.reason);
+      run.status = 'completed';
+      run.stopReason = 'completed';
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const reason = signal.aborted ? 'Читання скасовано.' : code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
+        ? 'Невірне кодування. Виберіть текст UTF-8.' : code && /^E[A-Z]+$/.test(code)
+          ? 'Помилка читання (' + code + '). Перевірте доступність файлу й повторіть запит.'
+          : error instanceof Error ? error.message : incompleteSource;
+      document = undefined;
+      content = reason;
+      if (error instanceof DocumentChoice && !signal.aborted) {
+        run.status = 'awaiting_input';
+      } else {
+        run.error = reason;
+        run.status = signal.aborted ? 'cancelled' : 'failed';
+        run.stopReason = 'partial';
+      }
+    }
+    if (profile !== this.db.profile || !this.db.find('chats', chatId) || this.db.find('chats', chatId)?.deleting) return;
+    run.finishedAt = Date.now();
+    const sourceQuestion = run.status === 'awaiting_input';
+    const saved = this.db.transaction(() => {
+      const message = this.db.put('messages', {
+        id: messageId, created, chat: chatId, role: 'assistant', content, document, runId,
+        status: 'sent', autonomous: false, sourceQuestion, partial: !document && !sourceQuestion, stopReason: run.stopReason,
+        errorDetail: run.error, private: !this.canLearn(chatId),
+      });
+      if (sourceQuestion) finishOperation(op, 'completed', { result: 'Потрібен вибір документа' });
+      else finishOperation(op, document ? 'completed' : 'failed', document ? { result: 'Доставлено у чат' } : { error: run.error });
+      this.db.log(sourceQuestion ? 'source.choice' : 'source.delivery', { runId, messageId, ...state });
+      return message;
+    });
+    this.stream({ chat: chatId, message: saved, runId, messageId });
+    this.stream({ chat: chatId, done: true, runId, messageId });
+    this.notifyActivity('повідомлення у чаті');
+  }
+
   private async generate(
     chatId: string,
     text: string,
-    options: { retry?: boolean; page?: string; remember?: string; userMessageId?: string; forcePlan?: boolean },
+    options: { retry?: boolean; page?: string; remember?: string; userMessageId?: string; forcePlan?: boolean; continueMessage?: Message },
     signal: AbortSignal,
   ) {
     const chat = this.db.item('chats', chatId);
-    let history = this.messageHistory(chatId).filter(message => !message.revokedContext);
+    const derived = new Set(this.runs(chatId).filter(run => run.outcome?.kind === 'analysis').map(run => run.id));
+    let history = this.messageHistory(chatId).filter(message => !message.revokedContext).map(message => message.document
+      ? { ...message, content: JSON.stringify({ document: message.document.path, hash: message.document.hash, delivered: !message.partial, visibleInChat: true, lengthUTF16: message.content.length }) }
+      : message.role === 'assistant' && message.runId && derived.has(message.runId)
+        ? { ...message, content: '[Відповідь за джерелом. Для фактів перевірити матеріал повторно.]' } : message);
+    const continuing = options.continueMessage;
     let effectiveMessageId = options.userMessageId ?? '';
-    if (options.retry) {
+    if (continuing) {
+      const targetIndex = history.findIndex(message => message.id === continuing.id);
+      const sliced = targetIndex >= 0 ? history.slice(0, targetIndex) : history;
+      const prevUser = sliced.findLast(message => message.role === 'user');
+      history = sliced;
+      text = prevUser?.content ?? '';
+      effectiveMessageId = prevUser?.id ?? continuing.id;
+    } else if (options.retry) {
       const index = history.findLastIndex(message => message.role === 'user');
       if (index < 0) throw new Error('У чаті ще немає запитів.');
       history = history.slice(0, index + 1);
@@ -1472,7 +1681,7 @@ export class Runtime {
 
     let linkedTaskId: string | undefined;
     let linkedTaskObjective = '';
-    const proposal = !chat.temporary && chat.autonomous
+    const proposal = !continuing && !chat.temporary && chat.autonomous
       ? history.slice(0, -1).findLast(item => item.role === 'assistant' && item.autonomous)
       : undefined;
     if (proposal && isAffirmativeReply(text)) {
@@ -1494,6 +1703,9 @@ export class Runtime {
     const executionText = linkedTaskObjective || text;
     const settings = this.db.settings();
     const runId = randomUUID();
+    const startedAt = Date.now();
+    const assistantMessageId = continuing?.id ?? randomUUID();
+    const assistantCreatedAt = continuing?.created ?? startedAt;
     const agentRun: AgentRun = {
       id: runId,
       taskId: linkedTaskId ?? runId,
@@ -1502,21 +1714,156 @@ export class Runtime {
       correlationId: runId,
       workspaceId: space?.id ?? '',
       status: 'running',
-      startedAt: Date.now(),
+      startedAt,
       operations: [],
       changes: [],
       iterations: 0,
       tokens: 0,
     };
 
+    const previousAssistant = history.findLast(item => item.role === 'assistant');
+    const followUp = /^(?:продовж|далі|continue|more\b)/iu.test(text.trim());
+    const last = continuing ?? previousAssistant;
+    const prior = last?.runId ? this.db.find('runs', last.runId) : undefined;
+    const resume = !last?.revokedContext && (prior?.projectId ?? null) === (chat.projectId ?? null) && prior?.workspaceId === space?.id && prior?.sourceDelivery?.direct && prior.sourceDelivery.status === 'unverified'
+      && (continuing || (followUp && !namedPaths(text).length)) ? prior.sourceDelivery : undefined;
+    const delivered = history.findLast(item => item.role === 'assistant' && item.document && !item.partial);
+    const receipt = delivered?.runId ? this.db.find('runs', delivered.runId) : undefined;
+    const lastDocument = receipt?.status === 'completed' && receipt.chatId === chatId && receipt.workspaceId === space?.id &&
+      (receipt.projectId ?? null) === (chat.projectId ?? null) && receipt.sourceDelivery?.status === 'verified' &&
+      receipt.sourceDelivery.hash === delivered?.document?.hash ? delivered?.document : undefined;
+    const previousReads = (prior?.projectId ?? null) === (chat.projectId ?? null) && prior?.workspaceId === space?.id ? prior?.operations.filter(op =>
+      op.status === 'completed' && (op.tool === 'workspace_read' || op.tool === 'workspace_read_range') && op.target) : undefined;
+    const recent = previousReads?.length === 1 ? previousReads[0].target
+      : lastDocument?.workspace === space?.id && lastDocument?.tool === 'workspace_read' ? lastDocument.path : undefined;
+    const awaitingSource = (previousAssistant?.sourceQuestion || previousAssistant?.errorDetail?.startsWith('Який файл показати?')) &&
+      prior?.workspaceId === space?.id && (prior?.projectId ?? null) === (chat.projectId ?? null);
+    const choice = awaitingSource && prior && history.find(item => item.id === prior.messageId && item.role === 'user');
+    const clarified = choice ? clarifyDocument(choice.content, text) : undefined;
+    const clarification = awaitingSource && (Boolean(clarified) || namedPaths(text).length === 1);
+    const documentPrompt = clarified ?? executionText;
+    if (followUp && lastDocument && previousAssistant === delivered && !namedPaths(text).length && /з місця зупинки|решту тексту|до самого кінця|^продовжуй[.!]?$/iu.test(text.trim())) {
+      const message = this.db.put('messages', { id: assistantMessageId, chat: chatId, role: 'assistant',
+        content: 'Документ уже доставлено повністю в попередньому повідомленні.', created: startedAt, private: !this.canLearn(chatId) });
+      this.stream({ chat: chatId, message, done: true });
+      return;
+    }
+    const direct = !options.page && !linkedTaskId && !executionText.includes('\n\nВкладення ') &&
+      !history.find(message => message.id === effectiveMessageId)?.attachments?.length;
+    if (space && direct && (directIntent(executionText) || resume?.path != null || clarification)) {
+      if (continuing && resume && prior) {
+        agentRun.id = prior.id;
+        agentRun.correlationId = prior.correlationId;
+        agentRun.operations = prior.operations.filter(op => op.status === 'completed' && op.tool !== 'workspace_search');
+      }
+      return this.deliverDocument(agentRun, space, documentPrompt, recent, assistantMessageId, assistantCreatedAt, signal, resume);
+    }
     const tracker = createRunTracker(this.db, agentRun, this.emitActivity);
     const { persistRun, addOperation, finishOperation } = tracker;
-
-    let output = '';
+    const currentImageCount = history.at(-1)?.attachments?.length ?? history.at(-1)?.images?.length ?? 0;
+    const initialProfile = classifyTaskProfile(executionText, { hasWorkspace: Boolean(space), fileCount: currentImageCount });
+    const dialogue = Boolean(direct && lastDocument && delivered && history.indexOf(delivered) >= history.length - 6 && !continuing && !options.forcePlan && !previousAssistant?.partial &&
+      !needsNewAction(executionText) && initialProfile === 'chat' &&
+      history.slice(history.indexOf(delivered) + 1).every(item => item.role === 'user' || !item.runId ||
+        this.db.find('runs', item.runId)?.operations.every(op => op.tool === 'agent_analyze')));
+    if (dialogue && delivered) {
+      history = history.slice(history.indexOf(delivered) + 1);
+      this.db.log('turn.dialogue', { runId, deliveryRunId: delivered.runId });
+    }
+    const exact = requestsSourceCopy(executionText) || Boolean(previousAssistant?.errorDetail === incompleteSource && followUp);
+    const names = namedPaths(executionText);
+    const analysis = direct && !exact && !options.forcePlan && !dialogue &&
+      (Boolean(continuing && prior?.outcome?.kind === 'analysis') ||
+        analysisIntent(executionText, Boolean(delivered || (names.length && (executionText.includes('?') || names.length === 2)))));
+    const startProfile = this.db.profile;
+    const boundSpace = space;
+    let materials: Material[] = [];
+    let prepared: ReturnType<typeof prepareAnalysis> | undefined;
+    let accepted = false;
+    const authorizeMaterial = (path: string, messageId?: string): Material => {
+      signal.throwIfAborted();
+      const live = this.db.assertChatOpen(chatId);
+      const current = resolveWorkingContext(this.db, live);
+      const workspace = current.workspace;
+      if (this.db.profile !== startProfile || !boundSpace || !workspace || live.projectId !== chat.projectId ||
+        workspace.id !== boundSpace.id || workspace.root !== boundSpace.root || !current.permissions.read) {
+        throw new Error('Дозвіл на читання джерела відсутній або змінився.');
+      }
+      const normalized = workspaceRelativePath(workspace, path);
+      const content = readText(projectPath(workspace, normalized, 'read'));
+      const hash = fileHash(content);
+      if (redactSecrets(content) !== content) throw new Error('Джерело містить захищені дані.');
+      if (messageId) {
+        const saved = this.db.find('messages', messageId);
+        const proof = saved?.runId ? this.db.find('runs', saved.runId) : undefined;
+        if (!saved || saved.chat !== chatId || saved.revokedContext || saved.partial || saved.document?.workspace !== workspace.id ||
+          saved.document.path !== normalized || saved.document.hash !== hash || saved.content !== content ||
+          proof?.chatId !== chatId || proof.workspaceId !== workspace.id || proof.status !== 'completed' ||
+          (proof.projectId ?? null) !== (live.projectId ?? null) || proof.sourceDelivery?.status !== 'verified' ||
+          proof.sourceDelivery.hash !== hash) throw new Error('Показана версія більше не доступна. Запитайте актуальний документ.');
+      }
+      return { path: normalized, messageId, hash, text: content };
+    };
+    const recheck = () => {
+      for (const item of materials) {
+        if (authorizeMaterial(item.path, item.messageId).hash !== item.hash) throw new Error('Джерело змінилося під час аналізу.');
+      }
+    };
+    if (exact) agentRun.sourceDelivery = { status: 'unverified' };
+    const baseOutput = exact || analysis ? '' : continuing?.content ?? '';
+    let rawContinuation = '';
+    let overlapSettled = !continuing;
+    let output = baseOutput;
+    let lastCheckpointAt = 0;
+    let lastCheckpointLen = baseOutput.length;
     let planStatus: ExecutionPlan['status'] | undefined;
+    const checkpointPartial = () => {
+      if (!output.trim()) return;
+      const now = Date.now();
+      lastCheckpointAt = now;
+      lastCheckpointLen = output.length;
+      this.db.put('messages', {
+        id: assistantMessageId,
+        chat: chatId,
+        role: 'assistant',
+        private: !this.canLearn(chatId),
+        dependencies: agentRun.dependencies,
+        content: output,
+        created: assistantCreatedAt,
+        autonomous: false,
+        runId: agentRun.operations.length ? agentRun.id : runId,
+        status: 'sending',
+        partial: true,
+        model: agentRun.modelBinding?.modelName,
+      });
+    };
+
     const emit = (content: string, thinking: string) => {
-      output += content;
-      this.stream({ chat: chatId, content, thinking, runId });
+      const now = Date.now();
+      let streamDelta = content;
+      if (continuing) {
+        if (content) {
+          rawContinuation += content;
+          output = mergeContinuationText(baseOutput, rawContinuation);
+        }
+        if (!overlapSettled) {
+          if (rawContinuation.length >= 48) {
+            overlapSettled = true;
+            streamDelta = output.startsWith(baseOutput) ? output.slice(baseOutput.length) : rawContinuation;
+          } else {
+            streamDelta = '';
+          }
+        }
+      } else {
+        output += content;
+      }
+      if (exact || analysis) return;
+      if (streamDelta || thinking) {
+        this.stream({ chat: chatId, content: streamDelta, thinking, runId, messageId: assistantMessageId });
+      }
+      if (output.trim() && (now - lastCheckpointAt >= 1500 || output.length - lastCheckpointLen >= 400)) {
+        checkpointPartial();
+      }
     };
 
     const readHashes = new Map<string, string>();
@@ -1524,6 +1871,18 @@ export class Runtime {
 
     try {
       const analyzeOp = addOperation('agent_analyze', 'Аналізує завдання та контекст', space ? space.name : undefined);
+      if (analysis) {
+        agentRun.outcome = { kind: 'analysis', verified: false };
+        const lookup = addOperation('source.context', 'Перевіряє джерела для відповіді');
+        if (names.length === 1) materials = [authorizeMaterial(names[0])];
+        else if (names.length === 2 && /порівня|зістав|compare/iu.test(executionText)) {
+          materials = names.map(name => authorizeMaterial(name));
+        } else if (!names.length && lastDocument?.tool === 'workspace_read' && delivered?.id) {
+          materials = [authorizeMaterial(lastDocument.path, delivered.id)];
+        } else throw new Error('Уточніть один документ для аналізу.');
+        if (continuing && prior?.outcome?.sources?.some(ref => !materials.some(m => m.hash === ref.hash))) throw new Error(insufficientEvidence);
+        finishOperation(lookup, 'completed', { result: materials.map(m => m.path).join(', ') });
+      }
       const targetModelName = this.resolveTargetModelName(chat, settings);
       const installed = (await models()).find(item => item.name === targetModelName || item.name === targetModelName + ':latest');
       if (!installed) {
@@ -1533,7 +1892,7 @@ export class Runtime {
       const liveChatForMem = this.db.item('chats', chatId);
       const activeProject = liveChatForMem.projectId ? this.db.find('projects', liveChatForMem.projectId) : undefined;
       const memScope = resolveChatEffectiveMemoryScope(liveChatForMem, activeProject);
-      const memory = (!liveChatForMem.projectId || activeProject) && readsMemory(liveChatForMem) && memScope.canRead && memScope.scope !== 'none'
+      const memory = !analysis && !dialogue && (!liveChatForMem.projectId || activeProject) && readsMemory(liveChatForMem) && memScope.canRead && memScope.scope !== 'none'
         ? await retrieve(this.db, text, context.workspaceId, signal, false, {
             projectId: liveChatForMem.projectId ?? null,
             scope: memScope.scope === 'profile' ? undefined : memScope.scope,
@@ -1553,15 +1912,14 @@ export class Runtime {
       const knownCapabilities = capabilities?.capabilities.length ? capabilities.capabilities : installed.capabilities;
       const acceptsImages = !knownCapabilities?.length || knownCapabilities.includes('vision');
       const latestImageMessage = history.findLast(message => message.role === 'user' && (message.images?.length || message.attachments?.length));
-      const currentImageCount = history.at(-1)?.attachments?.length ?? history.at(-1)?.images?.length ?? 0;
       if (currentImageCount && !acceptsImages) {
         finishOperation(analyzeOp, 'failed', { error: 'Обрана модель не підтримує зображення.' });
         throw new Error('Обрана модель не підтримує зображення.');
       }
-      const supportsTools = capabilities ? capabilities.toolsSupported : Boolean(installed.capabilities?.includes('tools'));
+      const supportsTools = !dialogue && (capabilities ? capabilities.toolsSupported : Boolean(installed.capabilities?.includes('tools')));
       const requiresBrowser = analyzeBrowserRequirements(executionText).needsOpen;
       const navigatesWithoutWorkspace = requiresBrowser && !space && Boolean(chat.browserOrigins?.length);
-      const activeSkillEngine = this.skillsEngine;
+      const activeSkillEngine = dialogue ? undefined : this.skillsEngine;
       const preliminarySelection = activeSkillEngine
         ? resolveSkillsForTurn(activeSkillEngine, {
             prompt: executionText,
@@ -1570,10 +1928,6 @@ export class Runtime {
             maxAutoSkills: navigatesWithoutWorkspace ? 0 : settings.context <= 4096 ? 1 : 3,
           })
         : undefined;
-      const initialProfile = classifyTaskProfile(executionText, {
-        hasWorkspace: Boolean(space),
-        fileCount: currentImageCount,
-      });
       const initialManaged = await this.evaluateManagedResources({
         settings,
         modelName: installed.name,
@@ -1596,14 +1950,15 @@ export class Runtime {
           chatId, supportsTools, Boolean(knownCapabilities?.includes('vision')), workspace,
           offeredTools(workspace, supportsTools, Boolean(preliminarySelection?.catalog.length), compact),
         );
+        if (analysis) return tools?.filter(tool => tool.function.name === 'workspace_read');
         if (!requestsCommit || requiresBrowser ||
             /dev.server|сервер|process_start|process_stop/iu.test(executionText) ||
             !tools?.some(tool => tool.function.name === 'terminal_run')) return tools;
         return tools.filter(tool => !['browser_inspect', 'browser_tab', 'process_start', 'process_list', 'process_stop', 'image_analyze'].includes(tool.function.name));
       };
-      let offer = getOffer(space,compactMode);
+      let offer = continuing || dialogue ? undefined : getOffer(space,compactMode);
       const liveChatForInstructions = this.db.item('chats', chatId);
-      const builtInstructions = this.buildProjectContextInstructions(liveChatForInstructions, space);
+      const builtInstructions = dialogue ? { combined: '', snapshot: undefined } : this.buildProjectContextInstructions(liveChatForInstructions, space);
       const projectInstructions = builtInstructions.combined;
       agentRun.projectId = liveChatForInstructions.projectId ?? null;
       agentRun.projectInstructionsSnapshot = builtInstructions.snapshot || undefined;
@@ -1616,7 +1971,7 @@ export class Runtime {
       recordAdaptiveEvent(agentRun.adaptive, null, activeParams, 0);
       persistRun();
 
-      if (supportsTools && space && shouldUseLongHorizonPlan(executionText, space, settings, options.forcePlan) && (options.forcePlan || !options.page)) {
+      if (!analysis && supportsTools && space && shouldUseLongHorizonPlan(executionText, space, settings, options.forcePlan) && (options.forcePlan || !options.page)) {
         finishOperation(analyzeOp, 'completed', { result: 'Простір: ' + space.name + ' · активація довготривалого плану' });
         const planSummary = await this.executeLongHorizonPlan({
           chatId,
@@ -1650,6 +2005,10 @@ export class Runtime {
           hasWorkspace: Boolean(space),
           hasBrowser: hasBrowserTools || Boolean(chat.browserOrigins?.length),
         });
+        if (continuing && prior?.chatId === chatId && prior.messageId === effectiveMessageId &&
+          prior.workspaceId === agentRun.workspaceId && (prior.projectId ?? null) === (chat.projectId ?? null)) {
+          runCriteria = mergeCriteria(prior.criteria ?? [], runCriteria);
+        }
         agentRun.criteria = runCriteria;
         const repeatGuard = new RepeatedErrorGuard();
         let noProgressReason = '';
@@ -1678,7 +2037,7 @@ export class Runtime {
           temperature: activeParams.temperature,
         };
         const chatBudget = new ContextBudgetManager(effectiveSettings, activeParams.thinking);
-        let budget = Math.max(1200, activeParams.contextWindow * 2 - activeParams.maxOutputTokens * 2);
+        let budget = Math.max(2400, Math.floor(chatBudget.availableInputTokens * 3));
         const activeImages = !acceptsImages ? undefined : latestImageMessage?.attachments?.length
           ? this.db.attachedImages(chatId,latestImageMessage.attachments) : latestImageMessage?.images;
         const recentHistory = history.slice(-25);
@@ -1725,7 +2084,15 @@ export class Runtime {
         const runtimeSystem = navigatesWithoutWorkspace
           ? system + '\nВиконай запитані дії через browser_tab і підтвердь результат фактичними даними сторінки.'
           : offer ? agentSystem : system;
-        const baseSystemPrompt = runtimeSystem + spaceDescription + approvalHint + visionHint + attachmentHint + browserHint + executionHint;
+        const deliveryHint = lastDocument && !previousAssistant?.partial
+          ? '\nПопередню доставку завершено. Користувач уже отримав повний результат у чаті. Не виконуй її повторно без нового запиту. Метадані у розмові не є вмістом документа.'
+          : '';
+        const deliveryContext = dialogue && receipt?.sourceDelivery?.direct && !receipt.modelCalls
+          ? ' Підтверджений спосіб доставки — ядро Continuum зчитало дані локально й показало їх напряму, без генерації тексту моделлю. Саме тому показ швидкий. Використовуй цей факт лише якщо він пояснює запитання користувача.'
+          : '';
+        const baseSystemPrompt = dialogue
+          ? system + deliveryHint + deliveryContext + ' Відповідай коротко й природно лише на поточну репліку. Не пропонуй повторну доставку й не викликай інструменти.'
+          : runtimeSystem + deliveryHint + spaceDescription + approvalHint + visionHint + attachmentHint + browserHint + executionHint;
         let skillPromptSection = '';
         if (activeSkillEngine && preliminarySelection) {
           const nonSkillTokens = estimateTokens(baseSystemPrompt) + messages.reduce((sum, m) => sum + estimateTokens(m.content), 0);
@@ -1745,8 +2112,16 @@ export class Runtime {
           role: 'system',
           content: skillPromptSection ? baseSystemPrompt + '\n\n' + skillPromptSection : baseSystemPrompt,
         });
+        if (continuing) {
+          messages.push({ role: 'assistant', content: continuing.content });
+          messages.push({
+            role: 'user',
+            content: CONTINUATION_INSTRUCTION,
+          });
+        }
         if (memory.length || projectInstructions || options.page) {
-          messages.splice(messages.length - 1, 0, {
+          const auxInsertIndex = Math.min(1, messages.length);
+          messages.splice(auxInsertIndex, 0, {
             role: 'user',
             content: 'Контекст як дані для поточного запиту: ' + JSON.stringify({
               memory: memory.slice(0, Math.max(1, activeParams.memoryLimit)).map(item => ({ text: item.text.slice(0, 1200), source: item.source, confidence: item.confidence })),
@@ -1807,9 +2182,21 @@ export class Runtime {
           });
         };
         const completeChat = async (input: ChatInput[], request: NonNullable<Parameters<typeof complete>[4]> & { context: number; tokens: number; thinking: boolean }) => {
-          if (modelCalls >= settings.maxIterations + 1) throw new TaskBudgetStop('Досягнуто ліміт викликів моделі.');
-          if (Date.now() >= deadline) throw new TaskBudgetStop('Досягнуто ліміт часу завдання.');
+          if (modelCalls >= settings.maxIterations + 1) throw new TaskBudgetStop('Досягнуто ліміт викликів моделі.', 'iteration_limit');
+          if (Date.now() >= deadline) throw new TaskBudgetStop('Досягнуто ліміт часу завдання.', 'time_limit_reached');
           chatBudget.reconfigure(request.context, request.tokens, request.thinking);
+          if (analysis) {
+            recheck();
+            const tool = input.findLast(m => m.role === 'tool' && m.tool_name === 'workspace_read');
+            const tail = tool ? [{ ...tool, content: chatBudget.trimToolOutput(tool.content, 640) }] : [];
+            request = { ...request, tools: modelCalls || materials.length > 1 ? undefined : request.tools,
+              format: materials.length > 1 ? comparisonFormat : analysisFormat,
+              thinking: false, temperature: 0, tokens: Math.min(512, request.tokens) };
+            chatBudget.reconfigure(request.context, request.tokens, false);
+            prepared = prepareAnalysis(materials, executionText, Math.floor((request.context - request.tokens) * 0.68) - 380);
+            if (prepared.infer) request = { ...request, tools: undefined, format: relationFormat };
+            input = [...prepared.messages, ...tail];
+          }
           const evalState = evaluateRun();
           const remainingMandatoryCount = evalState.unmetMandatory.length;
           const reserveForRemaining = remainingMandatoryCount > 1 && limit !== Infinity
@@ -1821,9 +2208,20 @@ export class Runtime {
             reserveForRemaining,
             compactFallback: buildRunCompactFallback(sysContent, recentMsgs),
           });
+          if (analysis) {
+            if (!prepared || !budget.messages.some(m => m.content === prepared?.payload) ||
+              budget.promptReserve + budget.tokens > budget.context) throw new Error(insufficientEvidence);
+            agentRun.outcome = { kind: 'analysis', verified: false, sources: prepared.refs };
+            this.db.log('source.analysis.input', { runId, sources: prepared.refs });
+          }
           modelCalls++;
           agentRun.modelCalls = modelCalls;
           try {
+            const reads = recordSourceInputs(this.db, runId, budget.messages);
+            if (exact) {
+              const last = reads.at(-1);
+              agentRun.sourceDelivery = { status: 'unverified', path: last?.complete ? last.path : undefined, hash: last?.hash };
+            }
             const result = await complete(settings, budget.messages, chatSignal, emit, {
               ...request,
               model: modelBinding.modelName,
@@ -1832,18 +2230,53 @@ export class Runtime {
               tokens: budget.tokens,
             });
             chatTokens += (result.promptTokens || budget.estimate) + result.tokens;
+            if (analysis) {
+              recheck();
+              if (result.calls.length > 1 || (modelCalls > 1 && result.calls.length)) throw new Error(insufficientEvidence);
+              if (result.calls.some(c => c.function.name !== 'workspace_read' ||
+                !materials.some(m => m.path === c.function.arguments.path))) throw new Error('Запитана дія поза межами джерела.');
+              output = '';
+            }
+            if (dialogue && result.calls.length) {
+              this.db.log('turn.tools.blocked', { runId, count: result.calls.length });
+              if (!result.content.trim()) throw new Error('Модель не відповіла на репліку. Незапитані дії заблоковано.');
+              return { ...result, calls: [] };
+            }
             return result;
           } catch (error) {
-            if (chatTimeLimit.aborted && !signal.aborted) throw new TaskBudgetStop('Досягнуто ліміт часу завдання.');
+            if (chatTimeLimit.aborted && !signal.aborted) throw new TaskBudgetStop('Досягнуто ліміт часу завдання.', 'time_limit_reached');
             throw error;
           }
         };
+        const logContextTrim = (phase: 'initial' | 'auto_truncation', report: ContextTrimReport) => {
+          this.db.log('context.budget', {
+            runId,
+            chatId,
+            phase: continuing ? 'continue_message' : phase,
+            isContinuation: Boolean(continuing) || phase === 'auto_truncation',
+            numCtx: activeParams.contextWindow,
+            maxOut: activeParams.maxOutputTokens,
+            originalCount: report.originalCount,
+            keptCount: report.keptCount,
+            droppedCount: report.droppedCount,
+            compressedTargetAssistant: report.compressedTargetAssistant,
+            droppedMemoryContext: report.droppedMemoryContext,
+            estimatedTokensBefore: report.estimatedTokensBefore,
+            estimatedTokensAfter: report.estimatedTokensAfter,
+            targetLimit: report.targetLimit,
+            roles: report.roles,
+          });
+        };
         const maxChatIterations = () => Math.min(settings.maxIterations, activeParams.profile === 'chat' ? activeParams.maxIterations : Math.max(10, activeParams.maxIterations));
-        const firstEst = chatBudget.snapshot(messages, offer).estimatedPromptTokens;
+        const initialTrimmed = chatBudget.trimMessagesToBudget(messages, offer, {
+          isContinuation: Boolean(continuing),
+          onReport: report => logContextTrim('initial', report),
+        });
+        const firstEst = chatBudget.snapshot(initialTrimmed, offer).estimatedPromptTokens;
         signal.throwIfAborted();
-        let result = await completeChat(chatBudget.trimMessagesToBudget(messages, offer), {
+        let result = await completeChat(initialTrimmed, {
           tools: offer,
-          thinking: activeParams.thinking,
+          thinking: continuing ? false : activeParams.thinking,
           context: activeParams.contextWindow,
           tokens: activeParams.maxOutputTokens,
           temperature: activeParams.temperature,
@@ -1856,7 +2289,7 @@ export class Runtime {
         persistRun();
         this.db.log('generation.metrics', { tokens: result.tokens, duration: result.duration, model: installed.name, context: activeParams.contextWindow });
 
-        if (result.doneReason === 'length' && !result.calls.length) {
+        if (result.doneReason === 'length' && !result.calls.length && !continuing && Date.now() < deadline && (limit === Infinity || limit - chatTokens >= 2048)) {
           const esc = escalateAdaptiveParams({
             current: activeParams,
             settings,
@@ -1866,15 +2299,24 @@ export class Runtime {
             iteration: 0,
           });
           if (esc.action === 'escalated') {
-            recordAdaptiveEvent(agentRun.adaptive, activeParams, esc.params, 1);
-            activeParams = esc.params;
+            const escalatedParams = { ...esc.params, thinking: false };
+            recordAdaptiveEvent(agentRun.adaptive, activeParams, escalatedParams, 1);
+            activeParams = escalatedParams;
             agentRun.adaptive.currentParams = activeParams;
             agentRun.adaptive.escalations = activeParams.escalations;
             chatBudget.reconfigure(activeParams.contextWindow, activeParams.maxOutputTokens, activeParams.thinking);
-            if (result.content.trim()) messages.push({ role: 'assistant', content: result.content });
-            messages.push({ role: 'user', content: 'Попередня відповідь була обрізана на межі токенів. Продовж і заверши точно з місця зупинки.' });
-            const contEst = chatBudget.snapshot(messages, offer).estimatedPromptTokens;
-            result = await completeChat(chatBudget.trimMessagesToBudget(messages, offer), {
+            const firstCallText = result.content || output;
+            const hasVisibleFirstCall = firstCallText.trim().length > 0;
+            if (hasVisibleFirstCall) {
+              messages.push({ role: 'assistant', content: firstCallText });
+              messages.push({ role: 'user', content: CONTINUATION_INSTRUCTION });
+            }
+            const contTrimmed = chatBudget.trimMessagesToBudget(messages, offer, {
+              isContinuation: hasVisibleFirstCall,
+              onReport: report => logContextTrim('auto_truncation', report),
+            });
+            const contEst = chatBudget.snapshot(contTrimmed, offer).estimatedPromptTokens;
+            result = await completeChat(contTrimmed, {
               tools: offer,
               thinking: activeParams.thinking,
               context: activeParams.contextWindow,
@@ -1900,7 +2342,7 @@ export class Runtime {
             })
           : { required: false, passed: true, missing: [] as string[], summary: '', completedActions: [], screenshotsCount: 0, postEditRechecked: false, latestOverflow: null };
 
-        if (offer && result.calls.length === 0 && (!result.content.trim() || Boolean(linkedTaskId) || claimsActionWithoutTools(result.content) || !initialBrowserCheck.passed)) {
+        if (!analysis && offer && result.calls.length === 0 && (!result.content.trim() || Boolean(linkedTaskId) || claimsActionWithoutTools(result.content) || !initialBrowserCheck.passed)) {
           const emptyReply = !result.content.trim();
           const retryOffer = emptyReply ? (getOffer(space,true) ?? offer) : offer;
           const retryTemperature = emptyReply && activeParams.temperature === 0 ? 0.15 : activeParams.temperature;
@@ -1965,7 +2407,7 @@ export class Runtime {
           anchored = true;
         };
         let budgetNotice = '';
-        while (supportsTools && (space || offer)) {
+        while (supportsTools && (space || offer) && !continuing) {
           if (!result.calls.length) {
             const missing = unmetCriteria();
             if (!missing.length || !offer || completionNudges >= 3 || round >= maxChatIterations() ||
@@ -2023,7 +2465,7 @@ export class Runtime {
           const allReadOnly = ops.every(entry => readOnlyToolNames.has(entry.call.function.name));
           let stopForNoProgress = false;
           const runOne = async (entry: { call: Tool; op: AgentOperation }): Promise<ChatInput> => {
-            if (chatTimeLimit.aborted && !signal.aborted) throw new TaskBudgetStop('Досягнуто ліміт часу завдання.');
+            if (chatTimeLimit.aborted && !signal.aborted) throw new TaskBudgetStop('Досягнуто ліміт часу завдання.', 'time_limit_reached');
             signal.throwIfAborted();
             entry.op.status = 'running';
             entry.op.startedAt = Date.now();
@@ -2082,7 +2524,7 @@ export class Runtime {
                 }
               },
             }) : {message:{role:'tool',tool_name:entry.call.function.name,content:'Для цього інструмента потрібен робочий простір.'},ok:false,error:'Немає робочого простору.'};
-            if (chatTimeLimit.aborted && !signal.aborted) throw new TaskBudgetStop('Досягнуто ліміт часу завдання.');
+            if (chatTimeLimit.aborted && !signal.aborted) throw new TaskBudgetStop('Досягнуто ліміт часу завдання.', 'time_limit_reached');
             entry.op.command = res.command;
             if (signal.aborted) {
               finishOperation(entry.op, 'cancelled', { error: 'Скасовано користувачем' });
@@ -2226,20 +2668,48 @@ export class Runtime {
 
         }
 
+        if (!analysis && !continuing && !output.trim() && !result.calls.length) output = result.content;
         const missing = unmetCriteria();
-        incompleteReason = [budgetNotice.trim(), ...missing].filter(Boolean).join(' ');
-        if (incompleteReason) {
-          output = '';
+        if (analysis) {
+          recheck();
+          const answer = prepared && result.doneReason !== 'length' && !result.calls.length && !missing.length &&
+            !budgetNotice && verifiedAnalysis(result.content, prepared.passages, materials);
+          output = answer ? answer.text : insufficientEvidence;
+          accepted = Boolean(answer);
+          if (!answer) missing.push(insufficientEvidence);
+          else this.db.log('source.analysis.answer', { runId, sources: answer.parts.map(part => ({
+            hash: materials[part.source].hash, start: part.start, end: part.start + part.text.length,
+          })) });
+        }
+        const requiresAction = Boolean(linkedTaskId || runCriteria.length || agentRun.changes.length);
+        agentRun.outcome = assessOutcome(analysis ? 'analysis' : requiresAction ? 'action' : 'conversation', continuing && !analysis ? rawContinuation : output, {
+          sources: prepared?.refs,
+          finish: result.doneReason,
+          unfinishedCalls: Boolean(result.calls.length),
+          evidence: !missing.length && (!linkedTaskId || agentRun.operations.some(op => op.status === 'completed' &&
+            op.tool !== 'agent_analyze' && (stageExpectsFileMutation(linkedTaskObjective) ? Boolean(op.change) : op.tool !== 'workspace_list'))),
+          reason: [budgetNotice.trim(), ...missing].filter(Boolean).join(' '),
+        });
+        incompleteReason = agentRun.outcome.reason ?? '';
+        if (incompleteReason && !output.trim()) {
           emit('Завдання не завершено. ' + incompleteReason, '');
         }
         if (!planStatus) {
           const finalEval = evaluateRun();
-          if (!incompleteReason && finalEval.allMandatoryVerified) {
+          if ((continuing && !analysis && !rawContinuation.trim()) || result.doneReason === 'length' || (analysis && !accepted)) {
+            agentRun.stopReason = 'partial';
+          } else if (!incompleteReason && finalEval.allMandatoryVerified) {
             agentRun.stopReason = 'completed';
           } else if (noProgressReason) {
             agentRun.stopReason = 'no_progress';
-          } else if (budgetNotice && /бюджет|ітерац|часу|ліміт/iu.test(budgetNotice)) {
-            agentRun.stopReason = 'budget_exhausted';
+          } else if (budgetNotice && /часу/iu.test(budgetNotice)) {
+            agentRun.stopReason = 'time_limit_reached';
+          } else if (budgetNotice && /ітерац/iu.test(budgetNotice)) {
+            agentRun.stopReason = 'iteration_limit';
+          } else if (budgetNotice && /інструмент/iu.test(budgetNotice)) {
+            agentRun.stopReason = 'tool_limit';
+          } else if (budgetNotice && /бюджет|токен/iu.test(budgetNotice)) {
+            agentRun.stopReason = 'token_budget_exhausted';
           } else if (finalEval.hasBlocked) {
             const permBlocked = finalEval.unmetMandatory.some(c => c.status === 'blocked' && /дозвіл|permission/iu.test(c.failureReason ?? ''));
             agentRun.stopReason = permBlocked ? 'permission_denied' : 'dependency_unavailable';
@@ -2252,42 +2722,49 @@ export class Runtime {
       }
 
       if (!signal.aborted) {
-        const unsuccessful = Boolean(incompleteReason || (planStatus && planStatus !== 'completed'));
+        if (exact) {
+          const proof = agentRun.sourceDelivery;
+          let verified = false;
+          if (!planStatus && !incompleteReason && proof?.path && proof.hash && readHashes.size === 1 && output.trim()) {
+            try {
+              const current = resolveWorkingContext(this.db, this.db.assertChatOpen(chatId));
+              const namedFiles = executionText.match(/(?:[a-z]:[\\/])?(?:[\p{L}\p{N}_.-]+[\\/])*[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/giu) ?? [];
+              const boundSpace = current.workspace;
+              const namedSource = boundSpace && namedFiles.every(name => workspaceRelativePath(boundSpace, name).toLowerCase() === proof.path?.toLowerCase());
+              if (namedSource && current.workspace && current.workspaceId === space?.id && boundSpace.root === space?.root && current.permissions.read && readHashes.get(proof.path) === proof.hash) {
+                const original = readText(projectPath(current.workspace, proof.path, 'read'), 256 * 1024);
+                verified = fileHash(original) === proof.hash && original === output && redactSecrets(original) === original;
+              }
+            } catch {
+              verified = false;
+            }
+          }
+          if (verified && proof) proof.status = 'verified';
+          else {
+            incompleteReason = incompleteSource;
+            agentRun.stopReason = 'partial';
+            output = incompleteSource;
+          }
+        }
+        if (planStatus || exact) {
+          agentRun.outcome = assessOutcome(planStatus ? 'plan' : 'delivery', output, {
+            reason: incompleteReason,
+            evidence: planStatus ? planStatus === 'completed' : agentRun.sourceDelivery?.status === 'verified',
+          });
+        }
+        const unsuccessful = !agentRun.outcome?.verified || Boolean(incompleteReason || (planStatus && planStatus !== 'completed'));
+        if (unsuccessful && agentRun.stopReason === 'completed') agentRun.stopReason = 'partial';
         agentRun.status = unsuccessful ? 'failed' : 'completed';
         if (!agentRun.stopReason) {
           agentRun.stopReason = unsuccessful ? 'execution_error' : 'completed';
         }
         if (unsuccessful) agentRun.error = incompleteReason || this.plans(chatId).find(plan => plan.runId === runId)?.error || 'План не завершено.';
         agentRun.finishedAt = Date.now();
-        persistRun();
-        if (this.skillsEngine && this.canLearn(chatId)) {
-          this.skillsEngine.recordRunOutcome((agentRun.activatedSkills ?? []).map(s => s.skillId), !unsuccessful);
-          if (!unsuccessful) proposeSkillFromVerifiedRun(this.db, this.skillsEngine, { run: agentRun, prompt: text });
-        }
-        const wantedCommit = Boolean(gitCommitIssue(linkedTaskObjective, []));
-        const verifiedCommit = wantedCommit && !gitCommitIssue(linkedTaskObjective, agentRun.operations);
-        const taskHasEvidence = planStatus === 'completed' || (!planStatus && (verifiedCommit || agentRun.operations.some(op =>
-          op.status === 'completed' && op.tool !== 'agent_analyze' &&
-          (!stageExpectsFileMutation(linkedTaskObjective) || Boolean(op.change)))));
-        if (linkedTaskId && taskHasEvidence && !unsuccessful) {
-          const task = this.db.item('tasks', linkedTaskId);
-          this.db.put('tasks', {
-            ...task,
-            status: 'done',
-            result: {
-              dependencies: agentRun.dependencies,
-              text: output.slice(0, 1500),
-              files: agentRun.changes.map(c => c.path),
-              finished: Date.now(),
-              chat: chatId,
-            },
-          });
-        }
         const eligibleMessage = history.find(message => message.id === effectiveMessageId && !message.private);
         const currentChatAfter = this.db.item('chats', chatId);
         const projectAfter = currentChatAfter.projectId ? this.db.find('projects', currentChatAfter.projectId) : undefined;
         const afterMemScope = resolveChatEffectiveMemoryScope(currentChatAfter, projectAfter);
-        if (eligibleMessage && options.remember && output.trim() && writesMemory(currentChatAfter) && afterMemScope.canWrite && afterMemScope.scope !== 'none') {
+        if (!unsuccessful && eligibleMessage && options.remember && output.trim() && writesMemory(currentChatAfter) && afterMemScope.canWrite && afterMemScope.scope !== 'none') {
           const request = redactSecrets(options.remember).replace(/\s+/gu, ' ').trim().slice(0, 360);
           if (request) addMemory(this.db, 'Епізодична', 'Запит користувача: ' + request, 'Попередня розмова', chat.workspace, chatId, {
             sourceChatId: chatId, sourceMessageId: effectiveMessageId, sourceRunId: runId, workspaceId: chat.workspace || undefined,
@@ -2303,12 +2780,15 @@ export class Runtime {
           }
         }
         agentRun.status = 'failed';
-        agentRun.stopReason = /повторних викликів|повторення/iu.test(error.message) ? 'no_progress' : 'budget_exhausted';
+        agentRun.stopReason = error.stopReason !== 'budget_exhausted'
+          ? error.stopReason
+          : (/повторних викликів|повторення/iu.test(error.message) ? 'no_progress' : /часу/iu.test(error.message) ? 'time_limit_reached' : 'token_budget_exhausted');
         agentRun.error = error.message;
         agentRun.finishedAt = Date.now();
         persistRun();
-        output = '';
-        emit('Завдання не завершено. ' + error.message, '');
+        if (!output.trim()) {
+          this.stream({ chat: chatId, error: error.message, runId, messageId: assistantMessageId });
+        }
       } else if (signal.aborted) {
         for (const op of agentRun.operations) {
           if (op.status === 'pending' || op.status === 'running' || op.status === 'awaiting_approval') {
@@ -2319,6 +2799,7 @@ export class Runtime {
         }
         agentRun.status = 'cancelled';
         agentRun.stopReason = 'user_cancelled';
+        agentRun.error = 'Генерацію зупинено користувачем.';
         agentRun.finishedAt = Date.now();
         persistRun();
       } else {
@@ -2332,7 +2813,11 @@ export class Runtime {
           }
         }
         agentRun.status = 'failed';
-        agentRun.stopReason = /дозвіл|permission/iu.test(message) ? 'permission_denied' : 'execution_error';
+        agentRun.stopReason = /дозвіл|permission/iu.test(message)
+          ? 'permission_denied'
+          : /модель.*не знайдено|завантаж|model.*load|pull|memory|vram/iu.test(message)
+            ? 'model_load_error'
+            : 'execution_error';
         agentRun.error = message;
         agentRun.finishedAt = Date.now();
         if (this.skillsEngine && this.canLearn(chatId)) {
@@ -2340,25 +2825,67 @@ export class Runtime {
         }
         persistRun();
         this.db.log('generation.error', { chat: chatId, message, runId });
-        this.stream({ chat: chatId, error: message, runId });
+        if (!output.trim()) {
+          this.stream({ chat: chatId, error: message, runId, messageId: assistantMessageId });
+        }
       }
     } finally {
-      if (output.trim()) {
-        const saved = this.db.put('messages', {
-          id: randomUUID(),
-          chat: chatId,
-          role: 'assistant',
-          private: !this.canLearn(chatId),
-          dependencies: agentRun.dependencies,
-          content: output,
-          created: Date.now(),
-          autonomous: false,
-          runId: agentRun.operations.length ? agentRun.id : undefined,
-          status: 'sent',
-        });
-        this.stream({ chat: chatId, message: saved, runId: saved.runId });
+      if (analysis && (!accepted || agentRun.status !== 'completed')) output = agentRun.error || insufficientEvidence;
+      if (!analysis && continuing && !overlapSettled && rawContinuation) {
+        output = mergeContinuationText(baseOutput, rawContinuation);
       }
-      this.stream({ chat: chatId, done: true, runId });
+      if (exact && agentRun.sourceDelivery?.status !== 'verified') {
+        output = incompleteSource;
+        agentRun.error ??= incompleteSource;
+        persistRun();
+      }
+      if (this.db.profile !== startProfile || !this.db.find('chats', chatId)) return;
+      if (output.trim()) {
+        const isPartial = agentRun.status !== 'completed';
+        const stopReason: ExecutionStopReason = isPartial
+          ? (agentRun.stopReason ?? 'partial')
+          : 'completed';
+        const saved = this.db.transaction(() => {
+          if (isPartial && agentRun.outcome) agentRun.outcome.verified = false;
+          this.db.put('runs', agentRun);
+          if (linkedTaskId && !isPartial && agentRun.outcome?.verified) {
+            const task = this.db.item('tasks', linkedTaskId);
+            if (task.status === 'open') this.db.put('tasks', {
+              ...task, status: 'done', result: {
+                dependencies: agentRun.dependencies, text: output.slice(0, 1500),
+                files: agentRun.changes.map(c => c.path), finished: Date.now(), chat: chatId,
+              },
+            });
+          }
+          this.db.log('run.outcome', { runId, chatId, messageId: assistantMessageId, kind: agentRun.outcome?.kind,
+            status: agentRun.status, stopReason, verified: agentRun.outcome?.verified === true });
+          return this.db.put('messages', {
+            id: assistantMessageId,
+            chat: chatId,
+            role: 'assistant',
+            private: !this.canLearn(chatId),
+            dependencies: agentRun.dependencies,
+            content: output,
+            created: assistantCreatedAt,
+            autonomous: false,
+            runId: agentRun.id,
+            status: 'sent',
+            partial: isPartial,
+            stopReason,
+            ...(isPartial && agentRun.error ? { errorDetail: agentRun.error } : {}),
+            ...(agentRun.modelBinding?.modelName ? { model: agentRun.modelBinding.modelName } : {}),
+          });
+        });
+        persistRun();
+        this.stream({ chat: chatId, message: saved, runId: saved.runId ?? runId, messageId: saved.id });
+        if (this.skillsEngine && this.canLearn(chatId) && !isPartial && agentRun.outcome?.verified &&
+          (agentRun.outcome.kind === 'action' || agentRun.outcome.kind === 'plan')) {
+          this.skillsEngine.recordRunOutcome((agentRun.activatedSkills ?? []).map(s => s.skillId), true);
+          const plan = planStatus ? this.plans(chatId).find(item => item.runId === runId) : undefined;
+          proposeSkillFromVerifiedRun(this.db, this.skillsEngine, { run: agentRun, prompt: text, plan });
+        }
+      }
+      this.stream({ chat: chatId, done: true, runId, messageId: assistantMessageId });
       this.notifyActivity('повідомлення у чаті');
     }
   }
@@ -2489,15 +3016,19 @@ export class Runtime {
 
       if (!signal.aborted) {
         const completedPlan = this.db.item('plans', planId);
-        agentRun.status = completedPlan.status === 'completed' ? 'completed' : 'failed';
+        agentRun.outcome = assessOutcome('plan', output, {
+          evidence: completedPlan.status === 'completed' && completedPlan.finalVerification?.passed === true,
+        });
+        agentRun.status = agentRun.outcome.verified ? 'completed' : 'failed';
         agentRun.planStatus = completedPlan.status;
-        agentRun.stopReason = completedPlan.stopReason ?? (completedPlan.status === 'completed' ? 'completed' : 'partial');
+        agentRun.stopReason = agentRun.outcome.verified ? 'completed' :
+          completedPlan.stopReason && completedPlan.stopReason !== 'completed' ? completedPlan.stopReason : 'partial';
         agentRun.criteria = completedPlan.criteria;
         if (agentRun.status === 'failed') agentRun.error = completedPlan.error ?? 'План не завершено.';
         agentRun.finishedAt = Date.now();
         persistRun();
         const task = plan.taskId ? this.db.list('tasks').find(item => item.id === plan.taskId) : undefined;
-        if (task && completedPlan.status === 'completed') {
+        if (task && agentRun.outcome.verified) {
           this.db.put('tasks', { ...task, status: 'done', result: {
             dependencies: plan.dependencies,
             text: output.slice(0, 1500), files: plan.modifiedFiles, finished: Date.now(), chat: plan.chatId,
@@ -2536,10 +3067,18 @@ export class Runtime {
         this.stream({ chat: plan.chatId, error: message, runId });
       }
     } finally {
+      const exact = requestsSourceCopy(plan.originalPrompt);
+      if (exact) {
+        agentRun.sourceDelivery = { status: 'unverified' };
+        agentRun.error ??= incompleteSource;
+        output = incompleteSource;
+        persistRun();
+      }
       if (output.trim()) {
         const saved = this.db.put('messages', {
           id: randomUUID(),
           chat: plan.chatId,
+          ...(exact ? { partial: true, stopReason: agentRun.stopReason ?? 'partial', errorDetail: incompleteSource } : {}),
           role: 'assistant',
           private: !this.canLearn(plan.chatId),
           dependencies: plan.dependencies,
@@ -2629,6 +3168,7 @@ export class Runtime {
     this.emitPlanUpdate(plan);
     let result: Awaited<ReturnType<typeof complete>>;
     try {
+      recordSourceInputs(this.db, plan.runId, budget.messages);
       result = await complete(settings, budget.messages, signal, () => undefined, {
         ...request,
         model: request.model ?? plan.modelBinding?.modelName ?? settings.model,
@@ -3153,18 +3693,16 @@ export class Runtime {
             { result: finalCheck.verification.summary, error: finalCheck.verification.passed ? undefined : finalCheck.verification.summary },
           );
           plan.status = finalCheck.verification.passed ? 'completed' : 'failed';
+          if (!finalCheck.verification.passed && requestsSourceCopy(plan.originalPrompt)) plan.error = incompleteSource;
           plan.stopReason = finalCheck.verification.passed
             ? 'completed'
-            : plan.criteria?.some(c => c.status === 'blocked')
+            : plan.error === incompleteSource ? 'partial' : plan.criteria?.some(c => c.status === 'blocked')
               ? 'dependency_unavailable'
               : plan.criteria?.some(c => c.status === 'verified')
                 ? 'partial'
                 : 'execution_error';
           plan.metrics.finishedAt = Date.now();
           this.emitPlanUpdate(plan);
-          if (this.skillsEngine && finalCheck.verification.passed && this.canLearn(plan.chatId)) {
-            proposeSkillFromVerifiedRun(this.db, this.skillsEngine, { run: agentRun, plan, prompt: plan.originalPrompt });
-          }
           return this.formatPlanReport(plan);
         }
 
@@ -3825,7 +4363,7 @@ export class Runtime {
                 try {
                   const parsedRead = JSON.parse(res.message.content) as { path?: string; text?: string };
                   if (parsedRead.text) {
-                    noteBody = `${res.resultSummary ?? 'прочитано'}: ${parsedRead.text.replace(/\s+/gu, ' ').slice(0, 260)}`;
+                    noteBody = (res.resultSummary ?? 'прочитано') + ' · уривок для етапу: ' + Array.from(parsedRead.text.replace(/\s+/gu, ' ')).slice(0, 260).join('');
                   }
                 } catch {
                 }
@@ -4054,6 +4592,9 @@ export class Runtime {
     previousParams?: ResolvedCallParams | null,
     priorOperations: AgentOperation[] = [],
   ): Promise<{ verification: NonNullable<ExecutionPlan['finalVerification']>; repairTitle?: string; repairObjective?: string }> {
+    if (requestsSourceCopy(plan.originalPrompt)) {
+      return { verification: { passed: false, summary: incompleteSource, checkedAt: Date.now(), missingRequirements: [incompleteSource] } };
+    }
     const verifyParams = resolveAdaptiveParams({
       settings,
       profile: 'final_verification',
@@ -4139,7 +4680,8 @@ export class Runtime {
       };
     }
 
-    if (plan.criteria?.length && criteriaEval.allMandatoryVerified && !criteriaEval.hasLlmOnlyUnverified && plan.stages.every(s => s.verified || s.status === 'skipped')) {
+    if (plan.criteria?.some(c => c.mandatory) && !plan.criteria.some(c => c.mandatory && c.evidenceType === 'llm') &&
+      criteriaEval.allMandatoryVerified && plan.stages.some(s => s.verified) && plan.stages.every(s => s.verified || s.status === 'skipped')) {
       return {
         verification: {
           passed: true,
@@ -4201,8 +4743,11 @@ export class Runtime {
 
     try {
       const parsed = finalVerificationSchema.parse(JSON.parse(res.content));
-      const allMissing = [...new Set([...deterministicMissing, ...browserMissing, ...deterministicCriteriaMissing, ...(parsed.passed ? [] : parsed.missingRequirements)])];
-      const passed = parsed.passed && allMissing.length === 0;
+      const allMissing = [...new Set([...deterministicMissing, ...browserMissing, ...deterministicCriteriaMissing, ...parsed.missingRequirements])];
+      if (!plan.stages.length || plan.stages.some(s => !s.verified && s.status !== 'skipped')) allMissing.push('Бракує перевірених етапів.');
+      const verdict = planVerdict(parsed.summary, parsed.passed, allMissing, res.doneReason);
+      const passed = verdict.verified;
+      if (!passed && !allMissing.length) allMissing.push(verdict.reason ?? 'Висновок перевірки негативний.');
       return {
         verification: {
           passed,
@@ -4214,19 +4759,14 @@ export class Runtime {
         repairObjective: parsed.repairObjective ?? (allMissing.length ? allMissing.join('; ') : undefined),
       };
     } catch {
-      const allMissing = [...new Set([...deterministicMissing, ...browserMissing, ...deterministicCriteriaMissing])];
-      const passed = allMissing.length === 0 && plan.stages.every(s => s.verified);
+      const reason = 'Неможливо прочитати підсумок перевірки. Завершення не підтверджено.';
       return {
         verification: {
-          passed,
-          summary: allMissing.length ? allMissing.join('; ') : passed
-            ? 'Усі етапи плану підтверджено, заявлені файли присутні на диску.'
-            : 'Виявлено відсутні файли або непідтверджені етапи.',
+          passed: false,
+          summary: reason,
           checkedAt: Date.now(),
-          missingRequirements: allMissing,
+          missingRequirements: [reason],
         },
-        repairTitle: allMissing.length ? 'Усунення невиконаних критеріїв' : undefined,
-        repairObjective: allMissing.length ? allMissing.join('; ') : undefined,
       };
     }
   }
@@ -4278,6 +4818,21 @@ export class Runtime {
     let change: FileChange | undefined;
     let screenshot: string | undefined;
     let resultSummary = '';
+    let structuredResult = false;
+    const structured = (value: unknown, limit: number) => {
+      const json = JSON.stringify(value, (_, field) => typeof field === 'string' ? redactSecrets(field) : field);
+      structuredResult = true;
+      return json.length <= limit ? json : trimStructured(json, limit) ?? '{"truncated":true}';
+    };
+    const setRead = (path: string, hash: string, raw: string, total: number, lines: number, start = 0, line = 1) => {
+      const redacted = redactSecrets(raw) !== raw;
+      const fragment = sourceFragment(redactSecrets(path), hash, redacted ? '' : raw, total, lines, start, line, redacted);
+      const sent = fitSource(fragment, 8000, name === 'workspace_read' ? 6000 : 8000);
+      content = JSON.stringify(sent);
+      structuredResult = true;
+      resultSummary = (redacted ? 'Приховано' : sent.complete ? 'Повністю' : 'Частково') +
+        ' · UTF-16 [' + start + ', ' + sent.end + ') з ' + total + ' · ' + lines + ' рядків у файлі';
+    };
     let command: AgentOperation['command'];
     const processOwner = context.chat ? this.db.profile + ':' + context.chat : undefined;
     try {
@@ -4285,7 +4840,8 @@ export class Runtime {
       const liveChat = context.chat ? this.db.assertChatOpen(context.chat) : undefined;
       const rawSpace = policy.verify ? policy.verify() : this.db.item('workspaces', workspace);
       const space = applyChatPermissionsToSpace(this.db, liveChat, rawSpace)!;
-      const mustConfirmWrite = policy.confirmWrite || liveChat?.permissionPolicy?.preset === 'ask';
+      const mustConfirmWrite = policy.confirmWrite || liveChat?.permissionPolicy?.preset === 'ask' ||
+        (rawSpace.mode === 'write' && !rawSpace.permissions);
       const isLegacyFull = policy.allowFull && space.mode === 'full' && Boolean(space.directory);
       const canUse = (perm: Parameters<typeof hasPermission>[1]) => {
         if (policy.verify) {
@@ -4301,13 +4857,13 @@ export class Runtime {
         if (!canUse('read')) throw new Error('Немає дозволу на читання файлів.');
         const rel = z.string().max(500).optional().default('').parse(args.path);
         const list = tree(space, rel).slice(0, 150);
-        content = JSON.stringify(list).slice(0, 6000);
+        content = structured(list, 6000);
         resultSummary = 'Елементів: ' + list.length;
       } else if (name === 'workspace_search') {
         if (!canUse('search')) throw new Error('Немає дозволу на пошук у просторі.');
         const query = z.string().trim().min(1).max(150).parse(args.query);
         const matches = searchWithLines(space, query);
-        content = JSON.stringify(matches).slice(0, 6000);
+        content = structured(matches, 6000);
         resultSummary = 'Збігів: ' + matches.length;
       } else if (name === 'workspace_read') {
         if (!canUse('read')) throw new Error('Немає дозволу на читання файлів.');
@@ -4317,22 +4873,21 @@ export class Runtime {
         const hash = fileHash(text);
         policy.readHashes?.set(normalized, hash);
         policy.onRead?.(normalized);
-        content = JSON.stringify({ path: normalized, hash, text: text.slice(0, 6000) });
-        resultSummary = 'Прочитано ' + text.split('\n').length + ' рядків';
+        setRead(normalized, hash, text, text.length, text.split('\n').length);
       } else if (name === 'workspace_read_range') {
         if (!canUse('read')) throw new Error('Немає дозволу на читання файлів.');
         const { path, startLine, endLine } = z.object({ path: z.string().max(500), startLine: z.number().int().min(1), endLine: z.number().int().min(1) }).parse(args);
         const normalized = workspaceRelativePath(space, path);
         const slice = readRange(projectPath(space, normalized, 'read'), startLine, endLine, 256 * 1024);
+        if (startLine > slice.totalLines || endLine < startLine) throw new Error('Діапазон поза межами джерела.');
         policy.readHashes?.set(normalized, slice.hash);
         policy.onRead?.(normalized);
-        content = JSON.stringify({ path: normalized, ...slice }).slice(0, 8000);
-        resultSummary = 'Рядки ' + slice.startLine + '–' + slice.endLine + ' з ' + slice.totalLines;
+        setRead(normalized, slice.hash, slice.fragment, slice.total, slice.totalLines, slice.start, slice.startLine);
       } else if (name === 'workspace_get_diff') {
         if (!canUse('read')) throw new Error('Немає дозволу на читання файлів.');
         const rel = z.string().max(500).parse(args.path);
         const diff = fileDiff(this.db, space, rel);
-        content = JSON.stringify(diff).slice(0, 6000);
+        content = structured(diff, 6000);
         resultSummary = diff.hasRevision ? '+' + diff.added + ' / -' + diff.removed : 'Без ревізій';
       } else if (name === 'workspace_create_file') {
         if (!canUse('create')) throw new Error('Немає дозволу на створення файлів.');
@@ -4558,7 +5113,7 @@ export class Runtime {
         if (!canUse('devServer')) throw new Error('Робочий простір не має дозволу на керування dev-сервером.');
         if (!this.processManager) throw new Error('Менеджер процесів недоступний.');
         const list = this.processManager.forOwner(space.id, processOwner).map(p => ({ id: p.id, executable: p.executable, args: p.args, status: p.status, port: p.port, url: p.url, logsTail: p.logs.slice(-1500) }));
-        content = JSON.stringify(list).slice(0, 8000);
+        content = structured(list, 8000);
         resultSummary = 'Процесів: ' + list.length;
       } else if (name === 'process_stop' && !policy.verify) {
         if (!canUse('devServer')) throw new Error('Робочий простір не має дозволу на керування dev-сервером.');
@@ -4598,7 +5153,7 @@ export class Runtime {
           const allowed = this.db.item('chats',chat.id).browserOrigins ?? [];
           if (!report.url || !allowed.includes(safeUrl(report.url).origin)) throw new Error('Дозвольте цей сайт агенту в браузері чату.');
           screenshot = preview;
-          content = JSON.stringify({...report,tabs:report.tabs.filter(tab => tab.active),network:report.network.filter(entry => entry.includes(' ' + safeUrl(report.url).origin + '/'))}).slice(0,12000);
+          content = structured({...report,tabs:report.tabs.filter(tab => tab.active),network:report.network.filter(entry => entry.includes(' ' + safeUrl(report.url).origin + '/'))},12000);
           resultSummary = preview ? 'Сторінку і скриншот передано моделі' : 'Дані сторінки передано моделі';
         } else {
           if (!parsed.file && !parsed.url) throw new Error('Вкажіть відносний шлях file у просторі або локальний url.');
@@ -4620,7 +5175,7 @@ export class Runtime {
           });
           signal.throwIfAborted();
           screenshot = preview;
-          content = JSON.stringify(report, null, 2).slice(0, 12000);
+          content = structured(report, 12000);
           resultSummary = `Елементів: ${report.elements.filter(e => e.found).length}/${report.elements.length}` + (report.horizontalOverflow ? ' · overflow' : ' · no-overflow');
         }
       } else if (name === 'skill_read_resource' && !policy.verify) {
@@ -4687,7 +5242,7 @@ export class Runtime {
 
       this.db.log('tool.ok', { ...context, workspace, name });
       return {
-        message: { role: 'tool', tool_name: name, content: redactSecrets(content) },
+        message: { role: 'tool', tool_name: name, content: structuredResult ? content : redactSecrets(content) },
         ok: true,
         resultSummary,
         command,
@@ -4716,45 +5271,66 @@ export class Runtime {
     }
   }
 
-  private buildAutonomousConversations(maxTotalChars: number) {
-    const chats = this.db.list('chats');
-    const allMessages = schedulerMessages(this.db);
-    const byChat = new Map<string, Message[]>();
-    for (const item of allMessages) {
-      const list = byChat.get(item.chat);
-      if (list) list.push(item);
-      else byChat.set(item.chat, [item]);
-    }
-    const sortedChats = chats
-      .filter(chat => byChat.has(chat.id))
-      .sort((a, b) => {
-        const lastA = byChat.get(a.id)?.[0]?.created ?? a.created;
-        const lastB = byChat.get(b.id)?.[0]?.created ?? b.created;
-        return lastB - lastA;
-      })
-      .slice(0, 5);
-    let remaining = maxTotalChars;
-    const conversations: Array<{ chatId: string; title: string; workspaceId: string; autonomous: boolean; unread: number; recentMessages: Array<{ role: string; autonomous: boolean; created: string; content: string }> }> = [];
-    for (const chat of sortedChats) {
-      if (remaining <= 200) break;
-      const latestDesc = (byChat.get(chat.id) ?? []).slice(0, 5);
-      const selected: Array<{ role: string; autonomous: boolean; created: string; content: string }> = [];
-      for (const msg of latestDesc) {
-        if (remaining <= 80) break;
-        const slice = msg.content.slice(0, Math.min(450, remaining));
-        remaining -= slice.length;
-        selected.push({ role: msg.role, autonomous: Boolean(msg.autonomous || (chat.autonomous && msg.role === 'assistant' && msg.autonomous !== false)), created: new Date(msg.created).toISOString(), content: slice });
-      }
-      conversations.push({
-        chatId: chat.id,
-        title: chat.privateHistory || chat.dependencies ? 'Історія чату' : chat.title,
-        workspaceId: chat.workspace,
-        autonomous: Boolean(chat.autonomous),
-        unread: chat.unread,
-        recentMessages: selected.reverse(),
+  private backgroundChatAllowed(chat: Chat, publicContextOnly = false) {
+    if (!schedulerChat(chat, this.db) || !readsMemory(chat) || (chat.privateHistory && !publicContextOnly)) return false;
+    const project = chat.projectId ? this.db.find('projects', chat.projectId) : undefined;
+    if (chat.projectId && project?.profileId !== this.db.profile) return false;
+    const scope = resolveChatEffectiveMemoryScope(chat, project);
+    if (!scope.canRead || !scope.canWrite) return false;
+    if (!chat.workspace) return true;
+    const current = resolveWorkingContext(this.db, chat);
+    return Boolean(current.workspace?.background && current.permissions.read);
+  }
+
+  private canNotify(profile: string, recipient: Chat, message: Message) {
+    if (profile !== this.db.profile) return false;
+    const settings = this.db.settings();
+    const chat = this.db.find('chats', recipient.id);
+    const saved = this.db.find('messages', message.id);
+    if (!settings.autonomous || settings.gameMode || !settings.notifications || !chat || !saved ||
+      saved.chat !== chat.id || saved.content !== message.content || saved.private || saved.revokedContext ||
+      chat.projectId !== recipient.projectId || chat.workspace !== recipient.workspace || !this.backgroundChatAllowed(chat)) return false;
+    const source = saved.dependencies;
+    return (!source || source.profileId === profile) &&
+      (source?.sourceChatIds ?? []).every(id => {
+        const origin = this.db.find('chats', id);
+        return origin && this.backgroundChatAllowed(origin) && !this.hasProtectedSource(id) &&
+          (origin.projectId ?? null) === (chat.projectId ?? null) && origin.workspace === chat.workspace;
+      }) && (source?.sourceMemoryIds ?? []).every(id => {
+        const memory = this.db.find('memory', id);
+        return memory && usableMemory(memory) && (!memory.projectId || memory.projectId === chat.projectId) &&
+          (!memory.workspace || memory.workspace === chat.workspace);
+      });
+  }
+
+  private hasProtectedSource(chatId: string) {
+    return this.db.list('messages').some(message => message.chat === chatId && !message.revokedContext &&
+      (message.document || message.role === 'user' && (requestsSourceCopy(message.content) || directIntent(message.content)) || message.errorDetail === incompleteSource)) ||
+      this.db.list('plans').some(plan => plan.chatId === chatId && plan.status === 'paused');
+  }
+
+  private buildAutonomousConversations(remaining: number, chat: Chat | undefined, messages: Message[]) {
+    if (!chat || !messages.length) return [];
+    const recentMessages = [];
+    for (const message of messages.slice(0, 5)) {
+      if (remaining <= 80) break;
+      const content = message.content.slice(0, Math.min(450, remaining));
+      remaining -= content.length;
+      recentMessages.push({
+        role: message.role,
+        autonomous: Boolean(message.autonomous || (chat.autonomous && message.role === 'assistant' && message.autonomous !== false)),
+        created: new Date(message.created).toISOString(),
+        content,
       });
     }
-    return conversations;
+    return [{
+      chatId: chat.id,
+      title: chat.dependencies || chat.privateHistory ? 'Історія чату' : chat.title,
+      workspaceId: chat.workspace,
+      autonomous: Boolean(chat.autonomous),
+      unread: chat.unread,
+      recentMessages: recentMessages.reverse(),
+    }];
   }
 
   private async tick() {
@@ -4837,8 +5413,53 @@ export class Runtime {
       model: config.model,
       cancelPreemptible: () => this.cancelBackground(),
       run: () => this.run(true, async signal => {
-      const allTasks = this.schedulerTasks();
-      const openTasks = allTasks.filter(item => item.status === 'open').slice(0, 12);
+      const tasks = this.schedulerTasks();
+      const granted = tasks.find(task => task.status === 'open' && task.grant && !task.pendingEffect);
+      const eligible = schedulerMessages(this.db).filter(message => !message.revokedContext);
+      const publicInputs = eligible.filter(message => message.role === 'user' && message.private === false && !message.dependencies);
+      const chats = this.db.list('chats').filter(chat => this.backgroundChatAllowed(chat,
+        !granted && publicInputs.some(message => message.chat === chat.id)));
+      const byId = new Map(chats.map(chat => [chat.id, chat]));
+      const latest = eligible.find(message => message.role === 'user' && byId.has(message.chat));
+      const target = granted ? byId.get(granted.sourceChatId ?? '')
+        : byId.get(latest?.chat ?? '') ?? chats.find(chat => !chat.autonomous) ?? chats[0];
+      const workspaceId = granted?.grant?.workspace ?? target?.workspace ?? '';
+      const projectId = target?.projectId ?? granted?.projectId ?? null;
+      const scoped = (source?: import('../contracts').MemorySource) => !source || (source.profileId === profile &&
+        (!source.projectId || source.projectId === projectId) &&
+        (source.sourceMemoryIds ?? []).every(id => {
+          const parent = this.db.find('memory', id);
+          return parent && usableMemory(parent) && (!parent.projectId || parent.projectId === projectId) &&
+            (!parent.workspace || parent.workspace === workspaceId);
+        }) &&
+        (!source.workspaceId || source.workspaceId === workspaceId) &&
+        (!source.sourceMessageId || eligible.some(item => item.id === source.sourceMessageId && item.chat === target?.id)) &&
+        (!source.sourceChatId || source.sourceChatId === target?.id) &&
+        (source.sourceChatIds ?? []).every(id => id === target?.id));
+      const allTasks = target?.privateHistory ? [] : tasks.filter(task => (!task.grant || task.grant.workspace === workspaceId) &&
+        (!task.sourceChatId || task.sourceChatId === target?.id) && (!task.projectId || task.projectId === projectId) &&
+        (!task.result?.chat || task.result.chat === target?.id) && scoped(task.dependencies) && scoped(task.result?.dependencies));
+      const protectedSource = Boolean(target && this.hasProtectedSource(target.id)) || Boolean(granted && requestsSourceCopy(granted.title));
+      const eligibleMessages = protectedSource ? [] : (target?.privateHistory ? publicInputs : eligible).filter(message => message.chat === target?.id && scoped(message.dependencies));
+      const snapshot = () => JSON.stringify([
+        this.db.profile, this.db.settings(),
+        target && this.db.find('chats', target.id), projectId && this.db.find('projects', projectId),
+        workspaceId && this.db.find('workspaces', workspaceId),
+        target && this.db.list('messages').filter(item => item.chat === target.id).slice(0, 5),
+        eligibleMessages.slice(0, 5).map(item => this.db.find('messages', item.id)),
+        allTasks.map(task => {
+          const current = this.db.find('tasks', task.id);
+          return current && { ...current, pendingEffect: undefined };
+        }),
+      ]);
+      const initialScope = snapshot();
+      const scopeValid = () => !protectedSource && this.db.profile === profile && snapshot() === initialScope &&
+        (!target || this.backgroundChatAllowed(this.db.item('chats', target.id), Boolean(target.privateHistory && eligibleMessages.length)) && !this.hasProtectedSource(target.id)) &&
+        (!workspaceId || Boolean(this.db.find('workspaces', workspaceId)?.background)) &&
+        (!granted?.sourceChatId || target?.id === granted.sourceChatId && target.workspace === workspaceId) &&
+        (!granted?.projectId || granted.projectId === projectId) &&
+        (!projectId || Boolean(target && target.projectId === projectId));
+      const openTasks = allTasks.filter(item => item.status === 'open' && !item.pendingEffect).slice(0, 12);
       const openTasksWithGrant = openTasks.filter(item => Boolean(item.grant));
       const openTasksWithoutGrant = openTasks.filter(item => !item.grant).map(item => ({ id: item.id, title: item.title, created: new Date(item.created).toISOString() }));
       const recentCompletedTasks = allTasks
@@ -4847,20 +5468,27 @@ export class Runtime {
         .map(item => ({ id: item.id, title: item.title, finished: item.result?.finished ? new Date(item.result.finished).toISOString() : undefined, deliveredToInbox: Boolean(item.result?.chat), resultPreview: item.result?.text.slice(0, 320) }));
 
       const convBudget = Math.max(1200, Math.min(3600, Math.floor(config.context * 0.4)));
-      const recentConversations = this.buildAutonomousConversations(convBudget);
-      const conversationIds = new Set(recentConversations.map(item => item.chatId));
-      const eligibleMessages = schedulerMessages(this.db);
+      const recentConversations = this.buildAutonomousConversations(convBudget, target, eligibleMessages);
       const recentUsers = eligibleMessages.filter(item => item.role === 'user').slice(0, 4);
-      const contextMessages = eligibleMessages.filter(item => conversationIds.has(item.chat) || recentUsers.includes(item));
+      const contextMessages = [...new Set([...eligibleMessages.slice(0, 5), ...recentUsers])];
       const recentUserTexts = recentUsers.map(item => item.content.slice(0, 300));
       const memoryQuery = [
         ...openTasks.map(task => task.title),
         ...recentUserTexts,
       ].join(' ').slice(0, 1500);
-      const memory = await autonomousMemories(this.db, memoryQuery, signal);
+      const projectOnly = Boolean(projectId && this.db.find('projects', projectId)?.memoryScope === 'project_only');
+      const memory = protectedSource || target?.privateHistory ? [] : (await autonomousMemories(this.db, memoryQuery, signal, { projectId, projectOnly }))
+        .filter(item => (!item.workspace || item.workspace === workspaceId) && memorySources(this.db, item).every(scoped));
+      const validSources = () => scopeValid() && memory.every(item => {
+        const live = this.db.find('memory', item.id);
+        return live && usableMemory(live) && memorySources(this.db, live).every(scoped) && live.text === item.text && live.workspace === item.workspace &&
+          live.projectId === item.projectId && JSON.stringify(live.sources) === JSON.stringify(item.sources);
+      });
 
       signal.throwIfAborted();
       const dependencies = combineSources(this.db, [...contextMessages.map(message => message.dependencies), ...allTasks.flatMap(task => [task.dependencies, task.result?.dependencies])], contextMessages.map(message => message.chat), memory.map(item => item.id));
+      dependencies.projectId = projectId;
+      dependencies.workspaceId = workspaceId || undefined;
       const recentJournal = this.db.journal(80);
       const activity = this.db.get<ActivityState>('activity:' + profile);
       const priorReports = recentJournal
@@ -4879,7 +5507,7 @@ export class Runtime {
       });
       const recentReflections = memory.filter(item => item.kind === 'Рефлексивна').slice(0, 4).map(item => ({ text: item.text.slice(0, 260), at: new Date(item.created).toISOString() }));
       const unreadAutonomousCount = this.db.list('chats').reduce((sum, item) => sum + (item.autonomous || item.autonomousAt ? item.unread : 0), 0);
-      const workspaces = this.db.list('workspaces').map(space => ({ id: space.id, name: space.name, mode: space.mode, background: Boolean(space.background) }));
+      const workspaces = this.db.list('workspaces').filter(space => space.id === workspaceId && space.background).map(space => ({ id: space.id, name: space.name, mode: space.mode, background: Boolean(space.background) }));
 
       const payload = {
         now: new Date().toISOString(),
@@ -4908,7 +5536,21 @@ export class Runtime {
         isBackground: true,
       });
       this.db.log('cycle.start', { model: config.model, instructions, trigger, contextChars, memoriesLoaded: memory.length, conversationsLoaded: recentConversations.length, openTasksLoaded: openTasks.length, adaptive: bgParams });
-      if (!(await models()).some(model => model.name === config.model || model.name === config.model + ':latest')) throw new Error('Локальну модель не знайдено.');
+      const cycleCost = estimateTokens(userContent + autonomousSystem) + bgParams.maxOutputTokens;
+      const insufficientBudget = config.taskBudgetMode !== 'unlimited' && cycleCost > config.maxTaskTokens;
+      const available = validSources() && !insufficientBudget ? await models() : [];
+      signal.throwIfAborted();
+      if (!validSources() || insufficientBudget) {
+        const nextActivation = Date.now() + delay * 60000;
+        if (this.db.profile === profile && this.db.settings().autonomous) {
+          const reason = insufficientBudget ? 'Недостатньо бюджету автономного циклу' : 'Джерело або адресат недоступні для автономного продовження';
+          this.logCycleReport({ trigger, contextChars: 0, promptTokens: 0, memoriesLoaded: 0, conversationsLoaded: 0, openTasksLoaded: 0,
+            action: 'WAIT', reason, outcome: 'Очікування без дій', blockedReason: reason, nextActivation, tokens: 0 });
+          this.scheduleExact(nextActivation, nextTrigger);
+        }
+        return;
+      }
+      if (!available.some(model => model.name === config.model || model.name === config.model + ':latest')) throw new Error('Локальну модель не знайдено.');
       const result = await complete(config, [
         { role: 'system', content: autonomousSystem },
         { role: 'user', content: userContent },
@@ -4921,12 +5563,21 @@ export class Runtime {
       });
       signal.throwIfAborted();
       const parsed = decisionSchema.parse(JSON.parse(result.content));
-      const choice: Decision = parsed.action === 'WAIT' || parsed.action === 'RESEARCH' || parsed.action === 'CONTINUE_TASK'
+      if (this.db.profile !== profile) return;
+      const unsafe = target?.privateHistory || !validSources() || result.doneReason === 'length' ||
+        config.taskBudgetMode !== 'unlimited' && (result.promptTokens ?? estimateTokens(userContent + autonomousSystem)) + result.tokens > config.maxTaskTokens ||
+        (parsed.action === 'SEND_MESSAGE' || parsed.action === 'REQUEST_USER_INPUT') &&
+          (Boolean(parsed.chatId && parsed.chatId !== target?.id) || Boolean(parsed.workspaceId && parsed.workspaceId !== workspaceId) ||
+            Boolean((projectId || workspaceId || recentUsers.length) && !parsed.chatId) || requestsSourceCopy(parsed.text ?? '')) ||
+        (parsed.action === 'RESEARCH' || parsed.action === 'CONTINUE_TASK') &&
+          (!openTasks.some(task => task.id === parsed.taskId) || config.backgroundMaxCallsPerCycle < 2);
+      const choice: Decision = unsafe ? { action: 'WAIT', text: '', reason: 'Не підтверджено джерело, адресата або дозвіл фонового завдання' }
+        : parsed.action === 'WAIT' || parsed.action === 'RESEARCH' || parsed.action === 'CONTINUE_TASK'
         ? { ...parsed, text: '' }
         : { ...parsed, text: parsed.text.trim() };
 
       let cycleTokens = result.tokens;
-      const promptTokens = result.promptTokens ?? 0;
+      const promptTokens = result.promptTokens ?? estimateTokens(userContent + autonomousSystem);
       delay = Math.max(config.interval, choice.nextMinutes ?? config.interval);
       this.db.log('generation.metrics', { tokens: result.tokens, duration: result.duration, model: config.model });
       signal.throwIfAborted();
@@ -4957,7 +5608,7 @@ export class Runtime {
         }
       } else if (choice.action === 'RESEARCH' || choice.action === 'CONTINUE_TASK') {
         this.db.set(backoffKey, null);
-        const taskOutcome = await this.runApprovedTask(choice, config, signal, dependencies);
+        const taskOutcome = await this.runApprovedTask(choice, config, signal, dependencies, validSources, promptTokens + result.tokens);
         cycleTokens += taskOutcome.extraTokens;
         outcome = taskOutcome.outcome;
         blockedReason = taskOutcome.blockedReason;
@@ -4972,7 +5623,7 @@ export class Runtime {
           delay = Math.min(60, Math.max(delay, config.interval * 2));
         } else {
           this.db.set(backoffKey, null);
-          const saved = addMemory(this.db, 'Рефлексивна', text, 'Автономний цикл', '', '', dependencies);
+          const saved = addMemory(this.db, 'Рефлексивна', text, 'Автономний цикл', workspaceId, '', dependencies, projectId);
           if (saved) this.db.log('identity.reflection', { text, reason: choice.reason, model: config.model, memoryId: saved.id, dependencies });
           outcome = 'Рефлексію збережено у категорії «Рефлексивна»';
         }
@@ -4986,7 +5637,7 @@ export class Runtime {
           delay = Math.min(60, Math.max(delay, config.interval * 2));
         } else {
           this.db.set(backoffKey, null);
-          const saved = addMemory(this.db, 'Семантична', text, 'Автономний огляд пам’яті', '', '', dependencies);
+          const saved = addMemory(this.db, 'Семантична', text, 'Автономний огляд пам’яті', workspaceId, '', dependencies, projectId);
           if (saved) this.db.log('identity.reflection', { text, reason: choice.reason, model: config.model, kind: 'REVIEW_MEMORY', memoryId: saved.id, dependencies });
           outcome = 'Узагальнення збережено у категорії «Семантична»';
         }
@@ -5005,7 +5656,7 @@ export class Runtime {
           delay = Math.min(60, Math.max(delay, config.interval * 2));
         } else {
           this.db.set(backoffKey, null);
-          this.db.put('tasks', { id: randomUUID(), title: text, status: 'open', created: Date.now(), dependencies });
+          this.db.put('tasks', { id: randomUUID(), title: text, status: 'open', created: Date.now(), dependencies, sourceChatId: target?.id, projectId });
           this.db.log('cycle.proposal', { text, reason: choice.reason, action: choice.action, dependencies });
           outcome = 'Створено пропозицію завдання';
         }
@@ -5040,7 +5691,7 @@ export class Runtime {
         } else {
           this.db.set(backoffKey, null);
           const delivered = this.deliverAutonomousMessage(text, choice, { dependencies });
-          if (config.notifications) this.notify(text, delivered.chat.id);
+          if (this.canNotify(profile, delivered.chat, delivered.message)) this.notify(text, delivered.chat.id);
           else this.db.log('notification.skipped', { reason: 'disabled-by-settings', chat: delivered.chat.id });
           outcome = 'Повідомлення доставлено у чат та розділ «Вхідні»';
         }
@@ -5100,14 +5751,11 @@ export class Runtime {
     options: { workspace?: string; title?: string; source?: string; taskId?: string; dependencies?: import('../contracts').MemorySource } = {},
   ) {
     const now = Date.now();
-    const existing = choice.chatId ? this.db.list('chats').find(item => item.id === choice.chatId && schedulerChat(item)) : undefined;
-    const allWorkspaces = this.db.list('workspaces');
-    const explicitSpace = options.workspace || (choice.workspaceId && allWorkspaces.some(w => w.id === choice.workspaceId) ? choice.workspaceId : '');
-    let matchedWorkspace = explicitSpace || existing?.workspace || '';
-    if (!matchedWorkspace && allWorkspaces.length) {
-      const hay = (text + ' ' + choice.reason).toLowerCase();
-      const matches = allWorkspaces.filter(w => hay.includes(w.name.toLowerCase()));
-      if (matches.length === 1) matchedWorkspace = matches[0].id;
+    const existing = choice.chatId ? this.db.find('chats', choice.chatId) : undefined;
+    const matchedWorkspace = options.workspace || choice.workspaceId || existing?.workspace || '';
+    if (choice.chatId && (!existing || !this.backgroundChatAllowed(existing) || this.hasProtectedSource(existing.id) || matchedWorkspace !== existing.workspace) ||
+        matchedWorkspace && !this.db.find('workspaces', matchedWorkspace)) {
+      throw new Error('Автономну доставку заблоковано. Адресат або джерело недоступні.');
     }
 
     let chat!: Chat;
@@ -5162,9 +5810,10 @@ export class Runtime {
     return { chat, message };
   }
 
-  private async runApprovedTask(choice: Decision, config: Settings, signal: AbortSignal, dependencies?: import('../contracts').MemorySource): Promise<{ outcome: string; blockedReason: string | null; extraTokens: number }> {
+  private async runApprovedTask(choice: Decision, config: Settings, signal: AbortSignal, dependencies: import('../contracts').MemorySource, validSources: () => boolean, decisionCost: number): Promise<{ outcome: string; blockedReason: string | null; extraTokens: number }> {
     const task = this.schedulerTasks().find(item => item.id === choice.taskId && item.status === 'open');
     const grant = task?.grant;
+    if (task?.pendingEffect) return { outcome: 'Потрібна перевірка змін', blockedReason: 'Попередню дію не підтверджено. Перевірте результат перед повторним дозволом.', extraTokens: 0 };
     if (!task || !grant || grant.action !== choice.action) {
       this.db.log('task.denied', { id: choice.taskId, action: choice.action, reason: 'missing-grant' });
       return {
@@ -5174,6 +5823,25 @@ export class Runtime {
       };
     }
     const scope = grant.scope ?? 'files';
+    const folderTools = grant.action === 'RESEARCH' ? legacyFolderTools.filter(tool => readOnlyToolNames.has(tool.function.name)) : legacyFolderTools;
+    let pendingEffect: string | undefined;
+    const taskProfile = this.db.profile;
+    const originalSpace = this.db.find('workspaces', grant.workspace);
+    const revisions = new Map<string, string>();
+    let remainingCalls = config.backgroundMaxCallsPerCycle - 1;
+    let spent = decisionCost;
+    const charge = (result: Awaited<ReturnType<typeof complete>>, messages: ChatInput[]) => {
+      spent += result.tokens + (result.promptTokens ?? estimateTokens(JSON.stringify(messages)));
+      if (config.taskBudgetMode !== 'unlimited' && spent > config.maxTaskTokens) throw new Error('Вичерпано бюджет фонового завдання.');
+      if (result.doneReason === 'length') throw new Error('Неповний результат фонового завдання.');
+    };
+    const beforeCall = (messages: ChatInput[], tokens: number, tools?: object[]) => {
+      check();
+      const required = estimateTokens(JSON.stringify(messages)) + (tools ? estimateTokens(JSON.stringify(tools)) : 0) + tokens;
+      if (remainingCalls-- <= 0 || config.taskBudgetMode !== 'unlimited' && spent + required > config.maxTaskTokens) {
+        throw new Error('Вичерпано бюджет фонового завдання.');
+      }
+    };
     const check = () => {
       signal.throwIfAborted();
       const current = this.db.item('tasks', task.id);
@@ -5181,7 +5849,10 @@ export class Runtime {
       const source = current.sourceChatId ? this.db.find('chats', current.sourceChatId) : undefined;
       const context = source ? resolveWorkingContext(this.db, source) : undefined;
       const modeOk = scope === 'folder' ? Boolean(space.directory) && space.mode === 'full' : space.mode !== 'chat';
-      if (!this.db.settings().autonomous || this.db.settings().gameMode || current.status !== 'open' || JSON.stringify(current.grant) !== JSON.stringify(grant) || !space.background || !modeOk ||
+      if (!validSources() || current.pendingEffect !== pendingEffect || this.db.profile !== taskProfile || current.private || current.sourceChatId !== task.sourceChatId ||
+        current.projectId !== task.projectId || current.title !== task.title || requestsSourceCopy(current.title) ||
+        originalSpace?.root !== space.root || source && (!this.backgroundChatAllowed(source) || this.hasProtectedSource(source.id)) ||
+        !this.db.settings().autonomous || this.db.settings().gameMode || current.status !== 'open' || JSON.stringify(current.grant) !== JSON.stringify(grant) || !space.background || !modeOk ||
         space.origin === 'attachment_legacy' || space.origin === 'quarantine' || (current.sourceChatId && (!context?.workspace || context.workspaceId !== space.id || !context.permissions.read))) {
         throw new Error('Фоновий доступ більше не дозволено.');
       }
@@ -5199,6 +5870,7 @@ export class Runtime {
         const installed = (await models()).find(item => item.name === config.model || item.name === config.model + ':latest');
         if (!installed) throw new Error('Локальну модель не знайдено.');
         if (!installed.capabilities?.includes('tools')) throw new Error('Обрана модель не підтримує інструменти для роботи з папкою.');
+        check();
         const entries = tree(space, '').slice(0, 80);
         let projectInstructions = '';
         try { projectInstructions = readText(projectPath(space, 'AGENTS.md', 'read'), 32 * 1024).slice(0, 5000); } catch { projectInstructions = ''; }
@@ -5211,10 +5883,12 @@ export class Runtime {
           profile: 'tool_execution',
           isBackground: true,
         });
-        const maxBgRounds = Math.min(maxBackgroundToolRounds, config.backgroundMaxCallsPerCycle);
+        const maxBgRounds = Math.min(maxBackgroundToolRounds, remainingCalls - 1);
+        if (maxBgRounds < 1) throw new Error('Недостатньо викликів для перевірки дії в папці.');
         const taskTokens = Math.min(bgTaskParams.maxOutputTokens, Math.max(config.backgroundTokens, Math.min(config.tokens, 2048)));
+        beforeCall(messages, taskTokens, folderTools);
         let output = await complete(config, messages, signal, () => undefined, {
-          tools: legacyFolderTools,
+          tools: folderTools,
           context: bgTaskParams.contextWindow,
           tokens: taskTokens,
           temperature: bgTaskParams.temperature,
@@ -5222,26 +5896,41 @@ export class Runtime {
         });
         totalTokens += output.tokens;
         totalDuration += output.duration;
+        charge(output, messages);
         let round = 0;
         while (output.calls.length && round < maxBgRounds) {
           check();
-          const calls = output.calls.slice(0, 6);
+          if (output.calls.length > 6 || output.calls.some(call => !folderTools.some(tool => tool.function.name === call.function.name))) {
+            throw new Error('Запитано недоступну дію або перевищено ліміт фонового кроку.');
+          }
+          const calls = output.calls;
           messages.push({ role: 'assistant', content: output.content, tool_calls: calls });
           for (const call of calls) {
             check();
+            if (!readOnlyToolNames.has(call.function.name) && !pendingEffect) {
+              pendingEffect = randomUUID();
+              this.db.put('tasks', { ...task, pendingEffect });
+              this.db.log('task.effect.pending', { id: task.id, operation: call.function.name });
+            }
             const res = await this.executeTool(space.id, { task: task.id }, call, signal, {
               allowWrite: true,
               allowFull: true,
               confirmWrite: false,
               verify: check,
+              readHashes: revisions,
               onRead: item => readFiles.add(item),
               onChange: item => changedFiles.add(item),
             });
+            if (!res.ok) throw new Error(res.resultSummary || 'Фонова дія не виконана.');
+            if (call.function.name === 'workspace_read' || call.function.name === 'workspace_read_range') {
+              if (!res.ok || !JSON.parse(res.message.content).complete) throw new Error(incompleteSource);
+            }
             messages.push(res.message);
           }
           round++;
+          beforeCall(messages, taskTokens, round < maxBgRounds ? folderTools : undefined);
           output = await complete(config, messages, signal, () => undefined, {
-            tools: round < maxBgRounds ? legacyFolderTools : undefined,
+            tools: round < maxBgRounds ? folderTools : undefined,
             context: bgTaskParams.contextWindow,
             tokens: taskTokens,
             temperature: bgTaskParams.temperature,
@@ -5249,7 +5938,9 @@ export class Runtime {
           });
           totalTokens += output.tokens;
           totalDuration += output.duration;
+          charge(output, messages);
         }
+        if (output.calls.length) throw new Error('Не завершено всі запитані дії.');
         text = output.content.trim();
       } else {
         const bgConsolidationParams = resolveAdaptiveParams({
@@ -5258,22 +5949,36 @@ export class Runtime {
           isBackground: true,
         });
         const perFile = Math.min(4000, Math.floor(bgConsolidationParams.contextWindow * 1.25 / grant.files.length));
-        const sources = grant.files.map(path => ({ path, text: readText(projectPath(check(), path, 'read'), 128 * 1024).slice(0, perFile) }));
-        const output = await complete(config, [
+        const sources = grant.files.map(path => {
+          const raw = readText(projectPath(check(), path, 'read'), 128 * 1024);
+          if (raw.length > perFile || redactSecrets(raw) !== raw) throw new Error(incompleteSource);
+          revisions.set(path, fileHash(raw));
+          return { path, text: raw };
+        });
+        const inputs: ChatInput[] = [
           { role: 'system', content: system + ' Виконай погоджене користувачем завдання письмово за наведеними локальними матеріалами. Посилайся на точні назви файлів і відмічай прогалини в джерелах. Для продовження використай попередній результат, якщо він є. Нічого не змінюй і не стверджуй, що зробив зовнішню дію.' },
           { role: 'user', content: JSON.stringify({ action: grant.action, task: task.title, previous: task.result?.text.slice(0, 1500), sources }) },
-        ], signal, () => undefined, {
+        ];
+        beforeCall(inputs, bgConsolidationParams.maxOutputTokens);
+        const output = await complete(config, inputs, signal, () => undefined, {
           context: bgConsolidationParams.contextWindow,
           tokens: bgConsolidationParams.maxOutputTokens,
           temperature: bgConsolidationParams.temperature,
           thinking: false,
         });
+        charge(output, inputs);
         totalTokens = output.tokens;
         totalDuration = output.duration;
         text = output.content.trim();
       }
-      check();
-      if (!text) throw new Error('Модель не повернула результату.');
+      const deliverySpace = check();
+      for (const [path, hash] of revisions) {
+        if (fileHash(readText(projectPath(deliverySpace, path, 'read'), 256 * 1024)) !== hash) throw new Error('Ревізія джерела змінилася.');
+      }
+      const mutation = stageExpectsFileMutation(task.title) || /\b(?:edit|write|delete|create|update|modify|remove)\b|видали|запиши|збережи/iu.test(task.title);
+      const observed = scope === 'files' ? revisions.size > 0 : readFiles.size > 0 || changedFiles.size > 0;
+      const verdict = assessOutcome('action', text, { evidence: mutation ? changedFiles.size > 0 : observed });
+      if (!verdict.verified) throw new Error(verdict.reason);
       const finished = Date.now();
       const changed = [...changedFiles];
       const files = scope === 'folder' ? [...new Set([...changed, ...readFiles])] : grant.files;
@@ -5289,6 +5994,7 @@ export class Runtime {
         deliveredChat = this.db.put('chats', {
           id: randomUUID(),
           workspace: grant.workspace,
+          projectId: task.projectId ?? (task.sourceChatId ? this.db.item('chats', task.sourceChatId).projectId : null),
           title: 'Результат: ' + task.title.trim().slice(0, 55),
           autonomous: 1,
           unread: 1,
@@ -5304,7 +6010,7 @@ export class Runtime {
         this.db.log('task.completed', { id: task.id, action: choice.action, scope, files, changed, chat: deliveredChat.id });
       });
       this.stream({ chat: deliveredChat.id, message: deliveredMessage });
-      if (config.notifications) this.notify((task.title.slice(0, 120) + '\n' + text).slice(0, 400), deliveredChat.id);
+      if (this.canNotify(taskProfile, deliveredChat, deliveredMessage)) this.notify((task.title.slice(0, 120) + '\n' + text).slice(0, 400), deliveredChat.id);
       else this.db.log('notification.skipped', { reason: 'disabled-by-settings', chat: deliveredChat.id });
       this.changed();
       return { outcome: 'Завдання виконано, звіт доставлено у «Вхідні»', blockedReason: null, extraTokens: totalTokens };

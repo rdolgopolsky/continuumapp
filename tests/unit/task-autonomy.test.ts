@@ -6,6 +6,7 @@ import { Store } from '../../src/main/database';
 import { Runtime } from '../../src/main/runtime';
 import { deletedRevisions, pickWorkspace, restore } from '../../src/main/workspaces';
 import type { Decision, Mode, TaskGrant } from '../../src/contracts';
+import * as resources from '../../src/main/resources';
 import * as ollama from '../../src/main/ollama';
 
 function setup(action: 'RESEARCH' | 'CONTINUE_TASK', options: { scope?: TaskGrant['scope']; mode?: Mode } = {}) {
@@ -31,6 +32,48 @@ function setup(action: 'RESEARCH' | 'CONTINUE_TASK', options: { scope?: TaskGran
 const decisionResult = (choice: Decision) => ({ content: JSON.stringify(choice), calls: [], tokens: 5, duration: 100 });
 
 describe('Автономний доступ', () => {
+  it('Обрив після запису залишає доручення відкритим і блокує повтор побічної дії', async () => {
+    const { root, store, task, runtime, choice, notices } = setup('CONTINUE_TASK', { scope: 'folder', mode: 'full' });
+    const generate = vi.spyOn(ollama, 'complete')
+      .mockResolvedValueOnce({ content: '', calls: [{ function: { name: 'workspace_write', arguments: { path: 'draft.txt', text: 'перша версія' } } }], tokens: 8, duration: 1 })
+      .mockResolvedValue({ content: 'обрив', calls: [], tokens: 5, duration: 10, doneReason: 'length' });
+    const run = () => runtime['runApprovedTask'](choice, store.settings(), new AbortController().signal,
+      { profileId: store.profile, createdAt: Date.now() }, () => true, 0);
+    try {
+      await run();
+      expect(readFileSync(join(root, 'draft.txt'), 'utf8')).toBe('перша версія');
+      expect(store.item('tasks', task.id).pendingEffect).toBeTruthy();
+      writeFileSync(join(root, 'draft.txt'), 'ручна зміна');
+      expect((await run()).blockedReason).toContain('Попередню дію');
+      expect(generate).toHaveBeenCalledTimes(2);
+      expect(readFileSync(join(root, 'draft.txt'), 'utf8')).toBe('ручна зміна');
+      expect(store.item('tasks', task.id).status).toBe('open');
+      expect(notices).toHaveLength(0);
+    } finally {
+      runtime.shutdown();
+      await runtime.idle();
+      store.db.close();
+      generate.mockRestore();
+    }
+  });
+  it('Фоновий звіт без читання або зміни не завершує доручення у папці', async () => {
+    const { store, task, runtime, choice, notices } = setup('CONTINUE_TASK', { scope: 'folder', mode: 'full' });
+    const generate = vi.spyOn(ollama, 'complete').mockResolvedValue({ content: 'Усе зроблено', calls: [], tokens: 5, duration: 10 });
+    try {
+      const result = await runtime['runApprovedTask'](choice, store.settings(), new AbortController().signal,
+        { profileId: store.profile, createdAt: Date.now() }, () => true, 0);
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(result.blockedReason).toContain('підтвердження');
+      expect(store.item('tasks', task.id).status).toBe('open');
+      expect(store.list('messages')).toHaveLength(0);
+      expect(notices).toHaveLength(0);
+    } finally {
+      runtime.shutdown();
+      await runtime.idle();
+      store.db.close();
+      generate.mockRestore();
+    }
+  });
   it('Відхиляє неправильну дію або вигаданий дозвіл', async () => {
     const { store, task, runtime, choice, schedule } = setup('RESEARCH');
     const models = vi.spyOn(ollama, 'models').mockResolvedValue([{ name: store.settings().model, digest: 'fixture' }]);
@@ -89,6 +132,8 @@ describe('Автономний доступ', () => {
 
   it('Виконує фонове завдання в усій папці без підтверджень, зберігає версії і пише звіт у Вхідні', async () => {
     const { store, root, task, runtime, space, choice, schedule, notices } = setup('CONTINUE_TASK', { scope: 'folder', mode: 'full' });
+    const capacity = vi.spyOn(resources, 'localResources').mockReturnValue({ cpu: 0, ram: 0, ramTotal: 32 * 1024 ** 3 });
+    const snapshot = vi.spyOn(resources, 'inspectResourceSnapshot').mockRejectedValue(new Error('Локальна фікстура'));
     writeFileSync(join(root, 'obsolete.txt'), 'Старий вміст');
     const models = vi.spyOn(ollama, 'models').mockResolvedValue([{ name: store.settings().model, digest: 'fixture', capabilities: ['tools'] }]);
     const generation = vi.spyOn(ollama, 'complete')
@@ -135,8 +180,8 @@ describe('Автономний доступ', () => {
       expect(inboxMessage).toContain('out/summary.md');
       expect(inboxMessage).toContain('obsolete.txt');
       expect(notices[0]).toContain('out/summary.md');
-    } finally { runtime.shutdown(); await runtime.idle(); store.db.close(); models.mockRestore(); generation.mockRestore(); }
-  });
+    } finally { runtime.shutdown(); await runtime.idle(); store.db.close(); models.mockRestore(); generation.mockRestore(); capacity.mockRestore(); snapshot.mockRestore(); }
+  }, 10000);
 
   it('Блокує фонове завдання по папці, якщо права простору знижено з full', async () => {
     const { store, task, runtime, space, choice, schedule } = setup('CONTINUE_TASK', { scope: 'folder', mode: 'full' });

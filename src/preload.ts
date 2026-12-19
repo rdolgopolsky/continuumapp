@@ -51,6 +51,7 @@ const api: Continuum = {
   cancelPlan: planId => ipcRenderer.invoke('cancel-plan', planId),
   send: input => ipcRenderer.invoke('send', input),
   retry: chat => ipcRenderer.invoke('retry', chat),
+  continueMessage: input => ipcRenderer.invoke('continue-message', input),
   stop: () => ipcRenderer.invoke('stop'),
   emergency: () => ipcRenderer.invoke('emergency'),
   pick: kind => ipcRenderer.invoke('pick', kind),

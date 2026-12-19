@@ -806,6 +806,10 @@ export function createCore(host:Host) {
     operationalChat(chat);
     return runtime.send(chat,'',[],{retry:true});
   });
+  bind('continue-message',z.strictObject({chat:id,messageId:id}),input => {
+    operationalChat(input.chat);
+    return runtime.continueMessage(input.chat, input.messageId);
+  });
   bind('stop',noArg,() => runtime.cancel());
   bind('emergency',noArg,emergency);
   function addAttachments(files:string[]) {
@@ -1059,7 +1063,7 @@ export function createCore(host:Host) {
       }
     }
     runtime.cancelBackground();
-    store.put('tasks',{...task,grant:grant ?? undefined});
+    store.put('tasks',{...task,grant:grant ?? undefined,pendingEffect:grant ? undefined : task.pendingEffect});
     store.log('task.permission',{id:task.id,grant});
     runtime.notifyActivity('дозвіл на завдання');
     changed();

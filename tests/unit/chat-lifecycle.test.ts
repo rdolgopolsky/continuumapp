@@ -282,7 +282,7 @@ it('тимчасовий чат після перезапуску зберіга
 
 it('не передає приватну історію і завдання в Autonomous Scheduler після перетворення', async () => {
   const store = database();
-  const temporary = chat(store, { temporary: true, memoryPolicy: 'isolated' });
+  const temporary = chat(store, { temporary: true, memoryPolicy: 'isolated', title: 'TMP_PRIVATE_TITLE_CYCLE' });
   message(store, temporary, 'TMP_PRIVATE_TOKEN_CYCLE', true);
   store.put('tasks', { id: randomUUID(), title: 'TMP_PRIVATE_TASK', status: 'open', created: 1, sourceChatId: temporary.id, private: true });
   const lifecycle = new ChatLifecycle(store);
@@ -300,6 +300,7 @@ it('не передає приватну історію і завдання в A
     await expect.poll(() => completion.mock.calls.length, { timeout: 6000 }).toBe(1);
     const context = JSON.stringify(completion.mock.calls[0][1]);
     expect(context).toContain('PUBLIC_NEW_CYCLE');
+    expect(context).not.toContain('TMP_PRIVATE_TITLE_CYCLE');
     expect(context).not.toContain('TMP_PRIVATE_TOKEN_CYCLE');
     expect(context).not.toContain('READ_ONLY_PRIVATE_CYCLE');
     expect(context).not.toContain('TMP_PRIVATE_TASK');

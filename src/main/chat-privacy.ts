@@ -19,7 +19,8 @@ export function schedulerChat(chat: Chat, store?: Store) {
 
 export function schedulerMessages(store: Store): Message[] {
   const ids = new Set(store.list('chats').filter(chat => schedulerChat(chat, store)).map(chat => chat.id));
-  return store.list('messages').filter(message => ids.has(message.chat) && !message.private);
+  return store.list('messages').filter(message => ids.has(message.chat) && !message.private &&
+    !message.revokedContext && !message.partial && message.status !== 'sending' && message.status !== 'failed');
 }
 
 export function combineSources(store: Store, sources: Array<MemorySource | undefined>, chats: string[] = [], memories: string[] = []): MemorySource {

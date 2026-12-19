@@ -611,12 +611,12 @@ export interface ResourceDecision {
 }
 
 export interface Chat { id: string; title: string; customTitle?: boolean; created: number; autonomous: number; unread: number; workspace: string; projectId?: string | null; permissionPolicy?: ChatPermissionPolicy; model?: string; modelSelectedAt?: number; autonomousAt?: number; preview?: string; pinnedSkillIds?: string[]; browserOrigins?: string[]; pinned?: boolean; archived?: boolean; temporary?: boolean; retention?: ChatRetention; memoryPolicy?: ChatMemoryPolicy; retentionSince?: number; deleting?: boolean; privateHistory?: boolean; dependencies?: MemorySource }
-export interface Message { id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; attachments?: ImageAttachment[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string; private?: boolean; dependencies?: MemorySource; revokedContext?: boolean }
+export interface Message { sourceQuestion?: boolean; document?: { path: string; hash: string; workspace: string; tool: 'workspace_read' | 'workspace_search' | 'workspace_list' }; id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; attachments?: ImageAttachment[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string; partial?: boolean; stopReason?: ExecutionStopReason; errorDetail?: string; model?: string; private?: boolean; dependencies?: MemorySource; revokedContext?: boolean }
 export interface Workspace { id: string; root: string; name: string; mode: Mode; directory: number; background: number; permissions?: WorkspacePermissions; origin?: 'folder' | 'project_folder' | 'explicit_file' | 'attachment_legacy' | 'quarantine' }
 export interface Entry { path: string; name: string; directory: boolean }
 export interface Revision { id: string; path: string; created: number; before: string | null; after: string | null }
 export type TaskGrant = z.output<typeof taskGrantSchema>;
-export interface Task { id: string; title: string; status: 'open' | 'done'; created: number; grant?: TaskGrant; result?: {text:string;files:string[];finished:number;chat?:string;dependencies?:MemorySource}; sourceChatId?: string; projectId?: string | null; private?: boolean; dependencies?: MemorySource }
+export interface Task { id: string; title: string; status: 'open' | 'done'; created: number; pendingEffect?: string; grant?: TaskGrant; result?: {text:string;files:string[];finished:number;chat?:string;dependencies?:MemorySource}; sourceChatId?: string; projectId?: string | null; private?: boolean; dependencies?: MemorySource }
 export interface Memory { id: string; kind: MemoryKind; text: string; source: string; link: string; workspace: string; projectId?: string | null; created: number; used: number; importance: number; confidence: number; tags: string; related: string; changes: string; sources?: MemorySource[]; provenance?: 'known' | 'legacy'; status?: 'active' | 'review'; updatedAt?: number }
 export interface Audit { id: number; kind: string; body: string; created: number; chat?: string | null }
 export interface CycleReport { dependencies?: MemorySource; id: number; created: number; trigger: string; contextChars: number; promptTokens: number; memoriesLoaded: number; conversationsLoaded: number; openTasksLoaded: number; action: Decision['action'] | 'DEFERRED'; reason: string; outcome: string; blockedReason: string | null; nextActivation: number | null; tokens: number }
@@ -758,6 +758,11 @@ export type ExecutionStopReason =
   | 'completed'
   | 'partial'
   | 'budget_exhausted'
+  | 'time_limit_reached'
+  | 'token_budget_exhausted'
+  | 'model_load_error'
+  | 'iteration_limit'
+  | 'tool_limit'
   | 'no_progress'
   | 'permission_denied'
   | 'dependency_unavailable'
@@ -765,6 +770,13 @@ export type ExecutionStopReason =
   | 'user_cancelled';
 
 export interface AgentRun {
+  outcome?: {
+    kind: 'conversation' | 'delivery' | 'analysis' | 'action' | 'plan';
+    sources?: Array<{ messageId?: string; hash: string; ranges: Array<[number, number]> }>;
+    verified: boolean;
+    reason?: string;
+  };
+  sourceDelivery?: { status: 'unverified' | 'verified'; path?: string; hash?: string; revision?: string; offset?: number; totalBytes?: number; end?: number; prefixHash?: string; retries?: number; direct?: boolean };
   dependencies?: MemorySource;
   id: string;
   taskId: string;
@@ -772,7 +784,7 @@ export interface AgentRun {
   messageId: string;
   correlationId: string;
   workspaceId: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'awaiting_input';
   stopReason?: ExecutionStopReason;
   planStatus?: PlanStatus;
   criteria?: ExecutionCriterion[];
@@ -940,7 +952,7 @@ export interface PlanEvent {
   plan: ExecutionPlan;
 }
 export interface State { version?: number; settings: Settings; projects?: Project[]; chats: Chat[]; workspaces: Workspace[]; tasks: Task[]; processes: ManagedProcess[]; skills: SkillRecord[]; skillProposals: SkillProposal[]; audit: Audit[]; autonomyLog: CycleReport[]; identity: Audit[]; profile: string; profiles: Profile[]; next: number | null; busy: boolean; analytics: {cycles:number; messages:number; proposals:number; errors:number; memories:number; tokens:number; tokensPerSecond:number|null; started:number} }
-export interface StreamEvent { chat: string; content?: string; thinking?: string; done?: boolean; error?: string; message?: Message; runId?: string }
+export interface StreamEvent { chat: string; content?: string; thinking?: string; done?: boolean; error?: string; message?: Message; runId?: string; messageId?: string }
 export type TerminalAction = 'git-status' | 'git-diff' | 'git-log' | 'npm-build' | 'npm-test' | 'npm-dev' | 'node-check';
 export interface Approval { id: string; workspace: string; label: string }
 export interface BrowserReportElement {
@@ -1099,6 +1111,7 @@ export interface Continuum {
   cancelPlan(planId: string): Promise<ExecutionPlan>;
   send(input: {chat: string; text: string; attachments: string[]; images?: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string; forcePlan?: boolean; privateContext?: boolean}): Promise<void>;
   retry(chat: string): Promise<void>;
+  continueMessage?(input: { chat: string; messageId: string }): Promise<void>;
   stop(): Promise<void>;
   emergency(): Promise<void>;
   pick(kind: 'folder' | 'files'): Promise<Workspace[]>;

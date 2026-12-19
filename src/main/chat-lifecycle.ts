@@ -96,7 +96,8 @@ export class ChatLifecycle {
   }
 
   async consolidate(chat: Chat, signal: AbortSignal) {
-    const history = this.store.list('messages').filter(message => message.chat === chat.id && message.role === 'user')
+    const history = this.store.list('messages').filter(message => message.chat === chat.id && message.role === 'user' &&
+      !message.revokedContext && !message.private && message.status !== 'failed')
       .slice(0, 20).reverse().map(message => ({ id: message.id, text: redactSecrets(message.content).slice(0, 1400) }));
     if (!history.length) return [];
     const settings = this.store.settings();

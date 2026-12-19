@@ -40,7 +40,7 @@ function TaskCard({item,chats,workspaces,run,openChat}:{item:Task;chats:Chat[];w
   const effectiveScope: TaskGrant['scope'] = canFolder ? scope : 'files';
   const paths = choice?.directory ? files.split('\n').map(value => value.trim()).filter(Boolean) : [''];
   const linkedChat = item.result?.chat ? chats.find(chat => chat.id === item.result?.chat) : undefined;
-  const grantSummary = item.grant ? (item.grant.scope === 'folder' ? 'Погоджено: повний доступ до папки' : 'Фоновий дозвіл погоджено') : 'Дозволити фонову роботу';
+  const grantSummary = item.pendingEffect ? 'Перевірте зміни перед повторним дозволом' : item.grant ? (item.grant.scope === 'folder' ? 'Погоджено: повний доступ до папки' : 'Фоновий дозвіл погоджено') : 'Дозволити фонову роботу';
 
   function selectWorkspace(nextId:string) {
     setWorkspace(nextId);

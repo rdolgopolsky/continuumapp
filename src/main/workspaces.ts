@@ -299,7 +299,10 @@ export function readRange(path: string, startLine: number, endLine: number, limi
   const from = Math.max(1, Math.min(totalLines, Math.floor(startLine)));
   const to = Math.max(from, Math.min(totalLines, Math.min(from + 399, Math.floor(endLine))));
   const numbered = lines.slice(from - 1, to).map((line, index) => String(from + index).padStart(4, ' ') + ' | ' + line).join('\n');
-  return { startLine: from, endLine: to, totalLines, hash: fileHash(full), content: numbered };
+  const start = full.split('\n', from - 1).reduce((offset, line) => offset + line.length + 1, 0);
+  const raw = full.slice(start).split('\n', to - from + 1).join('\n');
+  const fragment = to < totalLines ? raw + '\n' : raw;
+  return { startLine: from, endLine: to, totalLines, hash: fileHash(full), content: numbered, fragment, start, total: full.length };
 }
 
 function entries(space: Workspace, name: string) {

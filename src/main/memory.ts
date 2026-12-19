@@ -121,11 +121,11 @@ export async function retrieve(store: Store, query: string, workspace: string | 
   return result;
 }
 
-export async function autonomousMemories(store: Store, query: string, signal: AbortSignal, options?: { projectId?: string | null }): Promise<Memory[]> {
+export async function autonomousMemories(store: Store, query: string, signal: AbortSignal, options?: { projectId?: string | null; projectOnly?: boolean }): Promise<Memory[]> {
   const profile = store.profile;
   const archivedProjects = new Set(store.list('projects').filter(project => Boolean(project.archivedAt)).map(project => project.id));
   const scopeOptions: RetrieveScopeOptions = options?.projectId
-    ? { projectId: options.projectId, scope: 'global_and_project' }
+    ? { projectId: options.projectId, scope: options.projectOnly ? 'project_only' : 'global_and_project' }
     : { excludeProjectMemories: true };
   const all = store.list('memory').filter(item => usableMemory(item) && memorySources(store, item).length && allowedByProjectScope(item, archivedProjects, scopeOptions));
   if (!all.length) return [];

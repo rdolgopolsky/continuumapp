@@ -134,6 +134,9 @@ export function buildRegistryProfiles(rootDir: string, registry: TestRegistrySna
     ['ui2-visual-parity', 'tools/test-center/ui2-visual-parity-tests.json'],
     ['ui2-windows-native', 'tools/test-center/ui2-windows-native-tests.json'],
     ['recommended', recommendationPath],
+    ['runtime-baseline', 'tools/test-center/runtime-baseline-tests.json'],
+    ['runtime-stability', 'tools/test-center/runtime-stability-tests.json'],
+    ['runtime-desktop', 'tools/test-center/runtime-desktop-tests.json'],
   ]) {
     const path = join(rootDir, relativePath);
     if (!existsSync(path)) continue;

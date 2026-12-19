@@ -1,8 +1,15 @@
-import type { ExecutionPlan, Settings } from '../contracts';
+import type { ExecutionPlan, ExecutionStopReason, Settings } from '../contracts';
 import type { ContextBudgetManager } from './context-budget';
 import type { ChatInput } from './ollama';
 
-export class TaskBudgetStop extends Error {}
+export class TaskBudgetStop extends Error {
+  readonly stopReason: ExecutionStopReason;
+
+  constructor(message: string, stopReason: ExecutionStopReason = 'token_budget_exhausted') {
+    super(message);
+    this.stopReason = stopReason;
+  }
+}
 
 export function taskTokenLimit(budget: ExecutionPlan['budgets']) {
   return budget.mode === 'unlimited' ? Infinity : budget.maxTaskTokens;
@@ -115,7 +122,7 @@ export function planCallAllowance(
 ) {
   const modelCallLimit = plan.budgets.maxModelCalls - Number(phase === 'stage');
   if (plan.metrics.modelCalls >= modelCallLimit) {
-    throw new TaskBudgetStop('Досягнуто ліміт викликів моделі (' + plan.budgets.maxModelCalls + ').');
+    throw new TaskBudgetStop('Досягнуто ліміт викликів моделі (' + plan.budgets.maxModelCalls + ').', 'iteration_limit');
   }
   const { budgets, metrics } = plan;
   const hardLimit = taskTokenLimit(budgets);
@@ -179,7 +186,7 @@ export function boundModelCall(
   let tokens = Math.min(params.tokens, Math.max(128, Math.floor((available - 2048) / 4)));
   const context = Math.min(params.context, available);
   if (context < 2048) {
-    throw new TaskBudgetStop('Залишок бюджету (' + available + ') замалий для наступного виклику. Збільште ліміт у блоці плану.');
+    throw new TaskBudgetStop('Залишок бюджету (' + available + ') замалий для наступного виклику. Збільште ліміт у блоці плану.', 'token_budget_exhausted');
   }
   let messages = input;
   if (context < params.context) {
@@ -191,7 +198,7 @@ export function boundModelCall(
   if (context < params.context && promptReserve + tokens + contextBudget.thinkingReserve > context) {
     const availableOutput = context - promptReserve - contextBudget.thinkingReserve;
     if (availableOutput < Math.min(128, tokens)) {
-      throw new TaskBudgetStop('Промпт із запасом на похибку (' + promptReserve + ') і мінімальна генерація перевищують залишок бюджету (' + available + ').');
+      throw new TaskBudgetStop('Промпт із запасом на похибку (' + promptReserve + ') і мінімальна генерація перевищують залишок бюджету (' + available + ').', 'token_budget_exhausted');
     }
     tokens = Math.min(tokens, availableOutput);
   }

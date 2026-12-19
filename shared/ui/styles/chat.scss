@@ -142,6 +142,27 @@
   font-weight: 600;
 }
 
+.c2-msg__partial-bar {
+  display: grid;
+  gap: var(--c2-space-2);
+  margin-top: var(--c2-space-2);
+  padding: var(--c2-space-2) var(--c2-space-3);
+  border-radius: var(--c2-radius-sm);
+  border: 1px solid var(--c2-border-subtle);
+  background: var(--c2-bg-panel);
+}
+
+.c2-msg__partial-reason {
+  font-size: var(--c2-fs-secondary);
+  color: var(--c2-warning);
+}
+
+.c2-msg__partial-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--c2-space-2);
+}
+
 .c2-codeblock {
   position: relative;
   background: var(--c2-bg-code);
@@ -502,4 +523,21 @@
 .c2-perm-option__desc {
   font-size: var(--c2-fs-status);
   color: var(--c2-text-muted);
+}
+
+.c2-document__tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.c2-document__text {
+  max-height: 65vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  user-select: text;
 }

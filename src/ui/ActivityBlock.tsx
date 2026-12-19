@@ -8,11 +8,16 @@ const stopReasonLabels: Record<ExecutionStopReason, string> = {
   completed: 'Завершено',
   partial: 'Часткове виконання',
   budget_exhausted: 'Призупинено через бюджет',
+  time_limit_reached: 'Досягнуто ліміт часу',
+  token_budget_exhausted: 'Вичерпано бюджет токенів',
+  model_load_error: 'Помилка завантаження моделі',
+  iteration_limit: 'Досягнуто ліміт ітерацій',
+  tool_limit: 'Досягнуто ліміт інструментів',
   no_progress: 'Призупинено через відсутність прогресу',
   permission_denied: 'Немає дозволу',
   dependency_unavailable: 'Недоступна залежність',
   execution_error: 'Помилка виконання',
-  user_cancelled: 'Скасовано користувачем',
+  user_cancelled: 'Зупинено користувачем',
 };
 
 const planStatusNames: Record<PlanStatus, string> = {
@@ -118,6 +123,8 @@ export function ActivityBlock({
     summaryText = currentOp
       ? currentOp.label + (currentOp.target ? ': ' + currentOp.target : '') + ' · ' + formatSeconds(elapsedMs)
       : 'Виконується завдання · ' + formatSeconds(elapsedMs);
+  } else if (run.status === 'awaiting_input') {
+    summaryText = 'Очікує вибору документа';
   } else if (run.status === 'cancelled') {
     summaryText = 'Виконання скасовано' + (totalOps ? ' (' + totalOps + ' ' + plural(totalOps, 'операція', 'операції', 'операцій') + ')' : '');
   } else if (run.planStatus && run.planStatus !== 'completed' && run.planStatus !== run.status) {

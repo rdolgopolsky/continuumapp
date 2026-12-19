@@ -20,11 +20,16 @@ const stopReasonLabels: Record<ExecutionStopReason, string> = {
   completed: 'Завершено',
   partial: 'Часткове виконання',
   budget_exhausted: 'Бюджет вичерпано',
+  time_limit_reached: 'Досягнуто ліміт часу',
+  token_budget_exhausted: 'Вичерпано бюджет токенів',
+  model_load_error: 'Помилка завантаження моделі',
+  iteration_limit: 'Досягнуто ліміт ітерацій',
+  tool_limit: 'Досягнуто ліміт інструментів',
   no_progress: 'Без прогресу',
   permission_denied: 'Немає дозволу',
   dependency_unavailable: 'Недоступна залежність',
   execution_error: 'Помилка виконання',
-  user_cancelled: 'Скасовано користувачем',
+  user_cancelled: 'Зупинено користувачем',
 };
 
 const adaptiveProfileNames: Record<TaskProfileKind, string> = {

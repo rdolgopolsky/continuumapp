@@ -14,6 +14,7 @@ export function proposeSkillFromVerifiedRun(
   },
 ): SkillProposal | null {
   if (input.run.status !== 'completed') return null;
+  if (input.run.outcome && (!input.run.outcome.verified || !['action', 'plan'].includes(input.run.outcome.kind))) return null;
   if (input.plan && (!input.plan.finalVerification?.passed || input.plan.status !== 'completed')) {
     return null;
   }

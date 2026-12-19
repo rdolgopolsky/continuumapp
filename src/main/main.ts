@@ -111,7 +111,7 @@ void app.whenReady().then(() => {
   });
   ipcMain.handle('copy-text',(event:IpcMainInvokeEvent,value:unknown) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');
-    return clipboard.writeText(z.string().max(500_000).parse(value));
+    return clipboard.writeText(z.string().max(1024 * 1024).parse(value));
   });
   ipcMain.handle('clipboard-image',async (event:IpcMainInvokeEvent) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');

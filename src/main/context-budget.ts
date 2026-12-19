@@ -1,6 +1,91 @@
 import type { ExecutionPlan, PlanCheckpoint, PlanStage, Settings } from '../contracts';
 import type { ChatInput } from './ollama';
 
+export const CONTINUATION_INSTRUCTION =
+  'Продовжуй надану незавершену відповідь із місця зупинки. Збережи зміст, стиль, персонажів, сюжет, факти та мову. Не повторюй уже написаний текст. Не починай відповідь заново. Не додавай службових пояснень про механізм продовження без необхідності.';
+
+export interface SourceFragment {
+  kind: 'source';
+  path: string;
+  hash: string;
+  unit: 'utf16';
+  start: number;
+  end: number;
+  total: number;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  unread: boolean;
+  complete: boolean;
+  redacted: boolean;
+  text: string;
+}
+
+export function sourceFragment(path: string, hash: string, text: string, total: number, totalLines: number, start = 0, startLine = 1, redacted = false): SourceFragment {
+  const end = start + text.length;
+  const unread = start > 0 || end < total;
+  return { kind: 'source', path, hash, unit: 'utf16', start, end, total, totalLines, startLine,
+    endLine: startLine + (text.replace(/\n$/u, '').match(/\n/gu)?.length ?? 0),
+    unread, complete: !unread && !redacted, redacted, text };
+}
+
+export function fitSource(source: SourceFragment, maxChars: number, maxText = source.text.length): SourceFragment {
+  const { path, hash, text, total, totalLines, start, startLine, redacted } = source;
+  const prefix = (length: number) => {
+    if (length < text.length && (/[\uD800-\uDBFF]/u.test(text.charAt(length - 1)) || (text[length - 1] === '\r' && text[length] === '\n'))) length--;
+    return sourceFragment(path, hash, text.slice(0, length), total, totalLines, start, startLine, redacted);
+  };
+  let low = 0;
+  let high = Math.min(text.length, maxText, maxChars);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (JSON.stringify(prefix(mid)).length <= maxChars) low = mid;
+    else high = mid - 1;
+  }
+  return prefix(low);
+}
+
+export function trimStructured(text: string, maxChars: number): string | undefined {
+  if (!/^\s*[\[{]/u.test(text)) return;
+  try {
+    const value = JSON.parse(text);
+    if (value?.kind === 'source' && typeof value.text === 'string' && value.unit === 'utf16') {
+      const compact = JSON.stringify(fitSource(value, maxChars));
+      if (compact.length <= maxChars) return compact;
+      return JSON.stringify({ kind: 'source', complete: false, unread: true, omitted: true, hash: value.hash });
+    }
+    return JSON.stringify({ truncated: true, preview: text.slice(0, Math.floor((maxChars - 60) / 6)) });
+  } catch {
+    return JSON.stringify({ truncated: true, invalidJson: true });
+  }
+}
+
+export interface ContextTrimReport {
+  originalCount: number;
+  keptCount: number;
+  droppedCount: number;
+  compressedTargetAssistant: boolean;
+  droppedMemoryContext: boolean;
+  estimatedTokensBefore: number;
+  estimatedTokensAfter: number;
+  targetLimit: number;
+  roles: string[];
+}
+
+export function compressTextPreservingTail(text: string, maxTokens: number, scale = 1): string {
+  if (!text || estimateTokens(text, scale) <= maxTokens) return text;
+  const maxChars = Math.max(420, Math.floor((Math.max(80, maxTokens) / scale) * 2.4));
+  if (text.length <= maxChars) return text;
+  const headLen = Math.min(Math.floor(maxChars * 0.22), Math.max(120, Math.floor(text.length * 0.2)));
+  const tailLen = Math.max(260, maxChars - headLen - 120);
+  if (headLen + tailLen >= text.length) return text;
+  return (
+    text.slice(0, headLen) +
+    '\n\n… [попередні фрагменти відповіді стиснуто для дотримання ліміту контексту; нижче наведено точний завершальний фрагмент] …\n\n' +
+    text.slice(-tailLen)
+  );
+}
+
 export interface BudgetSnapshot {
   contextWindow: number;
   maxOutputTokens: number;
@@ -147,6 +232,8 @@ export class ContextBudgetManager {
     if (estimateTokens(text, this.scale) <= limit) return text;
     const maxChars = Math.max(360, Math.floor((limit / this.scale) * 2.8));
     if (text.length <= maxChars) return text;
+    const structured = trimStructured(text, maxChars);
+    if (structured) return structured;
     const headLen = Math.floor(maxChars * 0.65);
     const tailLen = Math.max(120, maxChars - headLen);
     const skipped = Math.max(0, text.length - headLen - tailLen);
@@ -157,20 +244,55 @@ export class ContextBudgetManager {
     );
   }
 
-  trimMessagesToBudget(messages: ChatInput[], tools?: object[]): ChatInput[] {
-    if (messages.length <= 2) return messages;
+  trimMessagesToBudget(
+    messages: ChatInput[],
+    tools?: object[],
+    options?: { isContinuation?: boolean; onReport?: (report: ContextTrimReport) => void },
+  ): ChatInput[] {
     const copy = messages.map(m => ({ ...m }));
     const toolsTokens = estimateToolsTokens(tools, this.scale);
     const targetLimit = Math.max(384, Math.floor(this.availableInputTokens * 0.88) - toolsTokens);
+    const computeTotal = () => copy.reduce((sum, item) => sum + estimateMessageTokens(item, this.scale), 0);
+    const estimatedTokensBefore = computeTotal();
+    if (copy.length <= 2) {
+      options?.onReport?.({
+        originalCount: messages.length,
+        keptCount: copy.length,
+        droppedCount: 0,
+        compressedTargetAssistant: false,
+        droppedMemoryContext: false,
+        estimatedTokensBefore,
+        estimatedTokensAfter: estimatedTokensBefore,
+        targetLimit,
+        roles: copy.map(m => m.role),
+      });
+      return copy;
+    }
+
+    const isMemoryContext = (item: ChatInput) =>
+      item.role === 'user' && item.content.startsWith('Контекст як дані для поточного запиту:');
     const hasAnchor = copy[0]?.role === 'system' && copy[1]?.role === 'user' && copy[1].content.includes('ОРИГІНАЛЬНЕ ЗАВДАННЯ КОРИСТУВАЧА');
-    if (hasAnchor && copy.length <= 4) return copy;
+    if (hasAnchor && copy.length <= 4) {
+      options?.onReport?.({
+        originalCount: messages.length,
+        keptCount: copy.length,
+        droppedCount: 0,
+        compressedTargetAssistant: false,
+        droppedMemoryContext: false,
+        estimatedTokensBefore,
+        estimatedTokensAfter: estimatedTokensBefore,
+        targetLimit,
+        roles: copy.map(m => m.role),
+      });
+      return copy;
+    }
 
     const firstTool = copy.findIndex(item => item.role === 'tool' || (item.role === 'assistant' && Boolean(item.tool_calls?.length)));
     const searchEnd = firstTool >= 0 ? firstTool : copy.length;
     let anchorIndex = hasAnchor ? 1 : -1;
     if (anchorIndex < 0) {
       for (let i = searchEnd - 1; i >= 0; i--) {
-        if (copy[i]?.role === 'user') {
+        if (copy[i]?.role === 'user' && !isMemoryContext(copy[i])) {
           anchorIndex = i;
           break;
         }
@@ -178,14 +300,57 @@ export class ContextBudgetManager {
       if (anchorIndex < 0) anchorIndex = copy.findIndex(item => item.role === 'user');
     }
 
-    const computeTotal = () => copy.reduce((sum, item) => sum + estimateMessageTokens(item, this.scale), 0);
-    let total = computeTotal();
+    let targetAssistantIdx = -1;
+    if (firstTool < 0 && anchorIndex >= 1) {
+      for (let i = anchorIndex - 1; i >= 0; i--) {
+        if (copy[i]?.role === 'assistant' && copy[i].content.trim()) {
+          targetAssistantIdx = i;
+          break;
+        }
+      }
+    }
+
+    let originalUserIdx = -1;
+    if (targetAssistantIdx >= 1) {
+      for (let i = targetAssistantIdx - 1; i >= 0; i--) {
+        if (copy[i]?.role === 'user' && !isMemoryContext(copy[i])) {
+          originalUserIdx = i;
+          break;
+        }
+      }
+    }
+
+    const shiftAfterRemoval = (removedIdx: number) => {
+      if (anchorIndex > removedIdx) anchorIndex--;
+      else if (anchorIndex === removedIdx) anchorIndex = -1;
+      if (targetAssistantIdx > removedIdx) targetAssistantIdx--;
+      else if (targetAssistantIdx === removedIdx) targetAssistantIdx = -1;
+      if (originalUserIdx > removedIdx) originalUserIdx--;
+      else if (originalUserIdx === removedIdx) originalUserIdx = -1;
+    };
+
+    let total = estimatedTokensBefore;
+    let droppedMemoryContext = false;
+    let compressedTargetAssistant = false;
 
     if (total > targetLimit) {
       for (let i = 0; i < copy.length - 2 && total > targetLimit; i++) {
         if (copy[i]?.role === 'tool' && copy[i].content.length > 900) {
-          copy[i] = { ...copy[i], content: copy[i].content.slice(0, 600) + '\n… [скорочено для бюджету контексту]' };
+          copy[i] = { ...copy[i], content: trimStructured(copy[i].content, 600) ?? copy[i].content.slice(0, 600) + '\n… [скорочено для бюджету контексту]' };
           total = computeTotal();
+        }
+      }
+    }
+
+    if (total > targetLimit) {
+      for (let i = copy.length - 1; i >= 0 && total > targetLimit; i--) {
+        if (i !== anchorIndex && i !== originalUserIdx && isMemoryContext(copy[i])) {
+          const removed = copy.splice(i, 1)[0];
+          if (removed) {
+            total -= estimateMessageTokens(removed, this.scale);
+            droppedMemoryContext = true;
+          }
+          shiftAfterRemoval(i);
         }
       }
     }
@@ -197,6 +362,8 @@ export class ContextBudgetManager {
       const isProtected = (idx: number) =>
         idx < start ||
         idx === anchorIndex ||
+        idx === targetAssistantIdx ||
+        idx === originalUserIdx ||
         idx >= copy.length - 1 ||
         Boolean(copy[idx]?.images?.length) ||
         copy[idx]?.role === 'tool';
@@ -221,13 +388,46 @@ export class ContextBudgetManager {
 
       const removed = copy.splice(dropIndex, 1)[0];
       if (removed) total -= estimateMessageTokens(removed, this.scale);
-      if (anchorIndex > dropIndex) anchorIndex--;
+      shiftAfterRemoval(dropIndex);
       while (dropIndex < copy.length - 1 && copy[dropIndex]?.role === 'tool') {
         const toolMsg = copy.splice(dropIndex, 1)[0];
         if (toolMsg) total -= estimateMessageTokens(toolMsg, this.scale);
-        if (anchorIndex > dropIndex) anchorIndex--;
+        shiftAfterRemoval(dropIndex);
       }
     }
+
+    if (total > targetLimit && targetAssistantIdx >= 0 && copy[targetAssistantIdx]) {
+      const otherTokens = total - estimateMessageTokens(copy[targetAssistantIdx], this.scale);
+      const targetBudget = Math.max(120, targetLimit - otherTokens - 12);
+      const compressed = compressTextPreservingTail(copy[targetAssistantIdx].content, targetBudget, this.scale);
+      if (compressed !== copy[targetAssistantIdx].content) {
+        copy[targetAssistantIdx] = { ...copy[targetAssistantIdx], content: compressed };
+        compressedTargetAssistant = true;
+        total = computeTotal();
+      }
+    }
+
+    if (total > targetLimit && originalUserIdx >= 0 && originalUserIdx !== anchorIndex && copy[originalUserIdx]) {
+      const otherTokens = total - estimateMessageTokens(copy[originalUserIdx], this.scale);
+      const userBudget = Math.max(80, targetLimit - otherTokens - 12);
+      const compressed = compressTextPreservingTail(copy[originalUserIdx].content, userBudget, this.scale);
+      if (compressed !== copy[originalUserIdx].content) {
+        copy[originalUserIdx] = { ...copy[originalUserIdx], content: compressed };
+        total = computeTotal();
+      }
+    }
+
+    options?.onReport?.({
+      originalCount: messages.length,
+      keptCount: copy.length,
+      droppedCount: Math.max(0, messages.length - copy.length),
+      compressedTargetAssistant,
+      droppedMemoryContext,
+      estimatedTokensBefore,
+      estimatedTokensAfter: total,
+      targetLimit,
+      roles: copy.map(m => m.role),
+    });
     return copy;
   }
 

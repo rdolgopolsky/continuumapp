@@ -64,7 +64,9 @@ export function App() {
   const [browserActivity,setBrowserActivity] = useState<{run:string; operation:string}>();
   const [stream, setStream] = useState('');
   const [thinking, setThinking] = useState('');
+  const [activeStreamMessageId, setActiveStreamMessageId] = useState<string>();
   const [pending, setPending] = useState(false);
+  useEffect(() => { if (!pending) setActiveStreamMessageId(undefined); }, [pending]);
   const [creatingChat, setCreatingChat] = useState(false);
   const [error, setError] = useState('');
   const [treeResult, setTree] = useState<{context: string; entries: Entry[]}>();
@@ -188,6 +190,7 @@ export function App() {
       return;
     }
     if (event.chat !== active.current) return;
+    if (event.messageId && !event.done) setActiveStreamMessageId(event.messageId);
     if (event.content) setStream(previous => previous + event.content);
     if (event.thinking) setThinking(previous => previous + event.thinking);
     if (event.error) setError(event.error);
@@ -939,6 +942,19 @@ export function App() {
                   if (!currentChat) return;
                   setPending(true); setStream(''); setThinking(''); setActiveRun(undefined);
                   void run(() => api.retry(currentChat.id)).finally(() => {if (active.current === currentChat.id) setPending(false);});
+                }}
+                activeStreamMessageId={activeStreamMessageId}
+                onContinueMessage={msg => {
+                  if (!currentChat || !api.continueMessage) return;
+                  setError('');
+                  setPending(true);
+                  setActiveStreamMessageId(msg.id);
+                  setStream(msg.content);
+                  setThinking('');
+                  setActiveRun(undefined);
+                  void run(() => api.continueMessage!({ chat: currentChat.id, messageId: msg.id })).finally(() => {
+                    if (active.current === currentChat.id) setPending(false);
+                  });
                 }}
                 onRetryMessage={failed => {
                   void submitPrompt(failed.content, [], [], 'off', failed.clientMessageId ?? failed.id, undefined, failed.private);

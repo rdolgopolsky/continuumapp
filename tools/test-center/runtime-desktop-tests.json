@@ -1,0 +1,7 @@
+{
+  "name": "Ядро 6 · Ізольований Electron і Ollama",
+  "description": "Чистий профіль, синтетичні матеріали, робота в чаті й перезапуск. Потрібна локальна qwen3.5:9b.",
+  "include": [
+    {"file":"tests/e2e/runtime-isolated.spec.ts"}
+  ]
+}

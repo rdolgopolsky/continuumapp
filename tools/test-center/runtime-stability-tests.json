@@ -1,0 +1,11 @@
+{
+  "name": "Ядро 2–5 · Перевірка результатів і доступу",
+  "description": "Синтетичні документи, дозволи, обриви, плани та захист від повторного виконання без живої моделі.",
+  "include": [
+    {"file":"tests/unit/runtime-transport.test.ts"},
+    {"file":"tests/unit/runtime-outcome.test.ts"},
+    {"file":"tests/unit/runtime-verdict.test.ts"},
+    {"file":"tests/unit/task-autonomy.test.ts","scenario":"Обрив після запису залишає доручення відкритим і блокує повтор побічної дії"},
+    {"file":"tests/unit/task-autonomy.test.ts","scenario":"Фоновий звіт без читання або зміни не завершує доручення у папці"}
+  ]
+}
