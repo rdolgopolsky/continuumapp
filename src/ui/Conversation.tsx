@@ -37,6 +37,8 @@ import type {
   WorkspacePermissions,
 } from '../contracts';
 import { ActivityBlock } from './ActivityBlock';
+import type { CloudContext } from '../contracts';
+import { ChatProviderPicker, type Routing } from './ChatProviderPicker';
 import { ModelSelector } from './ModelSelector';
 import { OverlayMenu } from './OverlayMenu';
 import { PlanBlock } from './PlanBlock';
@@ -73,6 +75,9 @@ type Props = {
   pastedImages: PastedImage[];
   capture: Capture;
   model: string;
+  routing?: Routing;
+  switchingModel?:boolean;
+  cloudConsent?:{context:CloudContext; change:(patch:Partial<CloudContext>)=>void; target:string; enabled:boolean; toggle:(enabled:boolean)=>void};
   online?: boolean;
   models?: Model[];
   inventory?: ModelInventoryItem[];
@@ -262,8 +267,9 @@ export function Conversation(props: Props) {
 
   const inventoryList = props.inventory ?? [];
   const selectedInv = inventoryList.find(item => item.name === props.model || item.name === props.model + ':latest');
+  const hasTextAttachment=attachments.some(path=>!/\.(?:png|jpe?g|webp)$/iu.test(path));
   const hasImageAttachment = attachments.some(p => /\.(?:png|jpe?g|webp)$/iu.test(p)) || pastedImages.length > 0 || capture === 'image';
-  const visionUnsupported = Boolean(
+  const visionUnsupported = Boolean(!props.cloudConsent &&
     hasImageAttachment &&
     selectedInv &&
     !selectedInv.capabilities.vision,
@@ -378,12 +384,14 @@ export function Conversation(props: Props) {
             }
 
             const isStreamingThis = Boolean(pending && props.activeStreamMessageId && item.id === props.activeStreamMessageId);
+            const diagnostic=item.role==='assistant' && item.errorDetail===item.content;
+            const hasPartial=item.partial && !isStreamingThis && Boolean(item.content.trim()) && !diagnostic;
             const displayedContent = isStreamingThis ? (stream || item.content) : item.content;
 
             return (
               <div key={item.id} style={{ display: 'grid', gap: 'var(--c2-space-2)' }}>
                 {preRun && <ActivityBlock run={preRun} onOpenFile={props.onOpenFile} />}
-                <article className={cls} data-partial-message={item.partial && !isStreamingThis ? 'true' : undefined}>
+                <article className={cls} data-partial-message={item.partial && !isStreamingThis && !(diagnostic && (item.stopReason==='dependency_unavailable' || item.stopReason==='user_cancelled')) ? 'true' : undefined}>
                   <div className="c2-msg__meta message__meta">
                     <span className="message__author">{item.role === 'user' ? 'Ти' : isAutonomous ? 'Автономне повідомлення' : 'Continuum'}</span>
                     <span className="message__meta-right">
@@ -394,10 +402,10 @@ export function Conversation(props: Props) {
                     </span>
                   </div>
                   <div className="c2-msg__body">
-                    {item.document ? <DeliveredDocument path={item.document.path} text={item.content} /> : item.sourceQuestion || (item.partial && item.errorDetail === item.content) ? <span>{item.content}</span> : <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock>, table: ({ children }) => <table className="c2-msg__table">{children}</table> }}>{displayedContent}</Markdown>}
+                    {item.document ? <DeliveredDocument path={item.document.path} text={item.content} /> : item.sourceQuestion || diagnostic ? <span>{item.content}</span> : <Markdown rehypePlugins={[rehypeHighlight]} components={{ pre: ({ children }) => <CodeBlock>{children}</CodeBlock>, table: ({ children }) => <table className="c2-msg__table">{children}</table> }}>{displayedContent}</Markdown>}
                   </div>
                   {Boolean(item.images?.length) && <div className="message__images">{item.images?.map((image, index) => <img key={item.attachments?.[index]?.attachmentId ?? index} src={imageSource(image)} alt={'Вкладення ' + (index + 1)} />)}</div>}
-                  {item.role === 'assistant' && item.partial && !isStreamingThis && (
+                  {item.role === 'assistant' && hasPartial && (
                     <div className="c2-msg__partial-bar" role="status">
                       <div className="c2-msg__partial-reason">{partialReasonText(item.stopReason, item.errorDetail)}</div>
                       <div className="c2-msg__partial-actions">
@@ -534,6 +542,23 @@ export function Conversation(props: Props) {
               }}
             />
 
+            {props.cloudConsent && <div className="chat-provider__options">
+              <details>
+                <summary>Що бачить модель{!props.cloudConsent.context.history?' · без історії':''}{props.cloudConsent.context.memory?' · з пам’яттю':''}</summary>
+                <fieldset className="chat-provider__settings" disabled={lockActive}>
+                  <label><input type="checkbox" checked={props.cloudConsent.context.history} onChange={e=>props.cloudConsent?.change({history:e.target.checked})}/> Попередні повідомлення цього чату, навіть після зміни моделі</label>
+                  <label><input type="checkbox" checked={props.cloudConsent.context.memory} onChange={e=>props.cloudConsent?.change({memory:e.target.checked})}/> Мої записи пам’яті за темою</label>
+                  {hasTextAttachment && <label><input type="checkbox" checked={props.cloudConsent.context.agent} onChange={e=>props.cloudConsent?.change({agent:e.target.checked})}/> Аналіз вкладень інструментами (до двох запитів)</label>}
+                </fieldset>
+              </details>
+              {hasTextAttachment && <span>Вибрані текстові файли передаються до {props.cloudConsent.target}{props.cloudConsent.context.agent?' через результати інструментів':''}.</span>}
+              {hasImageAttachment && <span>Вибрані зображення передаються до {props.cloudConsent.target}. Перевірте, чи немає на них приватних даних.</span>}
+              <label className="chat-provider__consent">
+                <input type="checkbox" checked={props.cloudConsent.enabled} disabled={lockActive}
+                  onChange={event=>props.cloudConsent?.toggle(event.currentTarget.checked)}/>
+                <span>Без підтверджень до виходу з чату · {props.cloudConsent.target} · включно із зображеннями та знімками інструментів · можливі витрати</span>
+              </label>
+            </div>}
             <div className="c2-composer__bar composer__controls">
               <IconButton
                 label="Додати вкладення"
@@ -543,6 +568,7 @@ export function Conversation(props: Props) {
                 <Paperclip size={17} />
               </IconButton>
 
+              <ChatProviderPicker locked={lockActive} routing={props.routing}>
               <ModelSelector
                 model={props.model}
                 models={props.models}
@@ -556,6 +582,7 @@ export function Conversation(props: Props) {
                 onOpenModelSettings={props.onOpenModelSettings}
               />
 
+              </ChatProviderPicker>
               {props.onChangePermissions && (
                 <ChatPermissionPicker
                   chat={chat}
@@ -578,7 +605,7 @@ export function Conversation(props: Props) {
                   type="submit"
                   aria-label="Надіслати"
                   title="Надіслати повідомлення"
-                  disabled={!text.trim() && !attachments.length && !pastedImages.length && capture === 'off'}
+                  disabled={props.switchingModel || (!text.trim() && !attachments.length && !pastedImages.length && capture === 'off')}
                 >
                   <ArrowUp size={18} />
                 </button>

@@ -1,3 +1,5 @@
+import { ProviderCard } from './screens/ProviderCard';
+import { providerModelKey } from '../contracts';
 import { taskBudgetLimits } from '../contracts';
 import { useEffect, useState } from 'react';
 import { Plus, Search, X } from 'lucide-react';
@@ -27,10 +29,10 @@ export function Inbox({chats,open}:{chats:Chat[];open:(chat:Chat)=>void}) {
 
 export function Tasks({state,run,openChat}:{state:State;run:Run;openChat:(chat:Chat)=>void}) {
   const [draft,setDraft] = useState('');
-  return <><form className="toolbar" onSubmit={event => {event.preventDefault();void run(async () => {await api.addTask(draft);setDraft('');});}}><input aria-label="Назва завдання" value={draft} onChange={event => setDraft(event.target.value)} placeholder="Назва завдання"/><button className="button button--primary" disabled={!draft.trim()}><Plus size={16}/>Додати</button></form><div className="cards">{state.tasks.map(item => <TaskCard item={item} chats={state.chats} workspaces={state.workspaces.filter(space => space.background && space.mode !== 'chat')} run={run} openChat={openChat} key={item.id}/>)}</div></>;
+  return <><form className="toolbar" onSubmit={event => {event.preventDefault();void run(async () => {await api.addTask(draft);setDraft('');});}}><input aria-label="Назва завдання" value={draft} onChange={event => setDraft(event.target.value)} placeholder="Назва завдання"/><button className="button button--primary" disabled={!draft.trim()}><Plus size={16}/>Додати</button></form><div className="cards">{state.tasks.map(item => <TaskCard settings={state.settings} item={item} chats={state.chats} workspaces={state.workspaces.filter(space => space.background && space.mode !== 'chat')} run={run} openChat={openChat} key={item.id}/>)}</div></>;
 }
 
-function TaskCard({item,chats,workspaces,run,openChat}:{item:Task;chats:Chat[];workspaces:Workspace[];run:Run;openChat:(chat:Chat)=>void}) {
+function TaskCard({settings,item,chats,workspaces,run,openChat}:{settings:Settings;item:Task;chats:Chat[];workspaces:Workspace[];run:Run;openChat:(chat:Chat)=>void}) {
   const [workspace,setWorkspace] = useState(item.grant?.workspace ?? '');
   const [action,setAction] = useState<TaskGrant['action']>(item.grant?.action ?? 'RESEARCH');
   const [scope,setScope] = useState<TaskGrant['scope']>(item.grant?.scope ?? 'files');
@@ -40,6 +42,8 @@ function TaskCard({item,chats,workspaces,run,openChat}:{item:Task;chats:Chat[];w
   const effectiveScope: TaskGrant['scope'] = canFolder ? scope : 'files';
   const paths = choice?.directory ? files.split('\n').map(value => value.trim()).filter(Boolean) : [''];
   const linkedChat = item.result?.chat ? chats.find(chat => chat.id === item.result?.chat) : undefined;
+  const [provider,setProvider]=useState<TaskGrant['provider']>(item.grant?.provider);
+  const model=provider && settings.modelMode!=='local' && window.continuum.provider ? settings[provider==='openai'?'openaiModel':'geminiModel'] : undefined;
   const grantSummary = item.pendingEffect ? 'Перевірте зміни перед повторним дозволом' : item.grant ? (item.grant.scope === 'folder' ? 'Погоджено: повний доступ до папки' : 'Фоновий дозвіл погоджено') : 'Дозволити фонову роботу';
 
   function selectWorkspace(nextId:string) {
@@ -56,8 +60,20 @@ function TaskCard({item,chats,workspaces,run,openChat}:{item:Task;chats:Chat[];w
         event.preventDefault();
         if (!choice) return;
         const grant: TaskGrant = effectiveScope === 'folder' ? {workspace,action,scope:'folder',files:[]} : {workspace,action,scope:'files',files:paths};
+            if(provider && !model) return;
+            if(provider) Object.assign(grant,{provider,model});
         void run(() => api.taskGrant({id:item.id,grant}));
       }}>
+          <label className="c2-screen-form">
+            <span className="c2-input-label">Виконавець фонового завдання</span>
+            <select className="c2-select" value={provider??''} onChange={event=>setProvider(event.target.value as TaskGrant['provider'] || undefined)}>
+              <option value="">Ollama · локально</option>
+              {window.continuum.provider && settings.modelMode!=='local' && settings.openaiModel && <option value="openai">OpenAI · {settings.openaiModel}</option>}
+              {window.continuum.provider && settings.modelMode!=='local' && settings.geminiModel && <option value="gemini">Gemini · {settings.geminiModel}</option>}
+            </select>
+            {provider && !model && <span>Зовнішня модель недоступна. Перевірте налаштування або виберіть Ollama.</span>}
+            {provider && model && <span>Збереження дозволяє передачу завдання, матеріалів обраної області й результатів дій моделі {model} без повторного запиту. Можливі витрати.</span>}
+          </label>
         <label className="field">Дія<select value={action} onChange={event => setAction(event.target.value as TaskGrant['action'])}><option value="RESEARCH">Дослідити</option><option value="CONTINUE_TASK">Продовжити завдання</option></select></label>
         <label className="field">Простір<select value={workspace} onChange={event => selectWorkspace(event.target.value)}><option value="">Вибрати простір</option>{workspaces.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}</select></label>
         {canFolder && <label className="field">Обсяг доступу<select value={effectiveScope} onChange={event => setScope(event.target.value as TaskGrant['scope'])}><option value="folder">Уся папка (повний доступ)</option><option value="files">Лише вибрані файли (читання)</option></select></label>}
@@ -77,7 +93,9 @@ function Exports({type,run}:{type:'memory'|'experiment';run:Run}) {
   return <>{(['json','csv'] as const).map(format => <button type="button" key={format} className="button" onClick={() => void run(() => api.export({type,format}))}>{format.toUpperCase()}</button>)}</>;
 }
 
-export function MemoryPage({run,workspace,profile}:{run:Run;workspace:string;profile:string}) {
+export function MemoryPage({run,workspace,profile,projects}:{run:Run;workspace:string;profile:string;projects:State['projects']}) {
+  const [projectId,setProjectId]=useState('');
+  const available=(projects??[]).filter(project=>!project.archivedAt && project.memoryScope!=='none');
   const [items,setItems] = useState<Memory[]>([]);
   const [query,setQuery] = useState('');
   const [kind,setKind] = useState<MemoryKind>(memoryKinds[0]);
@@ -87,7 +105,7 @@ export function MemoryPage({run,workspace,profile}:{run:Run;workspace:string;pro
   useEffect(() => {void run(load);},[profile]);
   return <>
     <form className="toolbar" onSubmit={event => {event.preventDefault();void run(load);}}><input aria-label="Пошук пам’яті" placeholder="Пошук" value={query} onChange={event => setQuery(event.target.value)}/><button className="button"><Search size={16}/>Знайти</button><Exports type="memory" run={run}/></form>
-    <form className="card" onSubmit={event => {event.preventDefault();void run(async () => {await api.addMemory({kind,text:draft,workspace});setDraft('');await load();});}}><select aria-label="Тип пам’яті" value={kind} onChange={event => setKind(event.target.value as MemoryKind)}>{memoryKinds.map(item => <option key={item}>{item}</option>)}</select><textarea aria-label="Запис пам’яті" placeholder="Що зберегти" value={draft} onChange={event => setDraft(event.target.value)}/><button className="button button--primary" disabled={!draft.trim()}>Зберегти в пам’яті</button></form>
+    <form className="card" onSubmit={event => {event.preventDefault();void run(async () => {await api.addMemory({kind,text:draft,workspace,projectId:projectId||undefined});setDraft('');await load();});}}><select aria-label="Проєкт" value={projectId} onChange={event=>setProjectId(event.target.value)}><option value="">Без проєкту</option>{available.map(project=><option key={project.id} value={project.id}>{project.name}</option>)}</select><select aria-label="Тип пам’яті" value={kind} onChange={event => setKind(event.target.value as MemoryKind)}>{memoryKinds.map(item => <option key={item}>{item}</option>)}</select><textarea aria-label="Запис пам’яті" placeholder="Що зберегти" value={draft} onChange={event => setDraft(event.target.value)}/><button className="button button--primary" disabled={!draft.trim()}>Зберегти в пам’яті</button></form>
     <div className="cards">{items.map(item => <article className="card" key={item.id}><div className="card__heading"><strong>{item.kind}</strong><IconButton label="Видалити запис" onClick={() => void run(async () => {await api.deleteMemory(item.id);await load();})}><X size={16}/></IconButton></div><p>{item.text}</p><small>{item.source} · {date(item.created)}{item.provenance === 'legacy' && ' · Походження не встановлено'}{item.status === 'review' && ' · Виключено з автоматичного використання'}</small>
       {(item.status === 'review' || item.provenance === 'legacy') && (review?.id === item.id ? <form className="field" onSubmit={event => {
         event.preventDefault();
@@ -117,6 +135,7 @@ const calibrationStateNames: Record<ModelPerformanceProfile['state'], string> = 
 };
 
 export function Preferences({
+  profile,
   settings,
   health,
   modify,
@@ -127,6 +146,7 @@ export function Preferences({
   onResetDeveloper,
 }: {
   settings: Settings;
+  profile: string;
   health?: Metrics;
   modify: Modify;
   onRefreshHardware?: () => void;
@@ -155,6 +175,17 @@ export function Preferences({
   return <div className="settings-sections">
     <section className="card card--grid settings-section" aria-label="Основні налаштування">
       <h2 className="settings-section__title">Основні</h2>
+      <label className="field">Режим моделі<select value={settings.modelMode} onChange={event=>modify({modelMode:event.target.value as Settings['modelMode']})}><option value="local">Лише локально</option><option value="hybrid">Гібридний</option><option value="cloud">Перевага хмарі</option></select></label>
+      <label className="field">Денний бюджет хмари (центи США, 0 вимикає межу)<input type="number" min={0} max={1000000} defaultValue={settings.cloudDailyCents} onBlur={event=>{if(event.target.reportValidity()) modify({cloudDailyCents:Number(event.target.value)})}}/></label>
+      {settings.modelMode==='cloud' && <select aria-label="Хмарний провайдер" value={settings.cloudProvider} onChange={event=>modify({cloudProvider:event.target.value as Settings['cloudProvider']})}><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select>}
+            <div id="setting-provider-keys" className="provider-list">
+            {profile && window.continuum.provider ? <>
+              <small id="setting-provider-models">Ключі зберігаються в захищеному сховищі цього профілю. Перевірка підключення запитує каталог моделей без історії чату. Виберіть гібридний або хмарний режим для перевірки.</small>
+              {(['openai','gemini'] as const).map(provider=><ProviderCard key={profile + provider}
+                profile={profile} provider={provider} settings={settings}
+                choose={model=>void modify({[providerModelKey(provider)]:model})} />)}
+            </> : <small>Керування ключами доступне в настільному застосунку.</small>}
+            </div>
       <label className="field">Тема<select value={settings.theme} onChange={event => modify({theme:event.target.value as Settings['theme']})}><option value="dark">Темна</option><option value="light">Світла</option></select></label>
       <label className="field">Модель за замовчуванням для нових чатів<select value={settings.model} onChange={event => modify({model:event.target.value})}>{[...new Set([settings.model,...chatDefaultCandidates])].map(item => <option key={item}>{item}</option>)}</select></label>
       <label className="field">Модель embeddings<select value={settings.embeddingModel} onChange={event => modify({embeddingModel:event.target.value})}>{[...new Set([settings.embeddingModel,...embeddingCandidates])].map(item => <option key={item}>{item}</option>)}</select></label>

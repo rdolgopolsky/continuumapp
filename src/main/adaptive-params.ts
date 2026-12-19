@@ -281,9 +281,14 @@ export function classifyTaskProfile(
     /(прочитай|дослід|проаналіз|огляд|поясни файл|порівняй|перевір файл)/.test(normalized);
   if (!asksForImplementation && (hasFileAnalysisHints || (options.fileCount ?? 0) >= 3)) return 'file_analysis';
 
+  const hasCodeDomainHints =
+    /\b(function|component|script|helper|patch|code|file|class|module|sql|html|css|scss|json|typescript|javascript|python)\b/u.test(normalized) ||
+    /(функці|компонент|скрипт|код|файл|патч|клас|модуль|алгоритм|регекс|\.(?:ts|tsx|js|jsx|py|scss|css|html|json)\b)/u.test(normalized);
   const hasSimpleCodeHints =
-    /\b(create|write|implement|function|component|script|helper|patch|edit|add)\b/.test(normalized) ||
-    /(створи|напиши|реалізуй|функці|компонент|скрипт|додай|зміни файл|відредагуй)/.test(normalized);
+    (Boolean(options.hasWorkspace) || hasCodeDomainHints) && (
+      /\b(create|write|implement|function|component|script|helper|patch|edit|add)\b/u.test(normalized) ||
+      /(створи|напиши|реалізуй|функці|компонент|скрипт|додай|зміни файл|відредагуй)/u.test(normalized)
+    );
   if (hasSimpleCodeHints) return 'simple_code';
 
   return options.isStage ? (options.isCodingWorkspace ? 'simple_code' : 'tool_execution') : 'chat';

@@ -143,7 +143,8 @@ export function planCallAllowance(
   }
   const ceiling = budgets.mode === 'adaptive' ? budgets.allocatedTokens ?? hardLimit : hardLimit;
   const finalReserve = phase === 'stage' ? budgets.finalReserve ?? 0 : 0;
-  const available = ceiling - metrics.totalTokens - finalReserve;
+  const available = ceiling - metrics.totalTokens - (metrics.uncertainReserve??0) - finalReserve;
+  if(plan.cloudProvider) return {messages:input,estimate,promptReserve:estimate,context:params.context,tokens:params.tokens};
   try {
     return boundModelCall(contextBudget, input, tools, params, available);
   } catch (error) {
@@ -205,21 +206,25 @@ export function boundModelCall(
   return { messages, estimate, promptReserve, context, tokens };
 }
 
-export function accountTaskCall(
-  plan: ExecutionPlan,
-  estimate: number,
-  context: number,
-  promptTokens: number | undefined,
-  outputTokens: number,
-  unknownTokens = estimate,
-) {
-  const { metrics } = plan;
-  const prompt = promptTokens && promptTokens > 0 ? promptTokens : unknownTokens;
-  metrics.promptTokens += prompt;
-  metrics.outputTokens += outputTokens;
-  metrics.totalTokens += prompt + outputTokens;
-  metrics.lastContextWindow = context;
-  metrics.lastPromptTokens = prompt;
-  metrics.lastEstimatedPromptTokens = estimate;
-  if (!promptTokens) metrics.unreportedTokens = (metrics.unreportedTokens ?? 0) + unknownTokens;
+export function settleTaskCall(plan:ExecutionPlan){
+  const m=plan.metrics;
+  const pending=m.pendingCall;
+  if(!pending) return;
+  const r=pending.receipt??{phase:'recovery',state:'unknown' as const,estimate:pending.estimate,reserved:pending.tokens,retry:0};
+  (m.requests??=[]).push(r);
+  delete m.pendingCall;
+  if(r.state==='unsent'){
+    m.modelCalls=Math.max(0,m.modelCalls-1);
+    return;
+  }
+  if(r.state==='rejected') return;
+  const confirmed=(r.input??0)+(r.output??0);
+  m.promptTokens+=r.input??0;
+  m.outputTokens+=r.output??0;
+  m.totalTokens+=confirmed;
+  m.uncertainReserve=(m.uncertainReserve??0)+Math.max(0,((r.input??r.estimate)+(r.output??r.reserved))-confirmed);
+  m.lastContextWindow=pending.context;
+  m.lastPromptTokens=r.input??0;
+  m.lastEstimatedPromptTokens=r.estimate;
+  m.lastMaxOutputTokens=r.reserved;
 }

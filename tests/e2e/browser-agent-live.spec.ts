@@ -67,6 +67,7 @@ test('qwen3.5:9b запускає і виправляє локальну сто�
       const plans = await page.evaluate(chat => window.continuum.plans(chat),chat.id);
       recordAgentEvidence('Виправлення CSS', runs, plans);
       const operations = runs.flatMap(run => run.operations);
+      expect(operations.some(op => op.tool === 'terminal_run' && /^(?:npm|pnpm|yarn) (?:run )?test\b/iu.test(op.target ?? ''))).toBe(false);
       expect(operations.some(op => op.tool === 'process_start' && op.status === 'completed')).toBe(true);
       expect(operations.some(op => op.tool === 'browser_tab' && op.target === 'inspect' && op.status === 'completed')).toBe(true);
       expect(operations.filter(op => op.imageAttachment).length).toBeGreaterThanOrEqual(2);
@@ -81,6 +82,7 @@ test('qwen3.5:9b запускає і виправляє локальну сто�
           await independent.close();
         }
       }
+      expect(plans.at(-1)?.criteria?.filter(c => c.mandatory && c.status !== 'verified')).toEqual([]);
       expect(plans.at(-1)?.finalVerification?.passed, 'План підтвердив браузерну перевірку після правок').toBe(true);
     } finally {
       await harness.close();

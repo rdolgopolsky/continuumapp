@@ -104,10 +104,11 @@ test.describe('Браузер у чаті: контексти, ізоляція,
 
   test('qwen3.5:9b самостійно виконує всі браузерні дії (go, new-tab, switch, viewport, inspect, click, scroll, screenshot)', async () => {
     test.setTimeout(240_000);
+    const code = 'PROBE-' + Math.floor(10000 + Math.random() * 90000);
     const fixture = createServer((request,response) => {
       const name = request.url === '/first' ? 'Сторінка A' : 'Сторінка B';
       response.setHeader('Content-Type','text/html; charset=utf-8');
-      response.end(`<!doctype html><title>${name}</title><h1>${name}</h1><button id="probe" onclick="document.querySelector('#result').textContent='NOVEN-870'">Показати код</button><p id="result"></p><div style="height:900px"></div>`);
+      response.end(`<!doctype html><title>${name}</title><h1>${name}</h1><button id="probe" onclick="document.querySelector('#result').textContent='${request.url === '/first' ? 'OTHER-00000' : code}'">Показати код</button><p id="result"></p><div style="height:900px"></div>`);
     });
     fixture.listen(0,'127.0.0.1');
     await once(fixture,'listening');
@@ -142,11 +143,16 @@ test.describe('Браузер у чаті: контексти, ізоляція,
         const activity = await page.evaluate(chat => window.continuum.runs(chat),chat.id);
         recordAgentEvidence('Браузерні дії', activity);
         const successful = activity.flatMap(run => run.operations).filter(op => op.tool === 'browser_tab' && op.status === 'completed');
-        for (const action of ['go','new-tab','switch','viewport','inspect','click','scroll','screenshot']) {
-          expect(successful.some(op => op.target === action),action).toBe(true);
-        }
+        expect(successful.map(op => op.target)).toEqual(['go','new-tab','switch','switch','viewport','inspect','click','scroll','screenshot']);
+        const [first, second] = successful;
+        expect(first.browserTabId).toBeTruthy();
+        expect(second.browserTabId).toBeTruthy();
+        expect(second.browserTabId).not.toBe(first.browserTabId);
+        expect(successful[2].browserTabId).toBe(first.browserTabId);
+        expect(successful.slice(3).every(op => op.browserTabId === second.browserTabId)).toBe(true);
         const messages = await page.evaluate(chat => window.continuum.messages(chat),chat.id);
-        expect(messages.at(-1)?.content).toContain('NOVEN-870');
+        expect(messages.at(-1)?.content).toContain(code);
+        expect(activity.at(0)?.status).toBe('completed');
       } finally {
         await browser.close();
       }

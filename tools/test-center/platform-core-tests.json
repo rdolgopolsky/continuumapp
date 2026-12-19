@@ -1,0 +1,17 @@
+{
+  "name": "С2–С6.6 · Операції, докази, контекст, відновлення та моделі",
+  "description": "Ізольовані перевірки без зовнішнього трафіку",
+  "include": [
+    {"file":"tests/unit/providers.test.ts"},
+    {"file":"tests/e2e/providers.spec.ts"},
+    {
+      "file": "tests/unit/platform-core.test.ts"
+    },
+    {
+      "file": "tests/unit/browser-verification.test.ts"
+    },
+    {
+      "file": "tests/unit/task-budget.test.ts"
+    }
+  ]
+}

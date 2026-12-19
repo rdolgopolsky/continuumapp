@@ -133,6 +133,29 @@ export function estimateToolsTokens(tools?: object[], scale = 1): number {
   return estimateTokens(JSON.stringify(tools), scale) + tools.length * 10;
 }
 
+export function compactRepeatedInputs(messages: ChatInput[]) {
+  const seen = new Set<string>();
+  const result: ChatInput[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    const call = messages[i - 1];
+    if (message.role === 'tool' && !message.images?.length && call?.role === 'assistant' && !call.content &&
+        !call.images?.length && call.tool_calls?.length === 1 && call.tool_calls[0].function.name === message.tool_name &&
+        ['workspace_read','workspace_read_range','workspace_list','workspace_search','workspace_get_diff'].includes(message.tool_name)) {
+      const key = JSON.stringify([call.tool_calls, message.content]);
+      i--;
+      if (seen.has(key)) continue;
+      seen.clear();
+      seen.add(key);
+      result.push(message, call);
+    } else {
+      seen.clear();
+      result.push(message);
+    }
+  }
+  return result.reverse();
+}
+
 export class ContextBudgetManager {
   contextWindow!: number;
   maxOutputTokens!: number;
@@ -249,7 +272,7 @@ export class ContextBudgetManager {
     tools?: object[],
     options?: { isContinuation?: boolean; onReport?: (report: ContextTrimReport) => void },
   ): ChatInput[] {
-    const copy = messages.map(m => ({ ...m }));
+    const copy = compactRepeatedInputs(messages).map(m => ({ ...m }));
     const toolsTokens = estimateToolsTokens(tools, this.scale);
     const targetLimit = Math.max(384, Math.floor(this.availableInputTokens * 0.88) - toolsTokens);
     const computeTotal = () => copy.reduce((sum, item) => sum + estimateMessageTokens(item, this.scale), 0);

@@ -63,7 +63,13 @@ export const calibrationStateSchema = z.enum([
 ]);
 export type CalibrationState = z.infer<typeof calibrationStateSchema>;
 
+const cloudModelId = z.string().regex(/^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99})?$/u);
 export const settingsSchema = z.object({
+  modelMode: z.enum(['local','hybrid','cloud']).default('local'),
+  cloudProvider: z.enum(['openai','gemini']).default('openai'),
+  cloudModel: cloudModelId.optional(),
+  openaiModel: cloudModelId.optional(),
+  geminiModel: cloudModelId.optional(),
   model: modelName.default('qwen3.5:9b'),
   embeddingModel: modelName.default('embeddinggemma'),
   context: z.number().int().min(2048).max(65536).default(8192),
@@ -85,6 +91,7 @@ export const settingsSchema = z.object({
   browserAutoOpen: z.boolean().default(false),
   maxIterations: z.number().int().min(1).max(taskBudgetLimits.iterations).default(16),
   maxTaskSeconds: z.number().int().min(30).max(taskBudgetLimits.seconds).default(300),
+  cloudDailyCents:z.number().int().min(0).max(1000000).default(0),
   maxTaskTokens: planTokenLimitSchema.default(16384),
   taskBudgetMode: taskBudgetModeSchema.default('fixed'),
   taskInitialTokens: planTokenLimitSchema.default(16384),
@@ -109,7 +116,11 @@ export const settingsSchema = z.object({
   right: z.number().int().min(0).max(520).default(0),
   rightPreferredWidth: z.number().int().min(240).max(480).default(310),
   inspectorTab: z.enum(['files', 'activity', 'resources']).default('files'),
-});
+}).transform(({cloudModel,...settings})=>({
+  ...settings,
+  openaiModel:settings.openaiModel ?? (settings.cloudProvider==='openai' ? cloudModel : undefined) ?? '',
+  geminiModel:settings.geminiModel ?? (settings.cloudProvider==='gemini' ? cloudModel : undefined) ?? '',
+}));
 
 export const modes = ['chat', 'read', 'write', 'execute', 'full'] as const;
 export const memoryKinds = ['Робоча', 'Епізодична', 'Семантична', 'Автобіографічна', 'Процедурна', 'Перспективна', 'Рефлексивна', 'Уподобання користувача', 'Уподобання агента', 'Проєктна'] as const;
@@ -165,11 +176,14 @@ export function fullWorkspacePermissions(directory = true): WorkspacePermissions
   };
 }
 export const taskGrantSchema = z.strictObject({
+  provider:z.enum(['openai','gemini']).optional(),
+  model:cloudModelId.optional(),
   action: z.enum(['RESEARCH', 'CONTINUE_TASK']),
   workspace: z.string().uuid(),
   scope: z.enum(['files', 'folder']).default('files'),
   files: z.array(z.string().trim().max(500)).max(6).default([]),
 }).superRefine((value, ctx) => {
+  if(Boolean(value.provider)!==Boolean(value.model) || value.model==='') ctx.addIssue({code:'custom',message:'Потрібні провайдер і модель.'});
   if (value.scope === 'files' && value.files.length === 0) {
     ctx.addIssue({ code: 'custom', message: 'Вкажіть хоча б один файл.', path: ['files'] });
   }
@@ -188,6 +202,36 @@ export const decisionSchema = z.object({
 });
 
 export type Settings = z.infer<typeof settingsSchema>;
+export const cloudContextSchema=z.strictObject({
+  history:z.boolean(), memory:z.boolean(), agent:z.boolean(),
+});
+export const cloudGrantSchema=z.strictObject({
+  profile:z.string().min(1).max(256),chat:z.string().uuid(),provider:z.enum(['openai','gemini']),
+  model:cloudModelId,context:cloudContextSchema,
+});
+export type CloudGrant=z.infer<typeof cloudGrantSchema>;
+export type CloudContext=z.infer<typeof cloudContextSchema>;
+export type CloudProvider = Settings['cloudProvider'];
+export type ChatProvider = CloudProvider | 'ollama' | 'auto';
+export function chatAllowsCloud(chat?:Chat) {
+  return !chat?.temporary && !chat?.privateHistory && !chat?.autonomous && (!chat?.browserOrigins?.length || Boolean(chat.projectId)) &&
+    chat?.memoryPolicy !== 'isolated' && chat?.memoryPolicy !== 'read-only' && (!chat?.workspace || Boolean(chat.projectId));
+}
+export function chatTextProvider(settings:Settings,choice:ChatProvider='auto') {
+  if (settings.modelMode==='local') return 'ollama';
+  if (choice!=='auto') return choice;
+  return settings.modelMode==='cloud' ? settings.cloudProvider : 'ollama';
+}
+export const providerModelKey = (provider:CloudProvider) => provider === 'openai' ? 'openaiModel' : 'geminiModel';
+export type ProviderRequest = {profile:string;provider:CloudProvider} & (
+  {action:'status'|'remove'|'check'} | {action:'save';key:string} | {action:'enable';enabled:boolean}
+);
+export type ProviderStatus = {
+  source:'saved'|'environment'|'empty';
+  enabled:boolean;
+  models?:string[];
+  error?:string;
+};
 export type Decision = z.infer<typeof decisionSchema>;
 export type Mode = typeof modes[number];
 export type MemoryKind = typeof memoryKinds[number];
@@ -329,6 +373,7 @@ export interface BrowserInspectElement {
 }
 
 export interface BrowserInspectReport {
+  collapsedLayout?: boolean;
   screenshot?: string;
   url: string;
   viewport: { width: number; height: number };
@@ -610,8 +655,8 @@ export interface ResourceDecision {
   timestamp: number;
 }
 
-export interface Chat { id: string; title: string; customTitle?: boolean; created: number; autonomous: number; unread: number; workspace: string; projectId?: string | null; permissionPolicy?: ChatPermissionPolicy; model?: string; modelSelectedAt?: number; autonomousAt?: number; preview?: string; pinnedSkillIds?: string[]; browserOrigins?: string[]; pinned?: boolean; archived?: boolean; temporary?: boolean; retention?: ChatRetention; memoryPolicy?: ChatMemoryPolicy; retentionSince?: number; deleting?: boolean; privateHistory?: boolean; dependencies?: MemorySource }
-export interface Message { sourceQuestion?: boolean; document?: { path: string; hash: string; workspace: string; tool: 'workspace_read' | 'workspace_search' | 'workspace_list' }; id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; attachments?: ImageAttachment[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string; partial?: boolean; stopReason?: ExecutionStopReason; errorDetail?: string; model?: string; private?: boolean; dependencies?: MemorySource; revokedContext?: boolean }
+export interface Chat { id: string; title: string; customTitle?: boolean; created: number; autonomous: number; unread: number; workspace: string; projectId?: string | null; permissionPolicy?: ChatPermissionPolicy; model?: string; provider?: ChatProvider; modelSelectedAt?: number; autonomousAt?: number; preview?: string; pinnedSkillIds?: string[]; browserOrigins?: string[]; pinned?: boolean; archived?: boolean; temporary?: boolean; retention?: ChatRetention; memoryPolicy?: ChatMemoryPolicy; retentionSince?: number; deleting?: boolean; privateHistory?: boolean; dependencies?: MemorySource }
+export interface Message { dialogue?: boolean; sourceQuestion?: boolean; document?: { path: string; hash: string; workspace: string; tool: 'workspace_read' | 'workspace_search' | 'workspace_list' | 'native' }; id: string; chat: string; role: 'user' | 'assistant'; content: string; created: number; images?: string[]; attachments?: ImageAttachment[]; autonomous?: boolean; clientMessageId?: string; runId?: string; status?: 'sending' | 'sent' | 'failed'; error?: string; partial?: boolean; stopReason?: ExecutionStopReason; errorDetail?: string; model?: string; private?: boolean; dependencies?: MemorySource; revokedContext?: boolean }
 export interface Workspace { id: string; root: string; name: string; mode: Mode; directory: number; background: number; permissions?: WorkspacePermissions; origin?: 'folder' | 'project_folder' | 'explicit_file' | 'attachment_legacy' | 'quarantine' }
 export interface Entry { path: string; name: string; directory: boolean }
 export interface Revision { id: string; path: string; created: number; before: string | null; after: string | null }
@@ -720,7 +765,25 @@ export interface Metrics {
 export type OperationStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'awaiting_approval';
 export type FileChangeKind = 'create' | 'edit' | 'delete' | 'rename';
 export interface FileChange { path: string; kind: FileChangeKind; added: number; removed: number; revisionId?: string; previousPath?: string; beforeHash?: string | null; afterHash?: string | null }
+export interface RequestUsage {
+  costUsd?:number; reserveUsd?:number; costUpperBound?:boolean; tariffDate?:string; cacheWrites?:number; longWrites?:number;
+  phase:string;
+  state:'unsent'|'rejected'|'unknown'|'confirmed'|'partial';
+  estimate:number;
+  reserved:number;
+  input?:number;
+  output?:number;
+  cached?:number;
+  reasoning?:number;
+  finish?:string;
+  retry:number;
+}
+
 export interface AgentOperation {
+  browserSteps?: string[];
+  browserScenario?:string;
+  browserTabId?: string;
+  pageCode?: { origin: string; value: string };
   operationId: string;
   stageId?: string;
   taskId: string;
@@ -770,13 +833,15 @@ export type ExecutionStopReason =
   | 'user_cancelled';
 
 export interface AgentRun {
+  localUsage?:RequestUsage[];
+  gateway?: { requests?: RequestUsage[]; turns?:number; omitted?:number; memories?:number; files?:number; estimate?:number; limit?:number; steps?:number; provider: 'openai' | 'gemini'; model: string; input?: number; output?: number; finish?: string };
   outcome?: {
     kind: 'conversation' | 'delivery' | 'analysis' | 'action' | 'plan';
     sources?: Array<{ messageId?: string; hash: string; ranges: Array<[number, number]> }>;
     verified: boolean;
     reason?: string;
   };
-  sourceDelivery?: { status: 'unverified' | 'verified'; path?: string; hash?: string; revision?: string; offset?: number; totalBytes?: number; end?: number; prefixHash?: string; retries?: number; direct?: boolean };
+  sourceDelivery?: { snapshotOf?: string; inputs?: {path: string; hash: string; ranges: [number, number][]}[]; status: 'unverified' | 'verified'; path?: string; hash?: string; revision?: string; offset?: number; totalBytes?: number; end?: number; prefixHash?: string; retries?: number; direct?: boolean };
   dependencies?: MemorySource;
   id: string;
   taskId: string;
@@ -784,7 +849,7 @@ export interface AgentRun {
   messageId: string;
   correlationId: string;
   workspaceId: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'awaiting_input';
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'awaiting_input' | 'paused';
   stopReason?: ExecutionStopReason;
   planStatus?: PlanStatus;
   criteria?: ExecutionCriterion[];
@@ -876,6 +941,12 @@ export interface PlanFinalVerification {
 export interface ImageAttachment { attachmentId: string; artifactId: string }
 
 export interface ExecutionPlan {
+  cloudProvider?:CloudProvider;
+  fileDraft?:{baseHash?:string;ready?:boolean;path:string;part:number;text:string;hash:string;stage:string};
+  cloudScope?:string;
+  cloudContext?:CloudContext;
+  pendingEffect?: { tool: string; stage: string; key: string; at: number };
+  completedEffects?: Array<{ key: string; stage: string; tool: string; result: string; path?: string; hash?: string }>;
   dependencies?: MemorySource;
   revokedContext?: boolean;
   id: string;
@@ -922,7 +993,9 @@ export interface ExecutionPlan {
     lastPromptTokens: number;
     lastEstimatedPromptTokens?: number;
     unreportedTokens?: number;
-    pendingCall?: { estimate: number; context: number; tokens: number };
+    uncertainReserve?:number;
+    requests?:RequestUsage[];
+    pendingCall?: { estimate: number; context: number; tokens: number; receipt?:RequestUsage };
   };
   budgets: {
     mode?: Settings['taskBudgetMode'];
@@ -1026,6 +1099,9 @@ export interface Continuum {
   state(): Promise<State>;
   copyText(text: string): Promise<void>;
   readClipboardImage?(): Promise<string | null>;
+  grantCloudSession?:(request:CloudGrant)=>Promise<string>;
+  revokeCloudSession?:(session:string)=>Promise<void>;
+  provider?: (request:ProviderRequest) => Promise<ProviderStatus>;
   settings(value: Settings): Promise<State>;
   newChat(workspace?: string, projectId?: string | null): Promise<Chat>;
   newTemporaryChat(workspace?: string, projectId?: string | null): Promise<Chat>;
@@ -1091,7 +1167,7 @@ export interface Continuum {
   convertChat(input: { chat: string; mode: ChatConversion }): Promise<State>;
   exportChat(input: { chat: string; format: 'md' | 'json' }): Promise<boolean>;
   chatWorkspace(input: {chat: string; workspace: string}): Promise<State>;
-  chatModel?(input: { chat: string; model: string }): Promise<State>;
+  chatModel?(input: { chat: string; model: string; provider?: ChatProvider }): Promise<State>;
   hardware?(): Promise<HardwareProfile>;
   refreshHardware?(): Promise<HardwareProfile>;
   modelInventory?(refresh?: boolean): Promise<{
@@ -1109,7 +1185,7 @@ export interface Continuum {
   resumePlan(planId: string): Promise<void>;
   updatePlanBudget(planId: string, maxTaskTokens: number): Promise<ExecutionPlan>;
   cancelPlan(planId: string): Promise<ExecutionPlan>;
-  send(input: {chat: string; text: string; attachments: string[]; images?: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string; forcePlan?: boolean; privateContext?: boolean}): Promise<void>;
+  send(input: {cloudContext?:CloudContext; cloudSession?:string; chat: string; text: string; attachments: string[]; images?: string[]; browserImage?: boolean; browserPage?: boolean; clientMessageId?: string; forcePlan?: boolean; privateContext?: boolean}): Promise<void>;
   retry(chat: string): Promise<void>;
   continueMessage?(input: { chat: string; messageId: string }): Promise<void>;
   stop(): Promise<void>;

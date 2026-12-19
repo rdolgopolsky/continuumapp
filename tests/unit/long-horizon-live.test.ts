@@ -65,6 +65,7 @@ describe.runIf(process.env.CONTINUUM_LIVE_TESTS === '1')('Live Long-Horizon Exec
       expect(plan.checkpoints.length).toBeGreaterThanOrEqual(1);
       expect(plan.metrics.totalTokens).toBeGreaterThan(4096);
       expect(plan.finalVerification, plan.error ?? 'Фінальна перевірка плану').toBeDefined();
+      expect(plan.criteria?.filter(c => c.mandatory && c.status !== 'verified')).toEqual([]);
       expect(plan.finalVerification?.passed, 'Фінальна перевірка підтвердила критерії').toBe(true);
       expect(planEvents.length).toBeGreaterThan(1);
       console.info(

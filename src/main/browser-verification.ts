@@ -53,7 +53,7 @@ export function analyzeBrowserRequirements(text: string): BrowserRequirements {
 
   const needsNewTab = /(?:\bnew-tab\b|друг[ау]\s+вкладк|нов[уі]\s+вкладк)/iu.test(src);
   const needsSwitch = /(?:\bswitch\b|перемкн(?:ись|утися)|переключ(?:ись|итися))/iu.test(src);
-  const needsViewport = /(?:\bviewport\b|розмір(?:ів|і|ах)?\s+(?:вікна|екрана)|ширин[іау]\s+\d{3,4}|перевір[^\n]{0,40}\d{3,4}\s*(?:та|і|x|×)\s*\d{3,4})/iu.test(src);
+  const needsViewport = /(?:на ширинах\s+\d{3,4}|at widths?\s+\d{3,4}|\bviewport\b|розмір(?:ів|і|ах)?\s+(?:вікна|екрана)|ширин[іау]\s+\d{3,4}|перевір[^\n]{0,40}\d{3,4}\s*(?:та|і|x|×)\s*\d{3,4})/iu.test(src);
   const needsInspect = /(?:\binspect\b|browser_inspect|computed\s*styles?|дослід(?:и|ити|ь)\s+dom|перевір(?:ити|ка)?\s+(?:dom|стил[іи]?)|dom\s*(?:\/|і|та)\s*стил[іи]?)/iu.test(src);
   const needsClick = /(?:\bclick\b|натисн(?:и|ути)\s+(?:на\s+)?[#.\w_-]+|клікн(?:и|ути))/iu.test(src);
   const needsScroll = /(?:\bscroll\b|прокрут(?:и|ити))/iu.test(src);
@@ -96,6 +96,18 @@ function opTimestamp(op: AgentOperation): number {
   return op.finishedAt ?? op.startedAt;
 }
 
+export function requestedWidths(text:string){
+  const widths=new Set<number>();
+  for(const match of text.matchAll(/(?:на ширин[іах]+|at widths?)\s+(\d{3,4}(?:\s*(?:,|та|і|and)\s*\d{3,4})+)/giu)){
+    for(const value of match[1].match(/\d{3,4}/gu)??[]) widths.add(Number(value));
+  }
+  return widths;
+}
+
+export function affectsPage(op:AgentOperation){
+  return Boolean(op.change) && !/\.(?:md|txt)$/iu.test(op.change?.path??'');
+}
+
 export function verifyBrowserCompletion(input: BrowserVerificationInput): BrowserVerificationResult {
   const req = analyzeBrowserRequirements(input.text);
   const completed = input.operations.filter(op => op.status === 'completed');
@@ -106,7 +118,7 @@ export function verifyBrowserCompletion(input: BrowserVerificationInput): Browse
   const measurements = allBrowserOps.flatMap(op => {
     const match = / · (\d+)x\d+ · (no-overflow|overflow)$/u.exec(op.result ?? '');
     if (!match) return [];
-    return [{ at: opTimestamp(op), width: Number(match[1]), overflow: match[2] === 'overflow' }];
+    return [{ at: opTimestamp(op), collapsed:op.result?.includes('collapsed-layout'), width: Number(match[1]), overflow: match[2] === 'overflow' }];
   }).sort((a, b) => a.at - b.at);
 
   const latestOverflow = measurements.at(-1)?.overflow ?? null;
@@ -114,7 +126,8 @@ export function verifyBrowserCompletion(input: BrowserVerificationInput): Browse
   const screenshotOps = completed.filter(op => Boolean(op.imageAttachment));
   const screenshotsCount = screenshotOps.length;
   const writeOps = completed.filter(op => writeToolNames.has(op.tool) && Boolean(op.change));
-  const lastEditAt = writeOps.length ? Math.max(...writeOps.map(opTimestamp)) : 0;
+  const pageWrites = writeOps.filter(affectsPage);
+  const lastEditAt = pageWrites.length ? Math.max(...pageWrites.map(opTimestamp)) : 0;
 
   let postEditRechecked = false;
   if (lastEditAt > 0) {
@@ -127,10 +140,18 @@ export function verifyBrowserCompletion(input: BrowserVerificationInput): Browse
   }
 
   const actionRequest = req.expectsBrowserTab || /(?:відкри|оглянь|дослід|натисн|прокрут|зроби|змін|перевір|виправ|\b(?:open|inspect|click|scroll|resize|capture)\b)/iu.test(input.text);
-  const required =
+  const expectsInteraction=/(?:перевір|протесту|test|verify|check)[^\n.]{0,120}(?:кноп|взаємод|створення|редагування|таймер|перемикання|натискан|button|interaction|timer|click)/iu.test(input.text) &&
+    /браузер|сайт|веб|сторінк|browser|website|web app|html/iu.test(input.text);
+  const unresolved=new Set<string>();
+  for(const op of input.operations){
+    if(op.tool!=='browser_inspect'||!op.browserScenario) continue;
+    if(op.status==='failed' || (op.status==='completed' && opTimestamp(op)<lastEditAt)) unresolved.add(op.browserScenario);
+    else if(op.status==='completed' && opTimestamp(op)>=lastEditAt) unresolved.delete(op.browserScenario);
+  }
+  const required = expectsInteraction || unresolved.size>0 || (
     !input.isStage
       ? req.needsOpen && actionRequest && (input.hasBrowserTab || input.hasBrowserInspect)
-      : req.needsOpen && (req.expectsBrowserTab ? input.hasBrowserTab : input.hasBrowserInspect || input.hasBrowserTab);
+      : req.needsOpen && (req.expectsBrowserTab ? input.hasBrowserTab : input.hasBrowserInspect || input.hasBrowserTab));
 
   if (!required) {
     return {
@@ -146,7 +167,28 @@ export function verifyBrowserCompletion(input: BrowserVerificationInput): Browse
   }
 
   const missing: string[] = [];
+  if(expectsInteraction && !allBrowserOps.some(op=>opTimestamp(op)>=lastEditAt &&
+    (op.browserSteps?.some(s=>/^(click|fill|select|press)\b/u.test(s)) || (op.tool==='browser_tab' && op.target==='click'))))
+    missing.push('Виконай інтерактивну перевірку після останньої зміни сторінки.');
+  if(unresolved.size) missing.push('Не пройдено інтерактивних перевірок: '+unresolved.size+'. Повтори невдалі послідовності дій після виправлення.');
 
+  if(!input.isStage && !req.expectsBrowserTab && input.hasBrowserInspect){
+    const widths=requestedWidths(input.text);
+    for(const width of widths){
+      const latest=measurements.findLast(item=>item.width===width && item.at>=lastEditAt);
+      if(!latest) missing.push('Перевірити ширину '+width+' після останньої зміни сторінки.');
+      else if(latest.collapsed) missing.push('Виправити стиснуту основну колонку та кнопки на ширині '+width+'.');
+      else if(latest.overflow && /адаптив|responsive/iu.test(input.text)) missing.push('Усунути горизонтальне переповнення на ширині '+width+'.');
+    }
+    if(/консол|console/iu.test(input.text) && /виправ|усун|fix/iu.test(input.text)){
+      const errors=new Map<string,number>();
+      for(const op of browserInspectOps){
+        const match=/Помилок: (\d+) · (\d+)x/u.exec(op.result??'');
+        if(match && opTimestamp(op)>=lastEditAt) errors.set(op.target+':'+match[2],Number(match[1]));
+      }
+      for(const [view,count] of errors) if(count) missing.push('Усунути помилки браузера ('+count+') і перевірити повторно '+view+'.');
+    }
+  }
   if (req.expectsBrowserTab && input.hasBrowserTab) {
     const explicitGo = /(?:\bgo\b|відкри[йт][^.!?\n]*https?:)/iu.test(input.text);
     if (!browserTabOps.some(op => op.target === 'go' || (!explicitGo && op.target === 'new-tab'))) {

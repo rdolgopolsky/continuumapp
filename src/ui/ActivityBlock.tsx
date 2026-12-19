@@ -1,3 +1,4 @@
+import { CloudCost } from './CloudCost';
 import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Clock, FileCode2, GitCompare, Loader2, ShieldAlert, XCircle } from 'lucide-react';
 import type { AgentOperation, AgentRun, ExecutionStopReason, FileChange, OperationStatus, PlanStatus, TaskProfileKind } from '../contracts';
@@ -123,6 +124,8 @@ export function ActivityBlock({
     summaryText = currentOp
       ? currentOp.label + (currentOp.target ? ': ' + currentOp.target : '') + ' · ' + formatSeconds(elapsedMs)
       : 'Виконується завдання · ' + formatSeconds(elapsedMs);
+  } else if (run.status === 'paused') {
+    summaryText='План призупинено';
   } else if (run.status === 'awaiting_input') {
     summaryText = 'Очікує вибору документа';
   } else if (run.status === 'cancelled') {
@@ -197,6 +200,13 @@ export function ActivityBlock({
         </span>)}
       </div>}
 
+      {run.gateway && <div className="c2-activity__details">
+        {run.gateway.provider === 'openai' ? 'OpenAI' : 'Gemini'} · {run.gateway.model} · Підтверджено токенів вхід / вихід {run.gateway.input ?? 'невідомо'} / {run.gateway.output ?? 'невідомо'}
+        <CloudCost requests={run.gateway.requests}/>
+        {run.gateway.requests?.some(r=>r.state==='unknown'||r.state==='partial') && <div>Неповні дані провайдера. Частина витрат невідома.</div>}
+        {run.gateway.requests?.some(r=>r.state==='unsent'||r.state==='rejected') && <div>Не надіслано {run.gateway.requests.filter(r=>r.state==='unsent').length} · відхилено {run.gateway.requests.filter(r=>r.state==='rejected').length}</div>}
+        {run.gateway.limit && <div>Викликів: {run.modelCalls ?? 0} · пар діалогу: {run.gateway.turns} · пропущено: {run.gateway.omitted} · записів пам’яті: {run.gateway.memories} · файлів: {run.gateway.files} · дій: {run.gateway.steps ?? 0} · оцінка входу: {run.gateway.estimate} · бюджет: {run.gateway.limit} ток.</div>}
+      </div>}
       {run.adaptive && <details className="c2-activity__details activity__adaptive" aria-label="Адаптивні параметри генерації">
         <summary style={{ cursor: 'pointer' }}>
           Технічні параметри: {profileLabels[run.adaptive.currentProfile]} · {run.adaptive.mode === 'economy' ? 'Економний' : run.adaptive.mode === 'performance' ? 'Макс. продуктивність' : run.adaptive.mode === 'auto' ? 'Збалансований' : 'Ручний'}

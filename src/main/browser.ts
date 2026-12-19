@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { z } from 'zod';
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import type { BrowserInspectElement, BrowserInspectReport, BrowserReport, BrowserReportElement } from '../contracts';
@@ -475,7 +476,20 @@ const staticMimeTypes: Record<string, string> = {
   '.webp': 'image/webp',
 };
 
+const selector=z.string().trim().min(1).max(200);
+export const previewSteps=z.array(z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('click'),selector}),
+  z.strictObject({action:z.literal('fill'),selector,value:z.string().max(300)}),
+  z.strictObject({action:z.literal('select'),selector,value:z.string().max(100)}),
+  z.strictObject({action:z.literal('press'),selector,value:z.enum(['Enter','Escape','Space','Tab'])}),
+  z.strictObject({action:z.literal('reload')}),
+  z.strictObject({action:z.literal('visible'),selector}),
+  z.strictObject({action:z.literal('hidden'),selector}),
+])).max(24);
+
 export async function inspectRenderedPage(options: {
+  steps?:z.infer<typeof previewSteps>;
+  authorize?:()=>void;
   url?: string;
   workspaceRoot?: string;
   entryFile?: string;
@@ -483,6 +497,9 @@ export async function inspectRenderedPage(options: {
   viewport?: { width: number; height: number };
   screenshot?: boolean;
 }): Promise<BrowserInspectReport> {
+  const steps=previewSteps.parse(options.steps??[]);
+  if(steps.length && (!options.workspaceRoot || !options.entryFile || options.url || !options.authorize)) throw new Error('Дії доступні лише в ізольованому перегляді файлу проєкту.');
+  options.authorize?.();
   const width = Math.max(320, Math.min(2400, options.viewport?.width ?? 1280));
   const height = Math.max(300, Math.min(1600, options.viewport?.height ?? 800));
   let server: ReturnType<typeof createServer> | undefined;
@@ -571,10 +588,38 @@ export async function inspectRenderedPage(options: {
       if (msg.type() === 'error') consoleErrors.push(msg.text().slice(0, 200));
     });
 
+    options.authorize?.();
     await page.goto(parsedUrl.href, { waitUntil: 'load', timeout: 10000 });
     await page.waitForTimeout(80);
 
+    for(const [index,step] of steps.entries()){
+      options.authorize?.();
+      if(new URL(page.url()).origin!==allowedOrigin) throw new Error('Сторінка вийшла за межі перегляду.');
+      try{
+        if(step.action==='reload') await page.reload({waitUntil:'load'});
+        else {
+          const locator=page.locator(step.selector);
+          if(step.action==='fill') await locator.fill(step.value);
+          else if(step.action==='select') await locator.selectOption(step.value);
+          else if(step.action==='press') await locator.press(step.value);
+          else if(step.action==='click') await locator.click();
+          else await locator.waitFor({state:step.action});
+        }
+      }catch{
+        throw new Error('Не пройдено крок '+(index+1)+' ('+step.action+') у локальному перегляді.');
+      }
+    }
+    options.authorize?.();
     const layout = await page.evaluate(() => ({
+      collapsedLayout: Array.from(document.querySelectorAll('main,[role="main"]')).some(main=>{
+        const rect=main.getBoundingClientRect();
+        return window.innerWidth>=960 && rect.width>0 && rect.width<window.innerWidth*.3 &&
+          Array.from(main.querySelectorAll('button')).some(button=>{
+            const box=button.getBoundingClientRect();
+            return box.width>0 && box.width<60 && box.height>Math.max(120,box.width*4) &&
+              getComputedStyle(button).writingMode==='horizontal-tb' && (button.textContent??'').trim().length>=6;
+          });
+      }),
       documentWidth: document.documentElement.scrollWidth,
       viewportWidth: window.innerWidth,
       horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth,
@@ -631,6 +676,7 @@ export async function inspectRenderedPage(options: {
       viewport: { width, height },
       consoleErrors: consoleErrors.slice(0, 10),
       pageErrors: pageErrors.slice(0, 10),
+      collapsedLayout: layout.collapsedLayout,
       horizontalOverflow: layout.horizontalOverflow,
       documentWidth: layout.documentWidth,
       viewportWidth: layout.viewportWidth,

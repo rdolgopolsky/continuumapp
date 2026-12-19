@@ -135,6 +135,7 @@ export function buildRegistryProfiles(rootDir: string, registry: TestRegistrySna
     ['ui2-windows-native', 'tools/test-center/ui2-windows-native-tests.json'],
     ['recommended', recommendationPath],
     ['runtime-baseline', 'tools/test-center/runtime-baseline-tests.json'],
+    ['platform-core', 'tools/test-center/platform-core-tests.json'],
     ['runtime-stability', 'tools/test-center/runtime-stability-tests.json'],
     ['runtime-desktop', 'tools/test-center/runtime-desktop-tests.json'],
   ]) {

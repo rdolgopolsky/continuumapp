@@ -18,6 +18,22 @@ import { fileHash, hasPermission, projectPathFor, readText } from './workspaces'
 
 export { extractStageRequiredFiles, probeLocalGitState };
 
+export function orderedFileSteps(prompt: string) {
+  const lines = prompt.trim().split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  if (lines[0]?.endsWith(':') && !/^\d/u.test(lines[0])) lines.shift();
+  if (lines.length < 2 || lines.length > 8) return;
+  const steps: Array<{path:string; objective:string}> = [];
+  for (const line of lines) {
+    const match = /^(\d+)[.)]\s+((?:створи(?: файл)?|онови(?: файл)?|create(?: file)?|update(?: file)?)\s+.+)$/iu.exec(line);
+    if (!match || Number(match[1]) !== steps.length + 1 || line.length > 600) return;
+    const paths = extractStageRequiredFiles(match[2]);
+    if (paths.length !== 1 || /(?:^|\/)\.\.(?:\/|$)|^[/\\]/u.test(paths[0]) ||
+        steps.some(item => item.path.toLowerCase() === paths[0].toLowerCase())) return;
+    steps.push({path:paths[0],objective:match[2]});
+  }
+  return steps;
+}
+
 export const planGenerationJsonSchema = {
   type: 'object',
   additionalProperties: false,
@@ -279,7 +295,7 @@ export function verifyStageEvidence(
   }
 
   const stageText = (stage.title + ' ' + stage.objective + ' ' + stage.acceptanceCriteria.join(' ')).toLowerCase();
-  const expectsTestRun = /(?:запусти[^\n]{0,30}(?:тест|збірк|перевір|команд)|npm test|node --test|vitest|викона[^\n]{0,25}(?:тест|команд)|пройшл[^\n]{0,20}тест|переконайся[^\n]{0,30}тест|валідац|git\s+(?:init|commit|status))/iu.test(stageText);
+  const expectsTestRun = /(?:запусти[^\n]{0,30}(?:тест(?:и|ів|ування)?(?![\p{L}])|збірк|перевір|команд)|npm test|node --test|vitest|викона[^\n]{0,25}(?:тест(?:и|ів|ування)?(?![\p{L}])|команд)|пройшл[^\n]{0,20}тест|переконайся[^\n]{0,30}тест|git\s+(?:init|commit|status))/iu.test(stageText);
   const expectsFileMutation = stageExpectsFileMutation(stageText) || requiredStageFiles.length > 0;
 
   const opsPool = options.allOperations ?? stageOps;
@@ -430,7 +446,7 @@ export function gitCommitIssue(prompt: string, operations: AgentOperation[]) {
       ? 'Потрібен Git-коміт. Репозиторій ініціалізовано, git add виконано. Перевір індекс і виконай git commit.'
       : 'Потрібен Git-коміт. Репозиторій уже ініціалізовано. Додай дозволені файли через git add після підготовки .gitignore, потім виконай git commit.';
   }
-  return 'Потрібен успішний Git-коміт. Перевір індекс, локальні user.name і user.email та результат git commit.';
+  return 'Потрібен успішний Git-коміт. Перевір індекс після git add, локальні user.name і user.email та результат git commit.';
 }
 
 export function gitHeadEvidence(command: string, output: string) {
@@ -727,6 +743,9 @@ export function autoSplitStageAtMaxContext(
     if (stage.id !== original.id && stage.dependsOn.includes(original.id)) {
       stage.dependsOn = stage.dependsOn.map(dep => (dep === original.id ? partTwoId : dep));
     }
+  }
+  for (const criterion of plan.criteria ?? []) {
+    if (criterion.stageId === original.id) criterion.stageId = firstCriteria.includes(criterion.description) ? partOneId : partTwoId;
   }
   original.status = 'skipped';
   original.resultSummary = 'Автоматично розбито на частини через межу контексту або VRAM';

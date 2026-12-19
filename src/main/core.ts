@@ -1,4 +1,4 @@
-import { chatMemoryPolicies, chatPermissionPresets, chatRetentions, memoryKinds, modes, modelName, planTokenLimitSchema, projectMemoryScopes, settingsSchema, skillActivationModes, skillOrigins, skillScopes, skillTrustLevels, taskGrantSchema, workspacePermissionsSchema } from '../contracts';
+import { chatAllowsCloud, chatTextProvider, cloudContextSchema, cloudGrantSchema, chatMemoryPolicies, chatPermissionPresets, chatRetentions, memoryKinds, modes, modelName, planTokenLimitSchema, projectMemoryScopes, settingsSchema, skillActivationModes, skillOrigins, skillScopes, skillTrustLevels, taskGrantSchema, workspacePermissionsSchema } from '../contracts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, lstatSync } from 'node:fs';
 import { join, extname, isAbsolute } from 'node:path';
@@ -49,35 +49,7 @@ export interface Host {
   revealFile?(path: string): void;
 }
 
-function decodePastedImage(raw: string): string {
-  const clean = raw.trim().replace(/^data:image\/(?:png|jpeg|webp);base64,/iu, '');
-  if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(clean) || clean.length % 4 !== 0) {
-    throw new Error('Непідтримуваний формат зображення з буфера обміну.');
-  }
-  const buf = Buffer.from(clean, 'base64');
-  if (!buf.length || buf.length > 6 * 1024 * 1024) {
-    throw new Error('Зображення з буфера обміну перевищує 6 МіБ або порожнє.');
-  }
-  const isPng =
-    buf.length >= 8 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a;
-  const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  const isWebp =
-    buf.length >= 12 &&
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WEBP';
-  if (!isPng && !isJpeg && !isWebp) {
-    throw new Error('Непідтримуваний формат зображення з буфера обміну.');
-  }
-  return buf.toString('base64');
-}
+import { decodePastedImage } from './model-gateway';
 
 export function createCore(host:Host) {
   const directory = host.directory;
@@ -351,9 +323,9 @@ export function createCore(host:Host) {
     const items = await inventoryService.inspect({ force: Boolean(refresh), telemetry: tel });
     return evaluateInventoryBundle(items, hw);
   });
-  bind('chat-model',z.strictObject({chat:id,model:modelName}),input => {
+  bind('chat-model',z.strictObject({chat:id,model:modelName,provider:z.enum(['auto','ollama','openai','gemini']).optional()}),input => {
     operationalChat(input.chat);
-    runtime.setChatModel(input.chat, input.model);
+    runtime.setChatModel(input.chat, input.model, input.provider);
     return state();
   });
   bind('calibrate-model',z.strictObject({model:modelName,mode:z.enum(['quick','standard']).optional()}),async input => {
@@ -424,6 +396,8 @@ export function createCore(host:Host) {
     }
     const schedulerChanged = old.autonomous !== value.autonomous || old.interval !== value.interval || old.gameMode !== value.gameMode;
     if ((!value.autonomous && old.autonomous) || (!old.gameMode && value.gameMode)) runtime.cancel();
+    if (old.modelMode!==value.modelMode || old.cloudProvider!==value.cloudProvider ||
+        old.openaiModel!==value.openaiModel || old.geminiModel!==value.geminiModel) runtime.revokeCloudSession();
     store.settings(value);
     if (schedulerChanged) runtime.schedule(value.interval, !old.autonomous && value.autonomous ? 'Увімкнення автономності' : 'Зміна налаштувань розкладу');
     changed();
@@ -757,11 +731,24 @@ export function createCore(host:Host) {
     if (!profileProcesses().some(process => process.id === processId)) throw new Error('Процес недоступний у цьому профілі.');
     processManager.stop(processId);
   });
-  bind('send',z.object({chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),images:z.array(z.string().min(16).max(9_000_000)).max(6).optional(),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional(),forcePlan:z.boolean().optional(),privateContext:z.boolean().optional()}),async input => {
+  bind('revoke-cloud-session',id,session=>runtime.revokeCloudSession(session));
+  bind('send',z.object({cloudContext:cloudContextSchema.optional(),cloudSession:id.optional(),chat:id,text:z.string().trim().max(24000),attachments:z.array(path).max(6),images:z.array(z.string().min(16).max(9_000_000)).max(6).optional(),browserImage:z.boolean().optional(),browserPage:z.boolean().optional(),clientMessageId:z.string().max(120).optional(),forcePlan:z.boolean().optional(),privateContext:z.boolean().optional()}),async input => {
     operationalChat(input.chat);
     const profile = store.profile;
     if (input.attachments.length + (input.images?.length ?? 0) > 6) throw new Error('Максимум 6 вкладень на повідомлення.');
     let text = input.text;
+    const files:{name:string;text:string}[]=[];
+    const cloud=input.cloudContext;
+    const wantsFiles=Boolean(cloud && input.attachments.length);
+    const checkTarget=()=>{
+      const chat=operationalChat(input.chat);
+      if (profile!==store.profile || !chatAllowsCloud(chat) || chatTextProvider(store.settings(),chat.provider)==='ollama' ||
+          input.privateContext || (input.forcePlan && !chat.projectId) || input.browserPage || (!text.trim() && !input.images?.length && !input.attachments.length && !input.browserImage) || text.trim().startsWith('/'))
+        throw new Error('Для зовнішнього аналізу потрібні звичайний чат, текст запиту й вибрана хмарна модель.');
+    };
+    if(wantsFiles || (cloud && (input.browserImage || input.images?.length)) || ((cloud?.agent || cloud?.memory) && !input.text.trim().startsWith('/'))) {
+      checkTarget();
+    }
     const images: string[] = [];
     for (const file of input.attachments) {
       if (!selectedAttachments.has(file)) throw new Error('Оберіть вкладення через діалог або перетягніть файл у чат.');
@@ -769,7 +756,10 @@ export function createCore(host:Host) {
       if (space.directory) throw new Error('Додавайте папки через робочий простір.');
       const resolved = projectPath(space,'','read');
       const ext = extname(resolved).toLowerCase();
-      if (['.png','.jpg','.jpeg','.webp'].includes(ext)) {
+      if (wantsFiles && !['.png','.jpg','.jpeg','.webp'].includes(ext)) {
+        checkTarget();
+        files.push({name:space.name,text:readText(resolved,16000)});
+      } else if (['.png','.jpg','.jpeg','.webp'].includes(ext)) {
         if (lstatSync(resolved).size > 6*1024*1024) throw new Error('Зображення понад 6 МіБ.');
         images.push(readFileSync(resolved).toString('base64'));
       } else text += '\n\nВкладення ' + space.name + '\n' + readText(resolved,16000);
@@ -784,7 +774,7 @@ export function createCore(host:Host) {
     if (profile !== store.profile) throw new Error('Активний профіль змінився.');
     operationalChat(input.chat);
     return runtime.send(input.chat,text || 'Проаналізуй вкладення.',images,{
-      page:page ? JSON.stringify({
+      page:page && !(cloud && input.browserImage) ? JSON.stringify({
         url:page.url,
         title:page.title,
         layout:page.layout,
@@ -796,7 +786,11 @@ export function createCore(host:Host) {
         console:page.console,
         network:page.network,
       }) : undefined,
-      remember:!input.privateContext && !page && !input.attachments.length && !(input.images?.length) ? input.text : undefined,
+      cloudContext:cloud,
+      cloudFiles:files.length ? files : undefined,
+      cloudSession:input.cloudSession,
+      hasAttachments:Boolean(input.attachments.length || images.length),
+      remember:!cloud?.memory && !input.privateContext && !page && !input.attachments.length && !(input.images?.length) ? input.text : undefined,
       privateContext:input.privateContext,
       clientMessageId:input.clientMessageId,
       forcePlan:input.forcePlan,
@@ -1013,7 +1007,11 @@ export function createCore(host:Host) {
   bind('add-memory',z.object({kind:z.enum(memoryKinds),text:z.string().trim().min(1).max(6000),workspace:id.or(z.literal('')),projectId:id.nullable().optional()}),input => {
     if (maintenance.size) throw new Error('Триває операція з чатом.');
     if (input.workspace) store.item('workspaces',input.workspace);
-    if (input.projectId) projectService.get(input.projectId);
+    if (input.projectId) {
+      const project=projectService.get(input.projectId);
+      if(project.archivedAt || project.memoryScope==='none' || (input.workspace && !project.workspaceIds.includes(input.workspace)))
+        throw new Error('Неможливо додати запис у пам’ять цього проєкту.');
+    }
     addMemory(store,input.kind,input.text,'Користувач',input.workspace,'',undefined,input.projectId ?? null);
     runtime.notifyActivity('новий запис пам’яті');
     changed();
@@ -1049,6 +1047,9 @@ export function createCore(host:Host) {
     const task = store.item('tasks',input.id);
     const grant = input.grant;
     if (grant) {
+      const settings=store.settings();
+      if(grant.provider && (host.directPaths || settings.modelMode==='local' || settings[grant.provider==='openai'?'openaiModel':'geminiModel']!==grant.model))
+        throw new Error('Перевірте вибір зовнішньої моделі.');
       const space = store.item('workspaces',grant.workspace);
       if (space.origin === 'attachment_legacy' || space.origin === 'quarantine') throw new Error('Робочий ресурс недоступний.');
       if (task.sourceChatId && resolveWorkingContext(store, operationalChat(task.sourceChatId)).workspaceId !== space.id) throw new Error('Папка не належить чату завдання.');
@@ -1286,8 +1287,15 @@ export function createCore(host:Host) {
       if (valid.success) selectedAttachments.add(valid.data);
     },
     log:(kind:string,detail:unknown) => store.log(kind,detail),
+    grantCloudSession(value:unknown) {
+      const request=cloudGrantSchema.parse(value);
+      operationalChat(request.chat);
+      if(closed || switchingProfile) throw new Error('Профіль змінюється.');
+      return runtime.grantCloudSession(request);
+    },
+    profile:() => store.profile,
     settings:() => store.settings(),
-    releaseEditorDrafts() { store.releaseEditorDrafts(); releaseFileGrants(); },
+    releaseEditorDrafts() { runtime.revokeCloudSession(); store.releaseEditorDrafts(); releaseFileGrants(); },
     terminalContext(profile: string, chatId: string, subdirectory?: string, starting = false) {
       if (closed || switchingProfile || profile !== store.profile) throw new Error('Активний профіль змінився.');
       const chat = operationalChat(chatId);

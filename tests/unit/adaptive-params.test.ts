@@ -12,7 +12,8 @@ import {
   resolveAdaptiveParams,
 } from '../../src/main/adaptive-params';
 import { ContextBudgetManager } from '../../src/main/context-budget';
-import { autoSplitStageAtMaxContext } from '../../src/main/plan-engine';
+import { extractExecutionCriteria } from '../../src/main/execution-criteria';
+import { autoSplitStageAtMaxContext, orderedFileSteps } from '../../src/main/plan-engine';
 import type { ResourceSnapshot } from '../../src/main/resources';
 
 function tempDir(prefix: string) {
@@ -392,7 +393,13 @@ describe('Adaptive Model Parameter Management Unit Tests', () => {
       updatedAt: Date.now(),
     };
 
+    expect(orderedFileSteps('1. Створи файл src/lib.js\n2. Онови docs/lib.js та запусти npm test')?.map(step => step.path))
+      .toEqual(['src/lib.js','docs/lib.js']);
+    expect(orderedFileSteps('1. Створи файл src/lib.js\n2. Перевір документацію')).toBeUndefined();
+    plan.criteria = extractExecutionCriteria({prompt:'Запусти dev-сервер цього тестового проєкту',hasWorkspace:true,hasBrowser:true,stages:plan.stages});
+    expect(plan.criteria.some(c => c.id === 'test:run')).toBe(false);
     const split = autoSplitStageAtMaxContext(plan, 's1');
+    expect(plan.criteria.filter(c => c.id.startsWith('stage:s1:')).map(c => c.stageId)).toEqual([split.firstStageId,split.secondStageId]);
     expect(split.split).toBe(true);
     expect(plan.stages).toHaveLength(4);
     expect(plan.stages[0].status).toBe('skipped');

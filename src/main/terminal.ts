@@ -124,7 +124,28 @@ function resolvePackageManagerCli(nodeExe: string, manager: 'pnpm' | 'yarn'): { 
   throw new Error('Інструмент ' + manager + ' не знайдено у системі.');
 }
 
-function resolveProcessInvocation(cwd: string, spec: ProcessSpec): { program: string; args: string[]; label: string } {
+function packageRoot(cwd: string, root: string, args: string[]) {
+  if (args.some(arg => /^(?:--(?:prefix|cwd|dir|global|location)|-C|-g)(?:=|$)/iu.test(arg))) {
+    throw new Error('Каталог пакета визначає робочий простір. Задайте cwd у межах проєкту.');
+  }
+  if (args.length === 1 && ['--version','-v','init'].includes(args[0])) return cwd;
+  const boundary = realpathSync.native(root);
+  let directory = realpathSync.native(cwd);
+  while (true) {
+    const rel = relative(boundary,directory);
+    if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) break;
+    const manifest = join(directory,'package.json');
+    if (existsSync(manifest)) {
+      if (relative(directory,realpathSync.native(manifest)) !== 'package.json') break;
+      return directory;
+    }
+    if (!rel) break;
+    directory = dirname(directory);
+  }
+  throw new Error('У робочому просторі немає доступного package.json. Запуск скриптів батьківського проєкту заборонено.');
+}
+
+function resolveProcessInvocation(cwd: string, spec: ProcessSpec, root: string): { program: string; args: string[]; label: string } {
   const base = basename(spec.executable).toLowerCase().replace(/\.(?:exe|cmd|bat)$/u, '');
   const nodeExe = findNodeExecutable();
   if (base === 'git') {
@@ -137,9 +158,11 @@ function resolveProcessInvocation(cwd: string, spec: ProcessSpec): { program: st
   }
   if (base === 'npm' || base === 'npx') {
     const cli = findNpmCli(nodeExe, base === 'npm' ? 'npm-cli.js' : 'npx-cli.js');
-    return { program: nodeExe, args: [cli, ...spec.args], label: [base, ...spec.args].join(' ') };
+    const directory = packageRoot(cwd,root,spec.args);
+    return { program: nodeExe, args: [cli, '--prefix', directory, ...spec.args], label: [base, ...spec.args].join(' ') };
   }
   if (base === 'pnpm' || base === 'yarn') {
+    packageRoot(cwd,root,spec.args);
     const resolved = resolvePackageManagerCli(nodeExe, base);
     return { program: resolved.program, args: [...resolved.prefixArgs, ...spec.args], label: [base, ...spec.args].join(' ') };
   }
@@ -300,7 +323,7 @@ export async function runProcess(
   if (basename(spec.executable).toLowerCase().replace(/\.exe$/u, '') === 'git') {
     assertGitSafe(cwd, spec.args);
   }
-  const prepared = resolveProcessInvocation(cwd, spec);
+  const prepared = resolveProcessInvocation(cwd, spec, space.root);
   const timeoutMs = Math.max(2000, Math.min(300000, spec.timeoutMs ?? 90000));
   const startedAt = Date.now();
 
@@ -387,7 +410,7 @@ export class ProcessManager {
       this.items.get(running.id)?.owners.add(owner);
       return running;
     }
-    const prepared = resolveProcessInvocation(cwd, spec);
+    const prepared = resolveProcessInvocation(cwd, spec, space.root);
     const nativeEnv = buildChildEnv(space.root);
     const id = randomUUID();
     const child = spawn(prepared.program, prepared.args, { cwd, env: nativeEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -504,7 +527,7 @@ export function command(space: Workspace, action: TerminalAction, path?: string)
   if (action === 'node-check') throw new Error('Оберіть файл JavaScript.');
   const runtime = findNodeExecutable();
   const npm = findNpmCli(runtime, 'npm-cli.js');
-  return { program: runtime, args: [npm, '--ignore-scripts', 'run', action.slice(4)], cwd };
+  return { program: runtime, args: [npm, '--prefix', packageRoot(cwd,space.root,[]), '--ignore-scripts', 'run', action.slice(4)], cwd };
 }
 
 export function execute(prepared: ReturnType<typeof command>, signal: AbortSignal) {

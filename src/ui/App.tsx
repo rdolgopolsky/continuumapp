@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Activity, Atom, Bell, BookOpen, ChevronRight, CircleStop, Globe2, History, LayoutGrid, MessageSquareDashed, PanelLeft, PanelRight, Plus, Settings2, Sparkles, TerminalSquare, X } from 'lucide-react';
-import type { ActivityEvent, AgentRun, Chat, Entry, ExecutionPlan, Message, Metrics, PlanEvent, Project, Settings, State, StreamEvent, WorkspacePermissions } from '../contracts';
+import { chatAllowsCloud, chatTextProvider, providerModelKey } from '../contracts';
+import type { ActivityEvent, AgentRun, Chat, ChatProvider, CloudContext, Entry, ExecutionPlan, Message, Metrics, PlanEvent, Project, Settings, State, StreamEvent, WorkspacePermissions } from '../contracts';
 import { Splitter } from '../../shared/ui/components/Splitter';
 import { StatusIndicator } from '../../shared/ui/components/Feedback';
 import { api, IconButton, permissionLabels, Timeline, workspaceBasePermissions } from './controls';
@@ -27,7 +28,7 @@ const sections = [
   ['settings', 'Налаштування', Settings2],
 ] as const;
 type View = 'chat' | 'inbox' | 'project' | 'spaces' | typeof sections[number][0];
-type ComposerDraft = { text: string; attachments: string[]; pastedImages: PastedImage[]; capture: Capture; draftModel?: string; privateContext?: boolean };
+type ComposerDraft = { text: string; attachments: string[]; pastedImages: PastedImage[]; capture: Capture; draftModel?: string; draftProvider?: ChatProvider; privateContext?: boolean };
 const emptyDraft: ComposerDraft = { text: '', attachments: [], pastedImages: [], capture: 'off' };
 const emptyTree: Entry[] = [];
 
@@ -127,8 +128,24 @@ export function App() {
   const storedRightWidth = chatContext && !currentChat?.temporary ? Number(localStorage.getItem(`continuum-inspector-width:${chatContext}`)) : 0;
   const rightWidth = (chatContext ? rightWidths[chatContext] : undefined) || (Number.isFinite(storedRightWidth) ? storedRightWidth : 0) || settings?.right || settings?.rightPreferredWidth || 310;
   const activeChatModel = currentChat?.model || currentDraft.draftModel || settings?.model || 'Ollama';
+  const [switchingModel,setSwitchingModel]=useState(false);
+  const choice=currentChat?.provider ?? currentDraft.draftProvider ?? 'auto';
+  const routingAvailable=Boolean(api.provider && api.chatModel && chatAllowsCloud(currentChat));
+  const provider=settings && routingAvailable ? chatTextProvider(settings,choice) : 'ollama';
+  const [cloudSession,setCloudSession]=useState<string>();
+  const [cloudContext,setCloudContext]=useState<CloudContext>({history:true,memory:false,agent:false});
+  const consentModel=provider!=='ollama' && settings && view==='chat' && api.revokeCloudSession
+    ? settings[providerModelKey(provider)] : undefined;
+  useEffect(()=>()=>{
+    if (cloudSession && cloudSession!=='pending') void api.revokeCloudSession?.(cloudSession).catch(()=>undefined);
+  },[cloudSession]);
+  useEffect(()=>setCloudSession(undefined),[profile,provider,consentModel,view,settings?.modelMode]);
+  useEffect(()=>{
+    setCloudContext(previous=>({...previous,memory:false,agent:false}));
+  },[profile,view]);
+  const displayModel=provider==='ollama' || !settings ? activeChatModel : settings[providerModelKey(provider)] || 'Оберіть модель';
   const modelLocked = Boolean(
-    pending ||
+    switchingModel || pending ||
     activeRun?.status === 'running' ||
     plans.some(p => ['planning', 'running', 'paused', 'verifying'].includes(p.status)),
   );
@@ -252,6 +269,8 @@ export function App() {
   }, [treeContext]);
 
   function fresh(clearNewDraft = false) {
+    setCloudSession(undefined);
+    setCloudContext(previous=>({...previous,memory:false,agent:false}));
     navigation.current += 1;
     active.current = undefined;
     setChat(undefined);
@@ -354,7 +373,7 @@ export function App() {
     return () => window.removeEventListener('keydown', shortcut);
   }, [view, chatContext, creatingChat]);
 
-  async function submitPrompt(submittedText: string, submittedAttachments: string[], submittedImages: PastedImage[], submittedCapture: Capture, existingClientId?: string, overrideModel?: string, privateContext?: boolean) {
+  async function submitPrompt(submittedText: string, submittedAttachments: string[], submittedImages: PastedImage[], submittedCapture: Capture, existingClientId?: string, overrideModel?: string, privateContext?: boolean, draftProvider?: ChatProvider) {
     const clientMessageId = existingClientId ?? crypto.randomUUID();
     const imagePayloads = submittedImages.map(image => image.data);
     const optimistic: Message = {
@@ -380,16 +399,33 @@ export function App() {
     const request = navigation.current;
     try {
       const item = chat ?? await api.newChat();
-      if (!chat && overrideModel && overrideModel !== item.model && api.chatModel) {
-        setState(await api.chatModel({ chat: item.id, model: overrideModel }));
+      if (!chat && (draftProvider || (overrideModel && overrideModel !== item.model)) && api.chatModel) {
+        setState(await api.chatModel({ chat: item.id, model: overrideModel || item.model || activeChatModel, provider:draftProvider }));
       }
       if (navigation.current === request) {
         active.current = item.id;
         setChat(item);
+        if (!chat) setDrafts(previous=>({...previous,__new__:emptyDraft}));
+      }
+      const command=/^\/(openai|gemini)\s+(\S+)/iu.exec(submittedText.trim());
+      const sameTarget=command && command[1].toLowerCase()===provider && command[2]===consentModel;
+      const cloud=consentModel && provider!=='ollama' && !existingClientId && !privateContext &&
+        (!submittedText.trim().startsWith('/') || (sameTarget && !submittedAttachments.length && !submittedImages.length)) ? cloudContext : undefined;
+      let session=cloud ? cloudSession : undefined;
+      if(session==='pending' && api.grantCloudSession && profile && provider!=='ollama' && consentModel && cloud){
+        if(navigation.current!==request) throw new Error('Чат змінився.');
+        session=await api.grantCloudSession({profile,chat:item.id,provider,model:consentModel,context:cloud});
+        if(navigation.current!==request){
+          await api.revokeCloudSession?.(session);
+          throw new Error('Чат змінився.');
+        }
+        setCloudSession(session);
       }
       await api.send({
         chat: item.id,
         text: submittedText,
+        cloudSession:session,
+        cloudContext:cloud,
         attachments: submittedAttachments,
         images: imagePayloads.length ? imagePayloads : undefined,
         browserImage: submittedCapture === 'image',
@@ -400,6 +436,7 @@ export function App() {
       if (active.current === item.id) {
         const [rows, loadedRuns, loadedPlans] = await Promise.all([api.messages(item.id), api.runs(item.id), api.plans(item.id)]);
         if (active.current !== item.id) return;
+        if (rows.at(-1)?.errorDetail?.startsWith('Дозвіл застарів') || rows.at(-1)?.errorDetail==='Передачу відхилено.') setCloudSession(undefined);
         setMessages(previous => reconcileMessages(previous, rows));
         setRuns(loadedRuns);
         setPlans(loadedPlans);
@@ -420,14 +457,14 @@ export function App() {
 
   function send(event: FormEvent) {
     event.preventDefault();
-    if (creatingChat || pending || (!currentDraft.text.trim() && !currentDraft.attachments.length && !currentDraft.pastedImages.length && currentDraft.capture === 'off')) return;
+    if (creatingChat || switchingModel || pending || (!currentDraft.text.trim() && !currentDraft.attachments.length && !currentDraft.pastedImages.length && currentDraft.capture === 'off')) return;
     const submittedText = currentDraft.text;
     const submittedAttachments = currentDraft.attachments;
     const submittedImages = currentDraft.pastedImages;
     const submittedCapture = currentDraft.capture;
     const submittedModel = currentDraft.draftModel;
-    setDrafts(previous => ({ ...previous, [draftKey]: emptyDraft }));
-    void submitPrompt(submittedText, submittedAttachments, submittedImages, submittedCapture, undefined, submittedModel, currentDraft.privateContext);
+    setDrafts(previous => ({ ...previous, [draftKey]: currentChat ? emptyDraft : {...emptyDraft,draftProvider:currentDraft.draftProvider,draftModel:submittedModel} }));
+    void submitPrompt(submittedText, submittedAttachments, submittedImages, submittedCapture, undefined, submittedModel, currentDraft.privateContext, currentDraft.draftProvider);
   }
 
   async function pick(folder: boolean) {
@@ -784,8 +821,8 @@ export function App() {
                         workspaces={state?.workspaces ?? []}
                         skills={state?.skills ?? []}
                         adaptiveMode={settings.adaptiveMode}
-                        activeModel={activeChatModel}
-                        modelProfile={health?.profiles?.[activeChatModel] ?? health?.profiles?.[activeChatModel + ':latest']}
+                        activeModel={displayModel}
+                        modelProfile={provider==='ollama' ? health?.profiles?.[activeChatModel] ?? health?.profiles?.[activeChatModel + ':latest'] : undefined}
                         planWorkspaceLocked={planWorkspaceLocked}
                         draftText={currentDraft.text}
                         onBindWorkspace={workspaceId => void run(() => bindChatFolder(workspaceId))}
@@ -902,6 +939,28 @@ export function App() {
                 pastedImages={currentDraft.pastedImages}
                 capture={currentDraft.capture}
                 model={activeChatModel}
+                cloudConsent={consentModel ? {
+                  target:(provider==='openai'?'OpenAI':'Gemini')+' · '+consentModel+(currentChat?.projectId?' · дані проєкту й результати інструментів':''),
+                  enabled:Boolean(cloudSession),
+                  toggle:enabled=>setCloudSession(enabled ? 'pending' : undefined),
+                  context:cloudContext,
+                  change:patch=>{
+                    setCloudSession(previous=>previous ? 'pending' : undefined);
+                    setCloudContext(previous=>({...previous,...patch}));
+                  },
+                } : undefined}
+                switchingModel={switchingModel}
+                routing={routingAvailable && settings && profile ? {
+                  profile, settings, choice,
+                  choose:provider=>{
+                    setCloudSession(undefined);
+                    if (currentChat && api.chatModel) {
+                      setSwitchingModel(true);
+                      void run(async()=>setState(await api.chatModel!({chat:currentChat.id,model:activeChatModel,provider}))).finally(()=>setSwitchingModel(false));
+                    } else updateDraft(draftKey,draft=>({...draft,draftProvider:provider}));
+                  },
+                  save:values=>{setCloudSession(undefined); setSwitchingModel(true); void modify(values).finally(()=>setSwitchingModel(false));},
+                } : undefined}
                 online={health?.online ?? true}
                 models={health?.models}
                 inventory={health?.inventory}
@@ -936,6 +995,7 @@ export function App() {
                       });
                     }
                     setState(await api.chatPermissions!({ chatId: targetChat.id, ...input }));
+                    setCloudSession(undefined);
                   });
                 } : undefined}
                 onRetry={() => {
@@ -1024,9 +1084,9 @@ export function App() {
                 {view === 'settings' && <button className="button" type="button" onClick={() => go('spaces')}>Розширені файлові доступи</button>}
                 {view === 'tasks' && state && <Tasks state={state} run={run} openChat={item => void openChat(item)} />}
                 {view === 'skills' && state && <SkillsPage skills={state.skills ?? []} proposals={state.skillProposals ?? []} workspaces={state.workspaces ?? []} run={run} onStateChange={async () => { const latest = await api.state(); setState(latest); }} />}
-                {view === 'memory' && state && <MemoryPage run={run} workspace="" profile={state.profile} />}
+                {view === 'memory' && state && <MemoryPage projects={state.projects} run={run} workspace="" profile={state.profile} />}
                 {view === 'autonomy' && state && <Autonomy state={state} modify={values => void modify(values)} />}
-                {view === 'settings' && settings && <Preferences
+                {view === 'settings' && settings && <Preferences profile={state!.profile}
                   settings={settings}
                   health={health}
                   modify={values => void modify(values)}
@@ -1106,7 +1166,7 @@ export function App() {
                   tasks={currentChat ? state?.tasks.filter(task => task.sourceChatId === currentChat.id || (currentProject && task.projectId === currentProject.id)) ?? [] : []}
                   audit={currentChat ? state?.audit.filter(item => item.chat === currentChat.id) ?? [] : []}
                   nextCycle={state?.next ?? null}
-                  activeModel={activeChatModel}
+                  activeModel={displayModel}
                   tools={filesContext && fileBuffers && profile && currentChat && space ? <WorkspaceFiles key={filesContext} location={{profile, chat:currentChat.id, id:space.id}} mode={inspectorTab}
                     shown={inspectorOpen} setMode={changeInspectorTab} buffers={fileBuffers} theme={settings?.theme ?? 'dark'} persistent={!currentChat.temporary}
                     rightWidth={numericRightWidth}
@@ -1150,7 +1210,7 @@ export function App() {
         workspaceName={space?.name}
         running={Boolean(pending || activeRun?.status === 'running' || state?.busy)}
         adaptiveMode={settings?.adaptiveMode}
-        activeModel={activeChatModel}
+        activeModel={displayModel}
         gitRepo={gitRepoState.isRepo}
         gitDirtyCount={gitRepoState.dirtyCount}
         editorVisible={Boolean(inspectorOpen && inspectorTab === 'editor' && activeEditorPath)}

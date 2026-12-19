@@ -10,7 +10,7 @@ import type {
   PlanStage,
   Workspace,
 } from '../contracts';
-import { analyzeBrowserRequirements, verifyBrowserCompletion } from './browser-verification';
+import { affectsPage, analyzeBrowserRequirements, verifyBrowserCompletion } from './browser-verification';
 import { fileHash, hasPermission, isBlockedSegment, projectPathFor, readText } from './workspaces';
 
 export interface LocalGitState {
@@ -18,6 +18,7 @@ export interface LocalGitState {
   localUserName: string | null;
   localUserEmail: string | null;
   headHash: string | null;
+  indexVerified?: boolean;
   trackedFiles: string[];
   statusLines: string[];
 }
@@ -71,21 +72,31 @@ function safeGitExec(root: string, args: string[]): { ok: boolean; stdout: strin
   }
 }
 
+export function gitWriteGuard(args: Record<string, unknown>, criteria: () => ExecutionCriterion[]) {
+  if (typeof args.executable !== 'string' || !/^git(?:\.exe)?$/iu.test(args.executable) ||
+      !Array.isArray(args.args) || !args.args.some(arg => ['add','commit','stage'].includes(arg))) return;
+  const missing = criteria().find(item => item.mandatory && item.status !== 'verified' &&
+    (item.id === 'file:.gitignore' || item.id === 'git:gitignore-entries'));
+  if (missing) return 'Перед індексацією та комітом перевір .gitignore в корені робочого простору. ' +
+    (missing.failureReason || missing.description);
+}
+
 export function probeLocalGitState(space: Workspace | undefined): LocalGitState {
   if (!space || !space.directory || !existsSync(join(space.root, '.git'))) {
     return { hasRepo: false, localUserName: null, localUserEmail: null, headHash: null, trackedFiles: [], statusLines: [] };
   }
-  const nameRes = safeGitExec(space.root, ['config', '--local', '--get', 'user.name']);
-  const emailRes = safeGitExec(space.root, ['config', '--local', '--get', 'user.email']);
+  const config = safeGitExec(space.root, ['config', '--local', '--null', '--get-regexp', '^user[.](name|email)$']);
+  const local = (key:string) => config.stdout.split('\0').findLast(line => line.startsWith(key + '\n'))?.slice(key.length + 1).trim() || null;
   const headRes = safeGitExec(space.root, ['rev-parse', '--verify', 'HEAD']);
-  const lsRes = safeGitExec(space.root, ['ls-files']);
+  const lsRes = safeGitExec(space.root, ['ls-files', '-z']);
   const statusRes = safeGitExec(space.root, ['status', '--short']);
   return {
     hasRepo: true,
-    localUserName: nameRes.ok && nameRes.stdout ? nameRes.stdout : null,
-    localUserEmail: emailRes.ok && emailRes.stdout ? emailRes.stdout : null,
+    localUserName: local('user.name'),
+    localUserEmail: local('user.email'),
     headHash: headRes.ok && /^[a-f0-9]{4,64}$/iu.test(headRes.stdout) ? headRes.stdout : null,
-    trackedFiles: lsRes.ok && lsRes.stdout ? lsRes.stdout.split(/\r?\n/u).map(s => s.trim()).filter(Boolean) : [],
+    indexVerified: lsRes.ok && statusRes.ok,
+    trackedFiles: lsRes.ok ? lsRes.stdout.split('\0').filter(Boolean) : [],
     statusLines: statusRes.ok && statusRes.stdout ? statusRes.stdout.split(/\r?\n/u).map(s => s.trim()).filter(Boolean) : [],
   };
 }
@@ -285,7 +296,7 @@ export function extractExecutionCriteria(input: {
       });
     }
 
-    const asksTestRun = /(?:запусти|виконай|прожени|run|execute)[^\n]{0,40}(?:\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b|\bnode\s+--test\b|\bvitest\b|тест)/iu.test(prompt) ||
+    const asksTestRun = /(?:запусти|виконай|прожени|run|execute)[^\n]{0,40}(?:\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b|\bnode\s+--test\b|\bvitest\b|тест(?:и|ів|ування)?(?![\p{L}]))/iu.test(prompt) ||
       /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b|\bnode\s+--test\b/iu.test(prompt);
     if (asksTestRun) {
       const fileDeps = criteria.filter(c => c.evidenceType === 'file').map(c => c.id);
@@ -522,7 +533,7 @@ export function evaluateExecutionCriteria(
   }
 
   const completedOps = ctx.operations.filter(op => op.status === 'completed');
-  const gitState = probeLocalGitState(ctx.space);
+  const gitState = probeLocalGitState(criteria.some(c => c.id.startsWith('git:')) && ctx.space && hasPermission(ctx.space, 'git') ? ctx.space : undefined);
   const browserCheck = verifyBrowserCompletion({
     text: ctx.originalPrompt,
     operations: ctx.operations,
@@ -562,7 +573,14 @@ export function evaluateExecutionCriteria(
         }
         const content = readText(fullPath, 64 * 1024);
         const requiredEntries = extractGitignoreEntries(ctx.originalPrompt);
-        const missingEntries = requiredEntries.filter(entry => !content.includes(entry));
+        const patterns = content.split(/\r?\n/u).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+        const missingEntries = requiredEntries.filter(entry => {
+          const literal = entry === 'node_modules' || entry === 'coverage' || entry === 'dist' || entry === '.cache' ? entry + '/' : entry;
+          if (!patterns.some(pattern => [entry,literal].includes(pattern.replace(/^\//u,'')))) return true;
+          if (!gitState.hasRepo || !ctx.space) return false;
+          return !safeGitExec(ctx.space.root,['check-ignore','--no-index','--',literal]).ok ||
+            gitState.trackedFiles.some(file => file === entry || file.startsWith(entry + '/'));
+        });
         if (missingEntries.length) {
           item.status = 'failed';
           item.failureReason = 'У .gitignore відсутні обов’язкові записи: ' + missingEntries.join(', ');
@@ -616,7 +634,13 @@ export function evaluateExecutionCriteria(
           item.evidenceRef = undefined;
         } else {
           const text = readText(fullPath, 256 * 1024);
-          if (!text.trim()) {
+          const update = [...ctx.originalPrompt.matchAll(/(?:онови|відредагуй|update|edit)\s+(?:(?:файл|file)\s+)?[\x60]?([\w./-]+\.[\w-]+)/giu)]
+            .some(match => normalizeRelPath(match[1]).toLowerCase() === target.toLowerCase());
+          if (update && !ctx.modifiedFiles.some(path => normalizeRelPath(path).toLowerCase() === target.toLowerCase())) {
+            item.status = 'pending';
+            item.failureReason = 'Не підтверджено оновлення ' + target;
+            item.evidenceRef = undefined;
+          } else if (!text.trim()) {
             item.status = 'failed';
             item.failureReason = 'Файл порожній: ' + target;
             item.evidenceRef = undefined;
@@ -683,7 +707,7 @@ export function evaluateExecutionCriteria(
           item.status = 'failed';
           item.failureReason = 'До індексу/коміту Git потрапили заборонені об’єкти: ' + leaked.join(', ');
           item.evidenceRef = undefined;
-        } else if (statusOp) {
+        } else if (gitState.indexVerified && (statusOp || criteria.some(c => c.id === 'git:commit' && c.status === 'verified'))) {
           item.status = 'verified';
           item.evidenceRef = 'git status (exit 0)';
           item.failureReason = undefined;
@@ -696,13 +720,13 @@ export function evaluateExecutionCriteria(
         const commitOp = completedOps.findLast(
           op => op.tool === 'terminal_run' && /^git(?:\.exe)?\s+commit(?:\s|$)/iu.test(op.target ?? '') && !/(?:--dry-run|--help|-h)/iu.test(op.target ?? ''),
         );
-        if (gitState.headHash) {
+        const proof = commitOp && completedOps.slice(completedOps.indexOf(commitOp)).find(op =>
+          op.tool === 'terminal_run' && op.command?.cwd === commitOp.command?.cwd &&
+          (op === commitOp || /^git(?:\.exe)?\s+rev-parse\b/iu.test(op.target ?? '')) &&
+          /^Git HEAD: [a-f0-9]{4,64}$/u.test(op.result ?? '') && gitState.headHash?.startsWith(op.result!.slice(10)));
+        if (gitState.indexVerified && gitState.headHash && proof) {
           item.status = 'verified';
           item.evidenceRef = 'HEAD:' + gitState.headHash;
-          item.failureReason = undefined;
-        } else if (commitOp && /^Git HEAD: [a-f0-9]{4,64}$/u.test(commitOp.result ?? '')) {
-          item.status = 'verified';
-          item.evidenceRef = commitOp.result;
           item.failureReason = undefined;
         } else {
           item.status = 'pending';
@@ -724,6 +748,11 @@ export function evaluateExecutionCriteria(
       if (!lastTest) {
         item.status = 'pending';
         item.failureReason = 'Потрібен підтверджений запуск тестової команди.';
+        item.evidenceRef = undefined;
+      } else if (lastTest.status !== 'completed' && ctx.operations.slice(lastTestIdx + 1).some(op =>
+        op.status === 'completed' && op.change && !/\.(?:md|txt)$/iu.test(op.change.path))) {
+        item.status = 'pending';
+        item.failureReason = 'Після помилки внесено зміни. Повторіть тестову команду для нової ревізії.';
         item.evidenceRef = undefined;
       } else if (lastTest.status !== 'completed') {
         item.status = 'failed';
@@ -756,7 +785,7 @@ export function evaluateExecutionCriteria(
         continue;
       }
       const neededCount = item.target === '2' ? 2 : 1;
-      const writeOps = completedOps.filter(op => writeToolNames.has(op.tool) && Boolean(op.change));
+      const writeOps = completedOps.filter(op => writeToolNames.has(op.tool) && affectsPage(op));
       const lastEditAt = writeOps.length ? Math.max(...writeOps.map(op => op.finishedAt ?? op.startedAt)) : 0;
       const afterEditShots = lastEditAt > 0
         ? validScreenshots.filter(op => (op.finishedAt ?? op.startedAt) >= lastEditAt)

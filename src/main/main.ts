@@ -1,4 +1,6 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, shell, Tray } from 'electron';
+import { Providers } from './providers';
+import { attachProviders } from './model-gateway';
+import { safeStorage, app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { existsSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -91,6 +93,16 @@ void app.whenReady().then(() => {
       writeFileSync(result.filePath,Buffer.from(base64,'base64'));
       return true;
     },
+  });
+  const providers = attachProviders(environment => new Providers(app.getPath('userData'),safeStorage,
+    core.profile,()=>core.settings().modelMode === 'local',environment));
+  ipcMain.handle('grant-cloud-session',(event:IpcMainInvokeEvent,value:unknown)=>{
+    if(event.sender!==window.webContents || event.senderFrame!==window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');
+    return core.grantCloudSession(value);
+  });
+  ipcMain.handle('provider',(event:IpcMainInvokeEvent,value:unknown) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');
+    return providers.handle(value);
   });
   ipcMain.handle('manual-terminal',async (event:IpcMainInvokeEvent,value:unknown) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Недозволене джерело запиту.');

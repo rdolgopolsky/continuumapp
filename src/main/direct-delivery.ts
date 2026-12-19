@@ -27,10 +27,12 @@ export function toolText(space: Workspace, query: NonNullable<ReturnType<typeof 
 
 export function directIntent(prompt: string) {
   if (resultQuery(prompt)) return true;
+  if (/\b(?:process_(?:start|stop|list)|terminal_run|browser_(?:inspect|tab)|workspace_(?:create_file|write|apply_patch|move|delete)|skill_run_script)\b/iu.test(prompt) &&
+      /(?:виконай|запусти|протестуй|відкрий|перевір|використай|зупини|\b(?:execute|run|start|stop|inspect|test|use)\b)/iu.test(prompt)) return false;
   if (/переказ|перекажи|резюм|підсум|поясн|проаналіз|виправ|перевір|назви|знайди значення|витягни|extract|report the|identify|запусти|онови|зміни|редагу|напиши|переклади|створи|порівня|згенер|скороти|summari[sz]|explain|fix\b|edit\b|translate\b|write\b|create\b|compare\b/iu.test(prompt)) return false;
   if (/(?:перші|останні|рядки|рядків|фрагмент|уривок|lines?\s+\d|excerpt)/iu.test(prompt)) return false;
-  const display = /покаж|вивед|вивест|видай|видат|навед|скопію|прочита[йт]|надай|відобраз|відкрий|дай(?:\s|$)|display|show|print|paste|give me|\b(?:cat|read|output|return)\s/iu.test(prompt);
-  return display && (/вміст|файл|текст|версі[юяї]|історі|переклад|документ|оригінал|вихідний код|конфігурац|лог(?:и|у|\s|$)|журнал|звіт|результати тест|contents?|source code|document|file|translation|story|test results|log\b|config|дослівн|verbatim/iu.test(prompt) || namedPaths(prompt).length > 0);
+  const display = /покаж|вивед|вивест|видай|видат|навед|скопію|прочита[йт]|надай|відобраз|відкрий|(?<![\p{L}\p{N}_])дай(?=\s|$)|display|show|print|paste|give me|\b(?:cat|read|output|return)\s/iu.test(prompt);
+  return display && (/вміст|файл|текст|версі[юяї]|історі|переклад|документ|оригінал|вихідний код|конфігурац|(?<![\p{L}\p{N}_])лог(?:и|у)?(?![\p{L}\p{N}_])|журнал|звіт|результати тест|contents?|source code|document|file|translation|story|test results|\blog\b|config|дослівн|verbatim/iu.test(prompt) || namedPaths(prompt).length > 0);
 }
 
 export function needsNewAction(prompt: string) {

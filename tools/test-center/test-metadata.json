@@ -1,4 +1,139 @@
 {
+  "tests/unit/providers.test.ts": {
+    "testType": "integration",
+    "categories": ["model-selection","security"],
+    "requiredRegression": true,
+    "cases": {
+      "С6.1 · Сховище ізолює профілі, перевіряє IPC та не повертає ключі": {"categories":["security"]},
+      "С6.1 · Каталоги OpenAI і Gemini працюють лише за дозволом та приховують помилки з ключами": {"categories":["model-selection","security"]},
+      "С6.1 · Заміна відкликає активний запит, видалення блокує резервний ключ": {"categories":["security"]}
+    }
+  },
+  "tests/e2e/providers.spec.ts": {
+    "testType": "desktop-e2e",
+    "dependencies": ["electron","windows-session"],
+    "categories": ["security","model-selection"],
+    "timeoutMs": 120000,
+    "requiredRegression": true,
+    "cases": {
+      "С6.2 · Галочка без першого діалогу, відкликання, HTTP 429 та часткова відповідь": {"categories":["security","model-selection"]},
+      "С6.1 · Окремі моделі OpenAI та Gemini після перезапуску й перемикання в чаті": {"categories":["security","model-selection"]},
+      "С6.2 · Вкладення зі скріпки, пам’ять і двоетапний агент без діалогів у Electron": {"categories":["security","model-selection"]},
+      "С6.4 · Сервер, дозволена вкладка та зупинка процесу в проєктному чаті Electron": {"categories":["security","model-selection","agent-execution"]},
+      "С6.3 · Проєкт у Electron, пам’ять, навички й обидва провайдери": {"categories":["security","model-selection","agent-execution"]},
+      "С6.2 · Діалог OpenAI → Gemini передає лише підтверджені пари через Electron": {"categories":["security","model-selection"]},
+      "С6.1 · Electron зберігає, замінює та видаляє захищений ключ після перезапуску": {"categories":["security","model-selection"]}
+    }
+  },
+  "tests/unit/platform-core.test.ts": {
+    "testType": "integration",
+    "categories": [
+      "agent-execution"
+    ],
+    "requiredRegression": true,
+    "cases": {
+      "С6.4 · Бюджет дій, зміна дозволів і відмова перед наступним запитом": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Формат зображень для обох провайдерів і відмова до мережі": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Лише поточне зображення без повторної передачі історії": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · План з двох етапів зі звіркою файлів і прив’язкою моделі": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Невалідний план не підміняється загальним виконанням": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Фонова згода обмежена завданням, моделлю та локальним режимом": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Пауза після HTTP 429 та відновлення без повторення першого запису": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Обрізаний пакет не записується, після паузи доступне відновлення": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Вичерпання повторів великого запису зберігає контрольну точку": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Кроки форми і перезавантаження у тимчасовому Chromium з відкликанням прав": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Для звіту потрібні всі ширини після зміни сайту, README не скидає перевірку": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Багатофайловий сайт із перевіркою в Chromium і відмовою оболонці до запуску": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Селектори завдань не приховують сторінку, ключі блокуються": {"categories":["security","model-selection","agent-execution"]},
+      "С6.5 · Замалий залишок бюджету зупиняє запит до згоди й передачі": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Відмова 429 до повтору, пауза і відновлення з малим бюджетом": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Ненадіслане, обрив і отриманий usage без подвійного списання": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Транспорт враховує окремі параметри моделі і межу користувача": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Відновлення незавершеного обліку є ідемпотентним": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Чернетка переживає обрізання без виконання неповних дій": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Підтверджена чернетка не перезаписує конфліктний файл": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · ORBIT — 29 діапазонів, повний транспорт і контрольні фрагменти": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · A і B зберігаються в одному запиті після length, заміни й обрізання історії": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Облік до розбору відповіді та блокування повтору з однаковою межею": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Чернетка після конфлікту відновлюється без повторної генерації": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · ORBIT у Runtime не завершує неповний сайт без браузерних доказів": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Помилка схеми після usage не губить витрати й не виконує файл": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Перезапуск плану до передачі, після неї й після отримання usage": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · OpenAI без каталогу отримує достатній перший вихід для великого запису": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · OpenAI обмежує запис документа бюджетом і не повторює обрізаний запит": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Редагування частинами перевіряє версію і права після паузи": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Денна межа профілю враховує кеш, довгий вхід і невідомі тарифи": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Повний ORBIT у порожньому проєкті з транспортом і Chromium": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · ORBIT з несправним таймером не проходить приймання": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · ORBIT після виправлення повторює невдалий сценарій": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Статичні огляди й давня взаємодія не підтверджують кнопки": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · OpenAI перевіряє межі входу та поріг довгого кешу": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Один цент у чаті автоматично скорочує вихід OpenAI": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Конкурентні запити не ділять останній цент профілю": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Готова заміна зберігається за конфлікту до запису": {"categories":["security","model-selection","agent-execution"]},
+      "С6.6 · Відновлення та фон не обходять денний ліміт": {"categories":["security","model-selection","agent-execution"]},
+      "С6.4 · Вісім файлів, термінал, браузер і перевірка результатів за кілька кроків": {"categories":["security","model-selection","agent-execution"]},
+      "С6.4 · Заборона недоступних дій, підміни інструмента й відкликання згоди": {"categories":["security","model-selection","agent-execution"]},
+      "С6.3 · Створення, перемикання провайдера та перевірка запису в проєкті": {"categories":["security","model-selection","agent-execution"]},
+      "С6.3 · Права, підміна шляху, секрети та неповний результат": {"categories":["security","model-selection","agent-execution"]},
+      "С6.3 · Пам’ять проєкту та захист від одночасного редагування": {"categories":["security","model-selection","agent-execution"]},
+      "С6.2 · Три факти в одному чаті Ollama → OpenAI → Gemini → Ollama": {"categories":["security","model-selection"]},
+      "С6.2 · Історія, межі бюджету, зміна моделі та ізоляція приватних пар": {"categories":["security","model-selection"]},
+      "С6.2 · Пошук у пам’яті та відкликання джерела до передачі": {"categories":["security","model-selection"]},
+      "С6.2 · Агент обмежений вибраними файлами, не виконує сторонніх команд і перевіряє обсяг": {"categories":["security","model-selection"]},
+      "С6.2 · Контроль витрат агента й заборона другого запиту після відмови": {"categories":["security","model-selection"]},
+      "С6.1 · Дозвіл чату прив’язано до моделі, сесії та перевірки приватності": {"categories":["security","model-selection"]},
+      "С6 · Runtime підтверджує адресата двічі та не передає історію": { "categories": ["security","model-selection"] },
+      "С2 · Підрахунок Unicode, diff і знімок у чаті без моделі": {
+        "categories": [
+          "workspace-terminal",
+          "agent-execution"
+        ]
+      },
+      "С2 · Уточнення, заборонений шлях, зміна прав і Git": {
+        "categories": [
+          "security",
+          "agent-execution"
+        ]
+      },
+      "С3 · npm не шукає скрипт за межею робочого простору": { "categories": ["workspace-terminal","security"] },
+      "С3 · Git перевіряє виключення в корені перед записом індексу": { "categories": ["git","security"] },
+      "С3 · Вісім дій браузера й новий код є окремими доказами": {
+        "categories": [
+          "browser",
+          "agent-execution"
+        ]
+      },
+      "С4 · Межі контексту й повторні докази зберігають запит та економлять токени": {
+        "categories": [
+          "context-budget"
+        ]
+      },
+      "С5 · Перезапуск зберігає намір та доказ, зміна ревізії блокує повтор": {
+        "categories": [
+          "execution-continuity",
+          "storage-persistence"
+        ]
+      },
+      "С6 · OpenAI та Gemini приймають SSE з розривом UTF-8 і невідомим usage": {
+        "categories": [
+          "model-selection"
+        ]
+      },
+      "С6 · Локальна політика, секрети, скасування й зміна адресата забороняють передачу": {
+        "categories": [
+          "security",
+          "model-selection"
+        ]
+      },
+      "С6 · Обрив, HTTP-помилка та неповний виклик інструмента не дають успіху": {
+        "categories": [
+          "security",
+          "model-selection"
+        ]
+      }
+    }
+  },
   "tests/e2e/phase31-navigation-lifecycle.spec.ts": {
     "testType": "web-e2e",
     "dependencies": [

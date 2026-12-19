@@ -21,3 +21,20 @@ export function planVerdict(summary: string, passed: boolean, missing: string[],
   const reason = missing.filter(value => value.trim()).join(' ');
   return assessOutcome('plan', summary, { reason, finish, evidence: passed });
 }
+
+export function wantsPageCode(text: string) {
+  return /(?:назви|вкажи|повідом|поверни|який|report|return|give)\s+(?:мені |the )?(?:код|code)(?![\p{L}])/iu.test(text)
+    && /натис|клік|click|browser_tab/iu.test(text);
+}
+
+export function revealedCode(before: string, after: string) {
+  const codes = (text: string) => new Set(text.match(/\b(?:[A-Z]{2,15}-\d{2,12}|\d{4,10})\b/gu) ?? []);
+  const old = codes(before);
+  const added = [...codes(after)].filter(code => !old.has(code));
+  return added.length === 1 ? added[0] : undefined;
+}
+
+export function pageCode(ops: AgentRun['operations'], origins: string[]) {
+  const last = ops.findLast(op => op.tool === 'browser_tab' && ['click','go','new-tab','switch','reload','back','forward','close-tab'].includes(op.target ?? ''));
+  return last?.status === 'completed' && last.target === 'click' && last.pageCode && origins.includes(last.pageCode.origin) ? last.pageCode.value : undefined;
+}

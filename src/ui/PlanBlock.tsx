@@ -1,3 +1,4 @@
+import { CloudCost } from './CloudCost';
 import { taskBudgetLimits } from '../contracts';
 import { useEffect, useState } from 'react';
 import {
@@ -155,7 +156,7 @@ export function PlanBlock({
           {plan.status === 'paused' && onResume && (
             <button type="button" className="c2-btn c2-btn--primary c2-btn--sm plan__btn" onClick={() => onResume(plan.id)}>
               <Play size={13} />
-              Продовжити
+              {plan.pendingEffect ? 'Звірити дію й продовжити' : 'Продовжити'}
             </button>
           )}
           {(isActive || plan.status === 'paused') && onCancel && (
@@ -261,7 +262,9 @@ export function PlanBlock({
 
           <details className="c2-activity__details">
             <summary style={{ cursor: 'pointer' }}>Технічні метрики плану ({plan.metrics.totalTokens} / {plan.budgets.mode === 'unlimited' ? 'без ліміту' : plan.budgets.maxTaskTokens} токенів)</summary>
+            {plan.cloudProvider && <CloudCost requests={plan.metrics.requests}/>}
             <div className="c2-activity__params">
+              {plan.metrics.uncertainReserve ? <span>Непідтверджений резерв після переривання або неповних даних провайдера — {plan.metrics.uncertainReserve}</span> : null}
               <span>Контекст: <b>{plan.metrics.lastPromptTokens} / {plan.metrics.lastContextWindow}</b></span>
               <span>Інструменти: <b>{plan.metrics.toolCalls} / {plan.budgets.maxToolCalls}</b></span>
               <span>Стискань: <b>{plan.metrics.compactions}</b></span>

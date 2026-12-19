@@ -1,3 +1,4 @@
+import { estimateTokens } from './context-budget';
 import { z } from 'zod';
 import type { Model, ModelCapabilities, Settings } from '../contracts';
 
@@ -19,7 +20,7 @@ const embeddingBase = process.env.CONTINUUM_EMBED_SERVER === '1' ? 'http://127.0
 
 export type Tool = z.infer<typeof tool>;
 export type ChatInput = {role: string; content: string; images?: string[]; tool_calls?: Tool[]; tool_name?: string};
-type Request = { model?: string; format?: object; tools?: object[]; tokens?: number; thinking?: boolean; context?: number; temperature?: number; keepAlive?: number; signalTimeoutMs?: number };
+export type Request = { observeUsage?: (r:import('../contracts').RequestUsage)=>void; model?: string; format?: object; tools?: object[]; tokens?: number; thinking?: boolean; context?: number; temperature?: number; keepAlive?: number; signalTimeoutMs?: number };
 
 export async function api(path: '/api/tags' | '/api/ps' | '/api/embed' | '/api/show' | '/api/version', body?: object, signal = AbortSignal.timeout(5000)): Promise<unknown> {
   const response = await fetch(base + path, {redirect:'error', signal, ...(body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {})});
@@ -205,25 +206,29 @@ export interface CompletionResult {
 
 export async function complete(settings: Settings, messages: ChatInput[], signal: AbortSignal, emit: (content: string, thinking: string) => void, request: Request = {}): Promise<CompletionResult> {
   const timeoutMs = request.signalTimeoutMs ?? 180000;
+    const body=JSON.stringify({
+        model: request.model ?? settings.model,
+        messages,
+        stream: true,
+        think: request.thinking ?? settings.thinking,
+        keep_alive: request.keepAlive ?? settings.keepAlive,
+        format: request.format,
+        tools: request.tools,
+        options: {
+          num_ctx: request.context ?? settings.context,
+          num_predict: request.tokens ?? settings.tokens,
+          temperature: request.temperature ?? settings.temperature,
+        },
+      });
+    const receipt:import('../contracts').RequestUsage={phase:'ollama',state:'unknown',estimate:estimateTokens(body),reserved:request.tokens??settings.tokens,retry:0};
+    signal.throwIfAborted();
+    request.observeUsage?.({...receipt});
   const response = await fetch(base + '/api/chat', {
     method:'POST',
     headers:{'Content-Type':'application/json'},
     redirect:'error',
     signal:AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]),
-    body:JSON.stringify({
-      model:request.model ?? settings.model,
-      messages,
-      stream:true,
-      think:request.thinking ?? settings.thinking,
-      keep_alive:request.keepAlive ?? settings.keepAlive,
-      format:request.format,
-      tools:request.tools,
-      options:{
-        num_ctx:request.context ?? settings.context,
-        num_predict:request.tokens ?? settings.tokens,
-        temperature:request.temperature ?? settings.temperature,
-      },
-    }),
+    body,
   });
   if (!response.ok || !response.body) throw new Error('Ollama HTTP ' + response.status + '. ' + (await response.text()).slice(0,500));
   const reader = response.body.getReader();
@@ -254,6 +259,9 @@ export async function complete(settings: Settings, messages: ChatInput[], signal
       promptEvalDuration = item.prompt_eval_duration ?? 0;
       duration = item.eval_duration ?? 0;
       doneReason = item.done_reason;
+        request.observeUsage?.({...receipt,input:item.prompt_eval_count,output:item.eval_count,finish:doneReason,
+          state:item.eval_count!==undefined && item.prompt_eval_count!==undefined?'confirmed':
+            item.eval_count!==undefined || item.prompt_eval_count!==undefined?'partial':'unknown'});
       done = true;
     }
   }

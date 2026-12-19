@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { permissionsForMode } from '../contracts';
@@ -369,10 +369,10 @@ export function searchWithLines(space: Workspace, query: string): Array<{ path: 
   return matches;
 }
 
-function replace(path: string, text: string) {
+function replace(path: string, text: string, verify?:()=>void) {
   const temp = join(dirname(path), '.continuum-' + randomUUID());
   writeFileSync(temp, text, { encoding: 'utf8', flag: 'wx' });
-  try { renameSync(temp, path); } finally { if (existsSync(temp)) unlinkSync(temp); }
+  try { verify?.(); renameSync(temp, path); } finally { if (existsSync(temp)) unlinkSync(temp); }
 }
 
 function parentRelative(normalized: string) {
@@ -380,7 +380,7 @@ function parentRelative(normalized: string) {
   return index > 0 ? normalized.slice(0, index) : '';
 }
 
-export function createFile(store: Store, space: Workspace, name: string, text: string): { revision: Revision; added: number; removed: number; hash: string } {
+export function createFile(store: Store, space: Workspace, name: string, text: string, atomic=false): { revision: Revision; added: number; removed: number; hash: string } {
   const normalized = workspaceRelativePath(space, name);
   if (!normalized && space.directory) throw new Error('Вкажіть ім’я файлу.');
   validateRelative(normalized);
@@ -393,7 +393,16 @@ export function createFile(store: Store, space: Workspace, name: string, text: s
   const path = projectPathFor(space, normalized, 'create', true);
   if (existsSync(path)) throw new Error('Файл уже існує: ' + normalized + '. Використайте точкове редагування або запис.');
   const revision: Revision = { id: randomUUID(), path: space.id + ':' + normalized, created: Date.now(), before: null, after: text };
-  writeFileSync(path, text, {encoding:'utf8',flag:'wx'});
+  if(atomic){
+    const temp=join(dirname(path),'.continuum-'+randomUUID()+'.tmp');
+    writeFileSync(temp,text,{encoding:'utf8',flag:'wx',mode:0o600});
+    try{
+      if(fileHash(readFileSync(temp,'utf8'))!==fileHash(text)) throw new Error('Не вдалося перевірити цілісність чернетки.');
+      linkSync(temp,path);
+    }finally{
+      unlinkSync(temp);
+    }
+  }else writeFileSync(path, text, {encoding:'utf8',flag:'wx'});
   store.put('revisions', revision);
   store.log('file.write', { workspace: space.id, path: normalized, revision: revision.id, kind: 'create' });
   const stats = computeLineDiff(null, text);
@@ -417,7 +426,10 @@ export function save(store: Store, space: Workspace, name: string, text: string,
     throw new Error('Файл ' + normalized + ' був змінений після останнього читання. Перечитайте файл перед записом.');
   }
   const revision: Revision = { id: randomUUID(), path: space.id + ':' + normalized, created: Date.now(), before: previous, after: text };
-  replace(path, text);
+  replace(path, text,expectedHash?()=>{
+    if(projectPathFor(space,normalized,'edit')!==path || fileHash(readText(path))!==expectedHash)
+      throw new Error('Файл змінився перед заміною.');
+  }:undefined);
   store.put('revisions', revision);
   store.log('file.write', { workspace: space.id, path: normalized, revision: revision.id });
   return revision;

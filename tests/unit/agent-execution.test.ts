@@ -165,7 +165,10 @@ describe('Повноцінне виконання завдань, дозволи
     );
 
     const modelsSpy = vi.spyOn(ollama, 'models').mockResolvedValue([{ name: store.settings().model, digest: 'fix', capabilities: ['tools'] }]);
+    const capsSpy = vi.spyOn(ollama,'inspectModelCapabilities').mockRejectedValue(new Error('Локальна фікстура'));
+    const resourcesSpy = vi.spyOn(resourcesModule,'inspectResourceSnapshot').mockRejectedValue(new Error('Локальна фікстура'));
     const completeSpy = vi.spyOn(ollama, 'complete')
+      .mockResolvedValue({content:'Не вдалося змінити файл через відкликаний дозвіл edit.',calls:[],tokens:10,duration:30})
       .mockResolvedValueOnce({
         content: '',
         calls: [{ function: { name: 'workspace_read', arguments: { path: 'index.js' } } }],
@@ -194,13 +197,14 @@ describe('Повноцінне виконання завдань, дозволи
       expect(readFileSync(join(dir, 'index.js'), 'utf8')).toBe('export const value = 1;');
       const runs = runtime.runs(chat.id);
       expect(runs).toHaveLength(1);
-      expect(runs[0].status).toBe('completed');
+      expect(runs[0].status).toBe('failed');
+      expect(runs[0].criteria?.find(c => c.id === 'file:index.js')?.status).toBe('pending');
       expect(runs[0].operations.some(op => op.tool === 'workspace_read' && op.status === 'completed')).toBe(true);
       expect(runs[0].operations.some(op => op.tool === 'workspace_apply_patch' && op.status === 'failed')).toBe(true);
       expect(activities.length).toBeGreaterThan(2);
 
       store.put('workspaces', { ...space, mode: 'full', permissions: fullWorkspacePermissions(true) });
-      completeSpy.mockReset()
+      completeSpy.mockReset().mockResolvedValue({content:'Користувач відхилив дію.',calls:[],tokens:5,duration:30})
         .mockResolvedValueOnce({
           content: '',
           calls: [{ function: { name: 'terminal_run', arguments: { executable: 'git', args: ['push', 'origin', 'main'] } } }],
@@ -234,6 +238,8 @@ describe('Повноцінне виконання завдань, дозволи
       await runtime.idle();
       store.db.close();
       modelsSpy.mockRestore();
+      capsSpy.mockRestore();
+      resourcesSpy.mockRestore();
       completeSpy.mockRestore();
     }
   });
